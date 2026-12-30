@@ -16,10 +16,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A verdict that drops a provider is a hard exclusion under its own reason, after the
-// common gates and before the URL-success rule, in reserve too. One that moves it
-// changes no decision.
-func TestCountryVerdictDropsAsAHardExclusion(t *testing.T) {
+// A verdict that drops a provider takes it out of every bucket and the counts under its
+// own reason, after the hard exclusions and before the URL-success rule, in reserve too.
+// It is no hard exclusion, and lifts none. One that moves it changes no decision.
+func TestCountryVerdictDropsWithoutAHardExclusion(t *testing.T) {
 	passes := true
 	native := providerEgressFacts{egressQuality: &passes, qualityRunsMet: true, speedRunsMet: true}
 	if decision := decideProviderEgress(&native); !decision.quality || !decision.speed || !decision.online {
@@ -29,21 +29,22 @@ func TestCountryVerdictDropsAsAHardExclusion(t *testing.T) {
 		name   string
 		change func(facts *providerEgressFacts)
 		reason string
+		hard   bool
 	}{
 		{name: "a passing provider", change: func(facts *providerEgressFacts) {}, reason: ProviderExcludedCountry},
 		{name: "without a url success", change: func(facts *providerEgressFacts) { facts.noUrlSuccess = true }, reason: ProviderExcludedCountry},
-		{name: "with a network risk", change: func(facts *providerEgressFacts) { facts.arinRisk = true }, reason: ProviderExcludedArinRisk},
-		{name: "with a zero-carry verdict", change: func(facts *providerEgressFacts) { facts.zeroCarry = true }, reason: ProviderExcludedZeroCarry},
+		{name: "with a network risk", change: func(facts *providerEgressFacts) { facts.arinRisk = true }, reason: ProviderExcludedArinRisk, hard: true},
+		{name: "with a zero-carry verdict", change: func(facts *providerEgressFacts) { facts.zeroCarry = true }, reason: ProviderExcludedZeroCarry, hard: true},
 		{name: "in its country's reserve", change: func(facts *providerEgressFacts) {
 			facts.reliabilityFailed = true
 			facts.countryReserve = true
-		}, reason: ProviderExcludedReliability},
+		}, reason: ProviderExcludedReliability, hard: true},
 	} {
 		facts := native
 		facts.countryRuledOut = true
 		c.change(&facts)
-		if decision := decideProviderEgress(&facts); !decision.hardExcluded || decision.online || decision.counted || decision.quality || decision.speed || decision.reason != c.reason {
-			t.Errorf("%s, dropped: %+v, want a hard exclusion for %s", c.name, decision, c.reason)
+		if decision := decideProviderEgress(&facts); decision.hardExcluded != c.hard || decision.online || decision.counted || decision.quality || decision.speed || decision.reason != c.reason {
+			t.Errorf("%s, dropped: %+v, want out for %s, hard excluded %t", c.name, decision, c.reason, c.hard)
 		}
 	}
 
@@ -53,8 +54,8 @@ func TestCountryVerdictDropsAsAHardExclusion(t *testing.T) {
 		countryReserve:  map[server.Id]bool{reserved: true},
 	}
 	for clientId, excluded := range map[server.Id]bool{dropped: true, moved: false, reserved: true, server.NewId(): false} {
-		if filter.hasHardEgressFailure(clientId) != excluded {
-			t.Errorf("dropped %s, moved %s, reserved %s: %s excluded %t", dropped, moved, reserved, clientId, !excluded)
+		if filter.hasHardEgressFailure(clientId) {
+			t.Errorf("dropped %s, moved %s, reserved %s: %s is hard excluded", dropped, moved, reserved, clientId)
 		}
 		if ruledOut := filter.egressFacts(clientId, nil, nil, nil, DefaultEgressIndexSettings()).countryRuledOut; ruledOut != excluded {
 			t.Errorf("%s: the facts say ruled out %t, want %t", clientId, ruledOut, excluded)
@@ -135,9 +136,31 @@ func TestCountryVerdictMovesTheRowsToTheMeasuredCountry(t *testing.T) {
 		default:
 			connect.AssertEqual(t, *row.countryId, export.countryLocationIds["qm"])
 		}
+		connect.AssertEqual(t, row.namedOnly, row.score.ClientId == dropped)
 	}
 	connect.AssertEqual(t, movedRows, 2)
 	connect.AssertEqual(t, droppedRows, 2)
+
+	// no target has the dropped one, a location group neither, and it is decided for the
+	// requests that name it
+	groupId := server.NewId()
+	targetRows := verdicts.targetRows(export.rows)
+	droppedGroup := targetRows[slices.IndexFunc(targetRows, func(row clientScoreSourceRow) bool { return row.score.ClientId == dropped })]
+	droppedGroup.locationGroup, droppedGroup.locationGroupIds = true, []server.Id{groupId}
+	targetMaps := newClientScoreTargetMaps(append(targetRows, droppedGroup), nil, export.filter.hasHardEgressFailure)
+	for _, target := range targetMaps.targets() {
+		if target.clientScores[dropped] != nil {
+			t.Fatalf("a target has the dropped provider, group %t", target.locationGroup)
+		}
+	}
+	connect.AssertEqual(t, len(targetMaps.locationClientScores[export.countryLocationIds["qm"]]), 3)
+	connect.AssertEqual(t, len(targetMaps.locationClientScores[export.countryLocationIds["qn"]]), 1)
+	if clientScores, ok := targetMaps.locationGroupClientScores[groupId]; !ok || len(clientScores) != 0 {
+		t.Fatalf("the group of the dropped provider alone is not an empty target")
+	}
+	connect.AssertEqual(t, targetMaps.clientIdEgresses[dropped] != nil, true)
+	connect.AssertEqual(t, targetMaps.clientIdIpFamilies[dropped], clientScoreIpFamilies(true, false))
+	connect.AssertEqual(t, len(targetMaps.hardExcludedClientIds), 0)
 	connect.AssertEqual(t, export.rows, before)
 
 	// the location counts read the same

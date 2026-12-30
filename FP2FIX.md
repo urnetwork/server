@@ -860,14 +860,15 @@ pings nobody stays as it is.
   decides anew each time which verdicts are in force. A country keeps three
   providers on offer whatever its pings say. The country reserve fills it first,
   and only then the providers whose verdicts are the newest stay.
-- **Dropped** is a hard exclusion with the reason `country`: out of every answer, a
-  redial that names the provider and the counts. **Moved** is listed in the measured
+- **Dropped** is out of every search, `force_minimum` included, and out of the
+  counts, with the reason `country`. It is no hard exclusion: a request that names the
+  provider is still answered, so who has it keeps it. **Moved** is listed in the measured
   country alone, in no region, city or location group. Nothing else follows the
   verdict: not where the connection is listed, which the next derivation starts
   from, nor a payout.
 - **Fixed exits.** A unique exit is its address and shows the address's country, so a
-  moved provider whose address is in another country is not drawn for one. A proxy that
-  has it keeps it. A dropped one is held like any hard exclusion.
+  dropped provider, and a moved one whose address is in another country, is not drawn
+  for one. A proxy that has it keeps it, whatever its replace mode.
 - **The way back.** One derivation whose pings agree with the listed country ends
   the verdict. So do three days without a run that finds it again, and an address
   in another country. The checks and the pings of a dropped provider go on.

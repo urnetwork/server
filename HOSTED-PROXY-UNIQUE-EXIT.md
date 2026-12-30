@@ -381,7 +381,7 @@ The egress ingest (`controller/provider_egress_location_controller.go`) stores t
 - Candidates come from find-providers2's `quality` bucket under the location specs, with the network's live providers excluded.
 - A `best_available` location draws from the US (`uniqueExitDrawSpecs`). Since 2026-11-28 an app's best available reads its caller's own country first (`model/network_client_location_best_available.go`), and one proxy's draws run under the customer's session (create, rotate) and under one without an address (the sweeper), so the caller's country would give a proxy exits in two countries. Every hosted proxy's best available is the US: a hosted device discovers without a caller address.
 - A candidate needs a key no older than 24 h. A slot-like provider needs a key stable across 2 probes; slot-like means its connection address is shared by 10 or more connected clients.
-- A provider whose pings moved it to another country (FP2FIX.md, "The country verdicts") is no candidate while its address is in a different one: the exit is the address, and shows its country.
+- A provider whose pings rule out its country, or moved it to another one than its address's (FP2FIX.md, "The country verdicts"), is no candidate: the exit is the address, and shows its country. A proxy that has it keeps it: the sweep holds nothing for a country verdict.
 - Stable keys rank first.
 - The pin cap is K = 3 live pins per provider, across networks.
 

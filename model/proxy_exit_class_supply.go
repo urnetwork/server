@@ -346,7 +346,12 @@ var uniqueExitSupplyDecisions = func(ctx context.Context, cohort []*uniqueExitRe
 	decisions := map[server.Id]providerEgressDecision{}
 	for _, provider := range cohort {
 		facts := countFilter.egressFacts(provider.clientId, provider.rollupCountryCode, provider.egressIndex, provider.egressQuality, settings)
-		decisions[provider.clientId] = decideProviderEgress(facts)
+		decision := decideProviderEgress(facts)
+		if countFilter.countryVerdictAwayFrom(provider.clientId, provider.countryCode) {
+			// no draw takes it (filterUniqueExitCandidates)
+			decision.online = false
+		}
+		decisions[provider.clientId] = decision
 	}
 	return decisions
 }

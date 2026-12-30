@@ -7,8 +7,8 @@ package server
 // in_force, and ends by itself at its expire time.
 //
 // Nothing existing is locked or rewritten, and the running release does not read the
-// table. Apply before deploying the taskworker, the api and connect, which read it with
-// the hard exclusions.
+// table. Apply before deploying the taskworker, the api, connect and the proxies, which
+// read it with their other evidence of a provider.
 const providerCountryVerdictSchemaSql = `
 		CREATE TABLE provider_country_verdict (
 			client_id uuid NOT NULL,

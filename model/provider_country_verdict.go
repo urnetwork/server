@@ -27,19 +27,21 @@
 // A provider that offers itself to its own network alone stays where it is: nobody else
 // is told its country.
 //
-// A unique exit is its address, so a moved provider whose address is still in another
-// country is not drawn for one (filterUniqueExitCandidates). A proxy that has it keeps it.
+// A dropped provider is in no search and no count. It is no hard exclusion: a request
+// that names it is still answered, so who has it keeps it until they change it. A moved
+// one is listed in its measured country alone, in no region, city or location group: the
+// pings name a country. in_force carries the export's decision to every other reader.
 //
-// A dropped provider is a hard exclusion, as a zero-carry verdict is. A moved one is
-// listed in its measured country alone, in no region, city or location group: the pings
-// name a country. in_force carries the export's decision to the location counts and the
-// hard exclusions.
+// A unique exit is its address, so a provider with a verdict in force is drawn for one
+// only where its address is in its measured country (filterUniqueExitCandidates). A proxy
+// that has a dropped or a moved provider keeps it.
 package model
 
 import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -243,23 +245,24 @@ func getProviderCountryVerdictsInForceIn(ctx context.Context, db providerEvidenc
 	return verdicts
 }
 
-// The candidates $1 with a verdict in force that drops them, for the hard exclusions.
-func providerCountryVerdictHardExclusionSql() string {
-	return `SELECT client_id FROM provider_country_verdict
-			WHERE client_id = ANY($1) AND in_force AND measured_country_code = '' AND expire_time > (now() AT TIME ZONE 'UTC')`
-}
-
-// Whether a verdict in force moved the provider to another country than the given one,
-// for a reader that offers a provider by its address (filterUniqueExitCandidates).
+// Whether a verdict in force dropped the provider or moved it to another country than the
+// given one, for a reader that offers a provider by its address
+// (filterUniqueExitCandidates).
 func providerCountryVerdictAwayFromSql(clientIdExpression string, countryCodeExpression string, nowExpression string) string {
 	return fmt.Sprintf(`EXISTS (
 		SELECT 1 FROM provider_country_verdict AS country_verdict
 		WHERE
 			country_verdict.client_id = %s AND
 			country_verdict.in_force AND
-			country_verdict.measured_country_code NOT IN ('', lower(%s)) AND
+			country_verdict.measured_country_code <> lower(%s) AND
 			country_verdict.expire_time > %s
 	)`, clientIdExpression, countryCodeExpression, nowExpression)
+}
+
+// The same of the filter's verdicts.
+func (self providerCountFilter) countryVerdictAwayFrom(clientId server.Id, countryCode string) bool {
+	measuredCountryCode, ok := self.countryVerdicts[clientId]
+	return ok && measuredCountryCode != strings.ToLower(countryCode)
 }
 
 // Whether a verdict in force drops the provider.
@@ -433,15 +436,17 @@ func (self *clientScoreCountryVerdicts) offeredCounts(
 }
 
 // The rows as the export maps them to its targets: a moved provider at its measured
-// country alone, and out of its location groups. A dropped one keeps its rows, which
-// the hard exclusion takes out of its targets.
+// country alone, and out of its location groups. A dropped one keeps its rows for the
+// requests that name it, and joins no target.
 func (self *clientScoreCountryVerdicts) targetRows(rows []clientScoreSourceRow) []clientScoreSourceRow {
 	if len(self.inForce) == 0 {
 		return rows
 	}
 	targetRows := make([]clientScoreSourceRow, 0, len(rows))
 	for _, row := range rows {
-		if measuredCountryCode := self.inForce[row.score.ClientId]; measuredCountryCode != "" {
+		if measuredCountryCode, ok := self.inForce[row.score.ClientId]; ok && measuredCountryCode == "" {
+			row.namedOnly = true
+		} else if ok {
 			if row.locationGroup {
 				continue
 			}

@@ -4209,15 +4209,15 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 }
 
 // A hard exclusion: absent from every result and count, force_minimum and
-// an explicit client id included. The common gates, a zero-carry verdict, a
-// country verdict that drops the provider, and a connected provider without a
-// completed reliability check. For a provider on offer from its country's
-// reserve the reliability gate is waived and every other one holds.
+// an explicit client id included. The common gates, a zero-carry verdict, and
+// a connected provider without a completed reliability check. For a provider
+// on offer from its country's reserve the reliability gate is waived and every
+// other one holds.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
 	if self.countryReserve[clientId] {
-		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId] || self.droppedByCountry(clientId)
+		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId]
 	}
-	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.droppedByCountry(clientId) || self.reliabilityUnchecked[clientId]
+	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
 }
 
 // Fails the reliability gate: under a floor, or connected without a
@@ -6181,16 +6181,8 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	// The capability classification of every decided provider and, for a
 	// downgraded one, its classified decision (FP2-PROTOCOL.md §3.3, §3.4).
 	// The strict decisions above stay the ones today's facets, the counts
-	// and the hard gate read. Every location and group copy of a provider
-	// carries the same families.
-	clientIdIpFamilies := map[server.Id]uint8{}
-	for _, targetClientScores := range []map[server.Id]map[server.Id]*ClientScore{locationClientScores, locationGroupClientScores} {
-		for _, clientScores := range targetClientScores {
-			for clientId, clientScore := range clientScores {
-				clientIdIpFamilies[clientId] = clientScore.IpFamilies
-			}
-		}
-	}
+	// and the hard gate read.
+	clientIdIpFamilies := targetMaps.clientIdIpFamilies
 	clientIdCapabilities := map[server.Id]*clientScoreCapability{}
 	capabilityClassCounts := map[providerCapabilityClass]int{}
 	downgradedCount := 0

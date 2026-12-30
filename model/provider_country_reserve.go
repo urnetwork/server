@@ -10,7 +10,7 @@
 //
 // Only the reliability rule is waived. An ARIN risk, a TLS finding ruled the provider's
 // own, a zero-carry verdict and a country its pings rule out
-// (provider_country_verdict.go) exclude as everywhere, and so does the URL bar: the
+// (provider_country_verdict.go) keep it out as everywhere, and so does the URL bar: the
 // decision must be Online were the provider's reliability to pass, and at least one of
 // its website checks passed in the evidence window. A provider without a capability it
 // advertises is left out too, as the country floor leaves it out of today's facets. So is

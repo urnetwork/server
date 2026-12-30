@@ -31,6 +31,9 @@ type clientScoreSourceRow struct {
 	egress                      *clientScoreEgress
 	locationGroup               bool
 	locationGroupIds            []server.Id
+	// the provider joins no target, so that no search answers it, and is decided and
+	// published as any other for a request that names it
+	namedOnly bool
 }
 
 // The provider maps of one score export, keyed by target and then client.
@@ -39,14 +42,17 @@ type clientScoreTargetMaps struct {
 	locationGroupClientScores map[server.Id]map[server.Id]*ClientScore
 	// the rollup of every admitted provider, decided once per provider
 	clientIdEgresses map[server.Id]*clientScoreEgress
+	// the families of the same providers, the same in every row of one
+	clientIdIpFamilies map[server.Id]uint8
 	// providers a current hard egress failure keeps out of every target
 	hardExcludedClientIds map[server.Id]bool
 }
 
 // Moves each staged row into its targets' provider maps, merging a provider's
 // lookback rows into one top-level score per target. A provider with a
-// current hard egress failure joins no target, but the targets its rows name
-// are still created, and every known location group is a target even when no
+// current hard egress failure joins no target, nor does one its rows leave to
+// requests that name it (namedOnly), but the targets its rows name are still
+// created, and every known location group is a target even when no
 // row names it. The export then writes an encoded-empty payload for a target
 // without admitted providers, so a reader can tell "no providers" from "never
 // written" (cache_empty, not cache_missing), and a target that lost its last
@@ -64,6 +70,7 @@ func newClientScoreTargetMaps(
 		locationClientScores:      map[server.Id]map[server.Id]*ClientScore{},
 		locationGroupClientScores: map[server.Id]map[server.Id]*ClientScore{},
 		clientIdEgresses:          map[server.Id]*clientScoreEgress{},
+		clientIdIpFamilies:        map[server.Id]uint8{},
 		hardExcludedClientIds:     map[server.Id]bool{},
 	}
 	for _, locationGroupId := range knownLocationGroupIds {
@@ -96,7 +103,9 @@ func newClientScoreTargetMaps(
 			self.hardExcludedClientIds[lookbackClientScore.ClientId] = true
 		} else {
 			self.clientIdEgresses[lookbackClientScore.ClientId] = egress
+			self.clientIdIpFamilies[lookbackClientScore.ClientId] = lookbackClientScore.IpFamilies
 		}
+		joins := !excluded && !row.namedOnly
 		if !row.locationGroup {
 			cityLocationId, regionLocationId, countryLocationId := row.cityId, row.regionId, row.countryId
 
@@ -124,7 +133,7 @@ func newClientScoreTargetMaps(
 					clientScores = map[server.Id]*ClientScore{}
 					self.locationClientScores[locationId] = clientScores
 				}
-				if !excluded {
+				if joins {
 					setLocationIds(addClientScore(lookbackClientScore, reputationFailedNames, clientScores))
 				}
 			}
@@ -137,7 +146,7 @@ func newClientScoreTargetMaps(
 					clientScores = map[server.Id]*ClientScore{}
 					self.locationGroupClientScores[locationGroupId] = clientScores
 				}
-				if !excluded {
+				if joins {
 					addClientScore(lookbackClientScore, reputationFailedNames, clientScores)
 				}
 			}

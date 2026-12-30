@@ -1177,18 +1177,21 @@ func decideProviderEgress(facts *providerEgressFacts) providerEgressDecision {
 			reason:       ProviderExcludedZeroCarry,
 			hardExcluded: true,
 		}
-	case facts.countryRuledOut:
-		// Its pings rule out the country it would be offered in and place it in
-		// no other for certain. The checks and the pings go on, and a run whose
-		// pings agree with the country brings it back.
-		return providerEgressDecision{
-			reason:       ProviderExcludedCountry,
-			hardExcluded: true,
-		}
 	}
 
 	modern := facts.modernOutcome == ProviderModernOutcomeModern
 	switch {
+	case facts.countryRuledOut:
+		// Its pings rule out the country it would be offered in and place it in
+		// no other for certain: out of every bucket and the counts, but no hard
+		// exclusion, so that who has it keeps it. The score export leaves it out of
+		// every search too, force_minimum included (clientScoreSourceRow.namedOnly).
+		// The checks and the pings go on, and a run whose pings agree with the
+		// country brings it back.
+		return providerEgressDecision{
+			reason: ProviderExcludedCountry,
+			modern: modern,
+		}
 	case facts.noUrlSuccess:
 		// Measured repeatedly and never carried a URL: out of every bucket
 		// and the counts, but no hard exclusion. Probing continues, and the
@@ -1447,8 +1450,6 @@ func providerHardExclusionsSql(witnessRequired bool) string {
 		), provider_country_reserve AS MATERIALIZED (
 			SELECT client_id, serving, expire_time
 			FROM provider_country_reserve WHERE client_id = ANY($1)
-		), provider_country_verdict AS MATERIALIZED (
-			` + providerCountryVerdictHardExclusionSql() + `
 		)
 		SELECT client_id
 		FROM network_client_location_reliability AS provider_location
@@ -1462,8 +1463,6 @@ func providerHardExclusionsSql(witnessRequired bool) string {
 		WHERE client_id = ANY($1) AND ` + providerUrlSecurityExcludesSql("url_security") + `
 		UNION
 		SELECT client_id FROM provider_zero_carry
-		UNION
-		SELECT client_id FROM provider_country_verdict
 	`
 }
 
