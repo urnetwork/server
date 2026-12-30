@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// BW-9 (INTEGRATION.md): a list that is left by mail. Dana unsubscribes on her phone and her laptop sends the one plain
-// message to the address the list named. A bounce, a body that asks for HTML, a Done on two devices at once and a laptop
-// that stays off each end as she would expect.
+// BW-9 (INTEGRATION.md): a list that is left by mail. Dana unsubscribes on her phone, and once a device of hers can
+// prove mail, one of them sends the one plain message to the address the list named, with its proof. A bounce, a body
+// that asks for HTML, a Done on two devices at once and a week in which nothing can send it each end as she would expect.
 
 package sidecare2e
 
@@ -36,11 +36,11 @@ const (
 	bw9ReplyTimeout = 7 * 24 * time.Hour
 )
 
-// The stand-in for the laptop's prover hardware, which a case takes away and gives back: a host with no key set ready
+// The stand-in for one device's prover hardware, which a case takes away and gives back: a host with no key set ready
 // only queues (D-SMTP-18), as one that is busy or shut does.
 type bw9Prover struct {
 	*sidecartest.FakeSmtpProver
-	ready atomic.Bool
+	ready *atomic.Bool
 }
 
 // See sidecar.SmtpProver.
@@ -51,27 +51,94 @@ func (self *bw9Prover) KeySet() []byte {
 	return self.FakeSmtpProver.KeySet()
 }
 
-// Gives Dana's laptop what sends mail, taken away until the case says so, and her world the edge it sends through.
-func bw9Sends(settings *bwHomeSettings) *bw9Prover {
+// What proves Dana's mail, on her phone and on her laptop, both taken away and given back together: a phone proves its
+// own mail (owner decisions 1197, 1214), so either may send what waits. And the edge's record of the proofs it was given.
+type bw9Provers struct {
+	ready atomic.Bool
+	// by device name, set before the case runs and only read since
+	devices map[string]*bw9Prover
+
+	stateLock sync.Mutex
+	// one each time the edge starts
+	verifiers []*sidecartest.FakeSmtpProofVerifier
+}
+
+// Every send either device's prover started, and the devices that started them.
+func (self *bw9Provers) Sends() (sends []*sidecartest.FakeSmtpProverSend, names []string) {
+	for _, name := range []string{"laptop", "phone"} {
+		for _, send := range self.devices[name].Sends() {
+			sends = append(sends, send)
+			names = append(names, name)
+		}
+	}
+	return sends, names
+}
+
+// Whether the edge verified the part of send that ends the message's proof.
+func (self *bw9Provers) edgeProved(send *sidecartest.FakeSmtpProverSend) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(send.Parts) == 0 {
+		return false
+	}
+	for _, verifier := range self.verifiers {
+		for _, session := range verifier.Sessions() {
+			for _, call := range session.Calls() {
+				if call.Method == "VerifyPart" && call.Err == nil && call.Part.Last && 0 < len(call.Part.Proof) &&
+					bytes.Equal(call.Part.SendId, send.Parts[0].SendId) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Exactly count replies went out, each by one send of one of Dana's devices whose proof the edge verified.
+func (self *bw9Provers) requireProvenSends(t testing.TB, count int) {
+	t.Helper()
+	sends, names := self.Sends()
+	if len(sends) != count {
+		t.Errorf("Dana's devices sent %d times, not %d: %v", len(sends), count, names)
+	}
+	for index, send := range sends {
+		if !self.edgeProved(send) {
+			t.Errorf("the %s's send reached the edge with no proof of the whole message", names[index])
+		}
+		t.Logf("a reply left by Dana's %s", names[index])
+	}
+}
+
+// Gives Dana's phone and laptop what proves mail, taken away until the case says so, and her world the edge they send
+// through.
+func bw9Sends(settings *bwHomeSettings) *bw9Provers {
 	smoke := defaultWorldSmokeMailSettings()
 	measure := smoke.Prover
-	script := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
-	script.Measure = &sidecar.SmtpProverMeasure{
-		DataProofBytes: measure.DataProofByteCount, DataBytesPerSecond: measure.DataBytesPerSecond,
-		MeasureTime: time.Now(), UnitTime: measure.UnitTime, HeadByteCount: measure.HeadByteCount,
-		HeaderRecordByteCount: measure.HeaderRecordByteCount, EnvelopeGroupCount: measure.EnvelopeGroupCount,
+	provers := &bw9Provers{devices: map[string]*bw9Prover{}}
+	for _, name := range []string{"laptop", "phone"} {
+		script := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
+		script.Measure = &sidecar.SmtpProverMeasure{
+			DataProofBytes: measure.DataProofByteCount, DataBytesPerSecond: measure.DataBytesPerSecond,
+			MeasureTime: time.Now(), UnitTime: measure.UnitTime, HeadByteCount: measure.HeadByteCount,
+			HeaderRecordByteCount: measure.HeaderRecordByteCount, EnvelopeGroupCount: measure.EnvelopeGroupCount,
+		}
+		provers.devices[name] = &bw9Prover{FakeSmtpProver: sidecartest.NewFakeSmtpProver(script), ready: &provers.ready}
 	}
-	prover := &bw9Prover{FakeSmtpProver: sidecartest.NewFakeSmtpProver(script)}
 	settings.Timeout = 9 * time.Minute
 	settings.Blocks = append(slices.Clone(settings.Blocks), WorldBlockSmtpedge)
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 		// the edge charges a connection once its verifier has let MAIL through, the record after EHLO's
 		settings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
-			return sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5})
+			verifier := sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5})
+			provers.stateLock.Lock()
+			defer provers.stateLock.Unlock()
+			provers.verifiers = append(provers.verifiers, verifier)
+			return verifier
 		}
 	})
 	settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) {
-		if name != "laptop" {
+		prover, ok := provers.devices[name]
+		if !ok {
 			return
 		}
 		core.Connect.SmtpProver = prover
@@ -82,7 +149,7 @@ func bw9Sends(settings *bwHomeSettings) *bw9Prover {
 	settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
 		mail.Vault.Block.RetryInterval = bw9RetryInterval
 	}
-	return prover
+	return provers
 }
 
 // Opens the wizard on the phone, where list has the one card and may be left by mail, and chooses that.
@@ -346,7 +413,7 @@ func TestE2eUserBw9(t *testing.T) {
 	if product := sidecar.DefaultMailBlockSettings(); product.ReplyTimeout != bw9ReplyTimeout {
 		t.Fatalf("a reply waits %s for one of her computers, not 7 days", product.ReplyTimeout)
 	}
-	var prover *bw9Prover
+	var prover *bw9Provers
 	var clock *sidecartest.CaseClock
 	runBwCase(t, "BW-9", func(settings *bwHomeSettings) {
 		prover = bw9Sends(settings)
@@ -390,8 +457,8 @@ func TestE2eUserBw9(t *testing.T) {
 		if waiting := phone.bw9Outbox(ctx, t); len(waiting) != 1 {
 			t.Errorf("%d messages wait in Dana's outbox, not one", len(waiting))
 		}
-		if taken := bw.bw9Taken(); len(taken) != 0 || len(prover.Sends()) != 0 {
-			t.Fatalf("the unsubscribe left before a computer could send it: %d messages, %d sends", len(taken), len(prover.Sends()))
+		if sends, names := prover.Sends(); len(bw.bw9Taken()) != 0 || len(sends) != 0 {
+			t.Fatalf("the unsubscribe left before a device could prove it: %d messages, sends by %v", len(bw.bw9Taken()), names)
 		}
 		if bw.run.Chaos {
 			if err := bw.World.Restart(WorldBlockSmtpedge); err != nil {
@@ -405,9 +472,10 @@ func TestE2eUserBw9(t *testing.T) {
 		reply := bw.awaitBw9Taken(ctx, t, 1)
 		bw.requireBw9Reply(t, reply, harborLeave, "unsubscribe", "unsubscribe")
 		bw.closing.Effects().Did("unsubscribe", harborKey)
-		if sends := prover.Sends(); len(sends) != 1 {
-			t.Errorf("the laptop sent %d times", len(sends))
+		if taken := bw.bw9Taken(); len(taken) != 1 {
+			t.Errorf("the lists' server took %d messages for one unsubscribe", len(taken))
 		}
+		prover.requireProvenSends(t, 1)
 
 		// 3. The history says so on both devices, and a later bounce turns it.
 		for _, device := range devices {
@@ -472,6 +540,7 @@ func TestE2eUserBw9(t *testing.T) {
 		}
 		bw.requireBw9Reply(t, bw.awaitBw9Taken(ctx, t, 2), orchardLeave, "Leave the letter", "<html><b>Remove me</b></html>")
 		bw.closing.Effects().Did("unsubscribe", orchardKey)
+		prover.requireProvenSends(t, 2)
 		for _, device := range devices {
 			device.awaitBw9State(ctx, t, orchardKey, "unsubscribe_sent")
 		}
@@ -521,7 +590,8 @@ func TestE2eUserBw9(t *testing.T) {
 			t.Errorf("%d blocks hold, not three", history.Count)
 		}
 
-		// Nothing but the two unsubscribes ever left Dana's network.
+		// Nothing but the two unsubscribes ever left Dana's network, and neither device tried a third.
+		prover.requireProvenSends(t, 2)
 		if taken := bw.bw9Taken(); len(taken) != 2 {
 			t.Errorf("the lists' server took %d messages, not 2", len(taken))
 		}
