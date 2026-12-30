@@ -199,7 +199,8 @@ func TestE2eUserSite5(t *testing.T) {
 		}
 
 		// what his phone may approve, the page may: Ben admits his new laptop on it, and his other browser on the phone
-		team.requireDevice(ctx, t, team.approveOnPage(ctx, t, console), team.ben, benPage, 0)
+		benLaptop := team.approveOnPage(ctx, t, console)
+		team.requireDevice(ctx, t, benLaptop, team.ben, benPage, 0)
 		other := newSitePage(ctx, t, world, secondSettings)
 		signInSite5(ctx, t, other, team.ben, sidecar.Id(team.NetworkId))
 		other.Open(ctx, t, "team")
@@ -286,12 +287,14 @@ func TestE2eUserSite5(t *testing.T) {
 		names := map[sidecar.Id]string{
 			team.ana.Sidecar().Identity().SidecarId: "ana's computer", team.anaPhone.app.Core().Identity().SidecarId: "ana's phone",
 			team.ben.phone.Sidecar().Identity().SidecarId: "ben's phone", team.cleo.phone.Sidecar().Identity().SidecarId: "cleo's phone",
-			benPage: benSettings.Name, otherPage: secondSettings.Name, cleoPage: cleoSettings.Name, changedPage: "cleo's changed page",
+			benPage: benSettings.Name, benLaptop: "ben's laptop", otherPage: secondSettings.Name, cleoPage: cleoSettings.Name,
+			changedPage: "cleo's changed page",
 		}
 		statements := holdSiteNetwork(closing, team.T3Network, team.ana.Follower().Client(), names)
 		for _, signed := range [][2]string{
-			{"repo_create(directory)", "by ana's computer"}, {"repo_create(team_record)", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"admin_set", "by ana's computer"},
-			{"sidecar_admit", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
+			{"repo_create(directory)", "by ana's computer"}, {"repo_create(team_record)", "by ana's computer"}, {"member_admit", "by ana's computer"},
+			// Ben's phone is in before he is an Admin (join)
+			{"sidecar_admit", "by ana's computer"}, {"admin_set", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
 			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},
 			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"},
