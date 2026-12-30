@@ -235,8 +235,9 @@ func TestE2eUserScrub7(t *testing.T) {
 		}
 		before := asked()
 
-		// 1. the card of the run that met the token first says where it is by now, before Dana answers
-		list := scrubList(t, desk.desktop)
+		// 1. the card of the run that met the token first says where it is by now, before Dana answers. A hook is answered
+		// before its call is captured (DESIGN-COMPUTE 53.2), so the question names Claude Code's push a moment after the hook
+		list := awaitScrubReaders(ctx, t, desk.desktop, len(want))
 		open := []*sidecar.RedactionAsk{}
 		for _, ask := range list.Asks {
 			if ask.Open() {
