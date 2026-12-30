@@ -49,6 +49,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/sidecar/sidecartest/realhosts"
 )
 
 const (
@@ -716,6 +717,7 @@ func TestStMakeupFactsReadTheLiveChain(t *testing.T) {
 	if upstream == "" {
 		t.Skip("set URNETWORK_ST_LIVE_RPC_URL to an archive node's EVM RPC (state and logs at old blocks)")
 	}
+	realhosts.Live(t)
 	transition, err := server.ParseProviderPayoutTransition(testConfigRepoFile(t, "main/sn.yml"))
 	if err != nil {
 		t.Fatalf("main/sn.yml: %v", err)

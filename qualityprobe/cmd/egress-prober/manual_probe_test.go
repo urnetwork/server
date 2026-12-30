@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/server/qualityprobe/fleetprobe"
 	"github.com/urnetwork/server/qualityprobe/ingest"
 	"github.com/urnetwork/server/qualityprobe/providertunnel"
+	"github.com/urnetwork/sidecar/sidecartest/realhosts"
 )
 
 // Probes the provider MANUAL_PROBE_PROVIDER names through a real tunnel and
@@ -51,6 +52,7 @@ func TestManualProbeOneProvider(t *testing.T) {
 	if byJwt == "" || apiUrl == "" || platformUrl == "" || operatorSecret == "" {
 		t.Fatal("UR_PROBER_BY_JWT, UR_OPERATOR_SECRET, MANUAL_PROBE_API_URL and MANUAL_PROBE_PLATFORM_URL are all required")
 	}
+	realhosts.Live(t)
 	retryMean := egresshealth.DefaultLoadRetryMeanInterval
 	if raw := os.Getenv("MANUAL_PROBE_RETRY_MEAN"); raw != "" {
 		parsed, err := time.ParseDuration(raw)
