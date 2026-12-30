@@ -1318,11 +1318,17 @@ func TestE2eUserTier19Team(t *testing.T) {
 		// longer than the 31 days, by the worker's clock too
 		settings.GrantPeriod = 60 * 24 * time.Hour
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// the Team's own plan stores nothing either, so the credit pays for all 300 GB (newUserTierStorageWorld), from the
+		// first byte on
+		settings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
 		networkId := team.NetworkId
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		world.awaitCredited(ctx, networkId)
 		dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		if err := team.AwaitServerRole(ctx, dee, model.NetworkMemberRoleBillingAdmin); err != nil {
@@ -1355,8 +1361,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 		world.scale(held, 300)
 
 		// The hour is charged on the Team's shared balance, and what is left of it goes on models.
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		world.hour(ctx, networkId)
 		hour, reserve := world.hourPrice(held), world.reservePrice(held)
 		if got := tierFineCredits(hour); got != "0.02055" {
