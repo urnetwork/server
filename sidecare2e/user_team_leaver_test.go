@@ -345,10 +345,17 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	if switched.ByJwt != "" || switched.Error == nil || switched.Error.Message != model.ErrNetworkSsoRequired.Error() {
 		t.Error("Dee's own password opened a team that requires its provider")
 	}
-	back := &controller.NetworkSwitchResult{}
+	back := struct {
+		Code  string `json:"code"`
+		ByJwt string `json:"by_jwt"`
+	}{}
 	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", dee.member.Root, &controller.NetworkSwitchArgs{NetworkId: dee.PersonalNetworkId})
-	if err != nil || status != http.StatusOK || json.Unmarshal(answer, back) != nil || back.ByJwt != "" || back.Error == nil {
-		t.Errorf("the team's provider opened Dee's own network: %d, %v", status, err)
+	if err != nil || json.Unmarshal(answer, &back) != nil {
+		t.Errorf("a switch from the team to Dee's own network answered %d and nothing to read: %v", status, err)
+	} else if back.ByJwt != "" {
+		t.Errorf("the team's provider opened Dee's own network: %d", status)
+	} else if status != http.StatusForbidden || back.Code != session.OwnSignInCode {
+		t.Errorf("the team's provider was refused Dee's own network with %d %q, not as a sign-in that isn't her own", status, back.Code)
 	}
 	return dee
 }
