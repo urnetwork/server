@@ -68,10 +68,6 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 		}
 
 		policy, registry := userHelpPolicyDevice(t)
-		// the laptop reads what the person marked at each decision, in the settings that its policy's notice versions
-		if err := sidecar.InstallComputePolicyForTest(device, policy.Store, policy.Gate); err != nil {
-			t.Fatalf("give the laptop the signed policy: %v", err)
-		}
 		const noticeId = "approvals:auto"
 		view, err := registry.View(noticeId, "en")
 		if err != nil || !view.Asks || view.Summary == "" {
@@ -171,11 +167,12 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 			own.Reason != sidecar.SafetyReasonNotAcknowledged || own.AutoMode {
 			t.Fatalf("a device without a verified compute policy did not leave the request to the person: %+v", own)
 		}
-		// The rest of the case reads the setting, its acknowledgment and the marks from the fixture's policy.
-		sources := component.AutoSources()
-		person := safetyReviewMode{check: notice, memberId: laptop.MemberId}
-		sources.Mode, sources.Marks = person, person
-		verdict := sidecar.SafetyAutoOk(ctx, question, sources)
+		// With the signed policy whose notice the person acknowledged on the phone, the laptop reads the setting, its
+		// acknowledgment and what the person marked by itself.
+		if err := sidecar.InstallComputePolicyForTest(device, policy.Store, policy.Gate); err != nil {
+			t.Fatalf("give the laptop the signed policy: %v", err)
+		}
+		verdict := sidecar.SafetyAutoOk(ctx, question, component.AutoSources())
 		if verdict.Verdict != sidecar.SafetyVerdictAllow || verdict.Reason != sidecar.SafetyReasonClean || !verdict.AutoMode {
 			t.Fatalf("classify the benign request through the device's ordinary policy: %+v", verdict)
 		}
@@ -298,33 +295,6 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 			t.Fatal("the phone's signed approval use did not match the completed local reserve")
 		}
 	})
-}
-
-// Only the enrolled member's unlisted fetch can request the automatic mode in this fixture.
-type safetyReviewMode struct {
-	check    *sidecar.ComputeDisclosureCheck
-	memberId sidecar.Id
-}
-
-// Read the disclosure under the classifier's current cancellation and deadline.
-func (self safetyReviewMode) Mode(ctx context.Context, memberId sidecar.Id, kind sidecar.SidecarActionKind) (bool, bool, error) {
-	if memberId != self.memberId || kind != sidecar.SidecarActionFetchUnlistedUrl {
-		return false, false, nil
-	}
-	notice, err := self.check.Check(ctx, "approvals:auto")
-	if err != nil {
-		return false, false, err
-	}
-	return true, notice.Covered && notice.Version == notice.Acknowledged, nil
-}
-
-// The enrolled member never said "This should have been asked" of an act (DESIGN-COMPUTE 27.9's auto_marks). A device
-// reads the marks with the setting, which needs the verified policy that this world does not serve.
-func (self safetyReviewMode) Marked(_ context.Context, memberId sidecar.Id, _ sidecar.Id, _ sidecar.SidecarActionKind, _ string) (bool, bool, error) {
-	if memberId != self.memberId {
-		return false, false, errors.New("the marks asked for are another member's")
-	}
-	return false, false, nil
 }
 
 type safetyReviewFetch struct {
