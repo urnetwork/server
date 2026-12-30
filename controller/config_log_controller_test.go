@@ -59,13 +59,13 @@ func TestConfigLogRoutesServeABoundFirstDevice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-routes")
+		holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 		keys := newSidecarBindTestKeys(t)
 		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 			t.Fatal(err)
 		}
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
-		holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
@@ -97,6 +97,7 @@ func TestConfigLogBaseOneComesFromAnAppsSidecar(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "config-log-app", session.ByJwt{})
+		holdTestNetworkLog(t, ctx, networkId)
 		userId := root.ByJwt.UserId
 		device, deviceSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "phone", DeviceSpec: "synthetic"})
 		_, childSession := mintAdminRefusedClaimClient(t, ctx, deviceSession, &model.AuthNetworkClientArgs{
@@ -108,7 +109,6 @@ func TestConfigLogBaseOneComesFromAnAppsSidecar(t *testing.T) {
 		}
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
-		holdTestConfigLog(t, ctx, networkId)
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		publish := func() (*NetworkConfigPinResult, error) {
 			return NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, childSession)
@@ -142,6 +142,7 @@ func TestConfigLogRoutesRefuseAnUnadmittedClient(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-unadmitted")
+		holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 		if _, err := NetworkConfigDelta(&NetworkConfigDeltaArgs{Signed: []byte{1}}, clientSession); err == nil {
 			t.Fatal("a process with no first cluster appended")
 		} else if status, _ := configLogRefusal(err); status != http.StatusServiceUnavailable {
@@ -150,7 +151,6 @@ func TestConfigLogRoutesRefuseAnUnadmittedClient(t *testing.T) {
 
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.NewId())
 		installTestConfigLogSequencer(t, world.Clock())
-		holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		_, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)

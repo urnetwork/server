@@ -29,6 +29,8 @@ type userReviewCompanies struct {
 	name          string
 	// what the signed definition says of every model of OpenAI's, whose list gives a name alone
 	chatDefaults sidecar.PlanModelDefaults
+	// the efforts it names where the case gives its models none; nil for the first model's own
+	chatEfforts []string
 }
 
 // Authorize exactly two signed models. The additional invisible row has
@@ -150,7 +152,14 @@ func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorl
 		}
 		if id == sidecar.PlanIdChatGpt {
 			// its list names no windows and no efforts
-			line["model_defaults"] = self.chatDefaults
+			defaults := self.chatDefaults
+			if 0 < len(self.chatEfforts) {
+				defaults.Efforts = nil
+				for _, effort := range self.chatEfforts {
+					defaults.Efforts = append(defaults.Efforts, sidecar.InferEffort(effort))
+				}
+			}
+			line["model_defaults"] = defaults
 		}
 		lines = append(lines, line)
 	}

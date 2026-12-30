@@ -179,9 +179,8 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		connect.AssertEqual(t, paid.FromTier, NetworkTierPro)
 		connect.AssertEqual(t, paid.PaidStorageLimitByteCount, int64(2000))
 
-		// Team, lapsed, a lapse's kind set. Its storage is home, so no plan it once had keeps what is left of it here, and
-		// its grace is listed as every network's is (network_storage_home.go), under entry 23 as under the rules before it,
-		// which a binary without the compute ledger keeps
+		// Team, lapsed, a lapse's kind set, its storage home: what is left here goes as every network's does, so its
+		// grace is listed (owner decision 1585), and a binary without the compute ledger gives it the same mail room
 		teamNetwork := testingSidecarLimitNetwork(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, teamNetwork))
@@ -190,6 +189,12 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		connect.AssertEqual(t, NetworkTierOfFresh(ctx, teamNetwork), NetworkTierFree)
 		testingStartGrace(t, ctx, teamNetwork, NetworkDowngradeGraceKindLapse, end)
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, teamNetwork, 6000), nil)
+		listed := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
+		if listed == nil {
+			t.Fatal("a fallen Team whose storage is home is not listed")
+		}
+		connect.AssertEqual(t, listed.Kind, NetworkDowngradeGraceKindLapse)
+		connect.AssertEqual(t, *listed.Refusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: 0, Used: 6000, Upgrade: true})
 		for _, planRules := range []bool{true, false} {
 			t.Cleanup(Testing_SetNetworkStoragePlanRules(planRules))
 			for _, c := range []struct {

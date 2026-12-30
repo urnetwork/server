@@ -252,7 +252,7 @@ func TestX402DataPackSaysBeforeItIsPaidThatItAddsNoHostedProxy(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", "x402.example")
 	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth, X402SkuComputeCreditConfigKey))
 	t.Cleanup(func() { SetX402Config(nil) })
-	// credit is sold only where the network that the payment makes could spend it
+	// a network that isn't made yet can spend credit, else it is quoted none
 	testComputeSpendableOnce.Do(func() {
 		sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
 	})

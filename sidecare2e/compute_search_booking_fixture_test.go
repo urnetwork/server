@@ -76,14 +76,16 @@ func newComputeWorld(t testing.TB) *computeWorld {
 		Clock:         clock,
 		ServiceTokens: world.t3.ServiceTokens(),
 	})
-	// the case's own stand-in says whether a network can spend credit, since this clock stands still (computeLedgerRedis.Get)
-	apiHost.Redis = &computeLedgerRedis{Redis: apiHost.Redis, clock: clock}
 	env, err := core.NewProcessEnv("api", apiHost)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sellerEnv, err := newComputeSellerEnv(apiHost, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	previousEnv := operator.GlobalEnv()
-	operator.SetGlobalEnv(env)
+	operator.SetGlobalEnv(sellerEnv)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previousEnv) })
 
 	// The projection and its signed log must use wall time like T3's clients.

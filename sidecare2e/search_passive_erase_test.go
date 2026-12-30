@@ -525,6 +525,9 @@ func runE2ePassiveVaultErase(t testing.TB) {
 	}
 	for index, one := range erasures {
 		last := index == len(erasures)-1
+		if one == nil {
+			t.Fatalf("ERASE %d of %d is empty", index+1, len(erasures))
+		}
 		if one.ErasureId != erase.ErasureId || one.EraserSidecarId != writerId || one.Complete != last {
 			t.Fatalf("ERASE %d of %d: erasure %s by %s, complete=%t", index+1, len(erasures), one.ErasureId, one.EraserSidecarId, one.Complete)
 		}

@@ -497,10 +497,10 @@ func TestE2eUserMerge14(t *testing.T) {
 			return core.Listen(ctx, "tls/443/"+host, &sidecar.SocketListenSettings{AppMode: "http"})
 		})
 		merge14Refused(ctx, t, tlsSettings, "the admin's share host on Dana's desktop", func(ctx context.Context) (*sidecar.SocketListener, error) {
-			return core.ListenProgramSharePublish(ctx, merge14Host(team.Owner.MemberId)+"."+merge14Scope, &sidecar.SocketListenSettings{AppMode: "http"}, always)
+			return core.ListenProgramSharePublish(ctx, merge14Host(team.Owner.MemberId)+"."+merge14Scope, &sidecar.ProgramShareHostOrigin{MemberId: team.Owner.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
 		merge14Refused(ctx, t, tlsSettings, "Dana's share host outside her scope", func(ctx context.Context) (*sidecar.SocketListener, error) {
-			return core.ListenProgramSharePublish(ctx, merge14Host(team.dana.MemberId), &sidecar.SocketListenSettings{AppMode: "http"}, always)
+			return core.ListenProgramSharePublish(ctx, merge14Host(team.dana.MemberId), &sidecar.ProgramShareHostOrigin{MemberId: team.dana.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
 		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 
@@ -606,9 +606,11 @@ func TestE2eUserMerge14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reviewed, err := first.review(ctx, program.Id, "")
-		if err != nil || reviewed.Audience != "team" {
-			t.Fatalf("a share's sheet under team: %+v, %v", reviewed, err)
+		app := shares.app(ctx, t)
+		raw, err := app.ReviewShare(program.Id.String(), "")
+		reviewed := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
+		if reviewed.Audience != "team" {
+			t.Fatalf("a share's sheet under team: %+v", reviewed)
 		}
 
 		// off answers 404 at the next request, then holds no listener
@@ -617,16 +619,16 @@ func TestE2eUserMerge14(t *testing.T) {
 		for _, path := range []string{"", "/graph", "/program.agentx"} {
 			merge14Gone(ctx, t, teammate, shares.page+path)
 		}
-		if _, err := first.review(ctx, program.Id, ""); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := app.ReviewShare(program.Id.String(), ""); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramsShareOff.Error()) {
 			t.Fatalf("a new share's sheet under off: %v", err)
 		}
-		if _, err := first.share(ctx, reviewed.ReviewId); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := app.Share(reviewed.ReviewId); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramsShareOff.Error()) {
 			t.Fatalf("a share reviewed before off: %v", err)
 		}
 		shares.awaitWithdrawn(ctx, t)
 		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 		merge14Refused(ctx, t, tlsSettings, "a desktop that serves its share under off", func(ctx context.Context) (*sidecar.SocketListener, error) {
-			return core.ListenProgramSharePublish(ctx, host, &sidecar.SocketListenSettings{AppMode: "http"}, always)
+			return core.ListenProgramSharePublish(ctx, host, &sidecar.ProgramShareHostOrigin{MemberId: team.dana.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
 		// the scope's wildcard answers on: a verified network's computers may serve outside assistants at hosts that no grant
 		// names (§13.9; owner decisions 1596 and 1597), and nothing listens at the share's

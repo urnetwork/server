@@ -194,15 +194,6 @@ func startUserToolSearch(ctx context.Context, t testing.TB, world *computeLedger
 		t.Fatal(err)
 	}
 	keys := fmt.Appendf(nil, "payer_key: %s\nsigner_key: %s\n", hex.EncodeToString(payerKey.Serialize()), hex.EncodeToString(signerBytes))
-	// the engine's gate, as an operator records its pass: until then no network searches with it (owner decision 1498)
-	gate, known := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdParallel)
-	if !known {
-		t.Fatal("the search engine has no gate")
-	}
-	if _, err := computeservice.NewComputeProviderStore(self.db, nil).RecordGate(ctx, computeservice.ComputeProviderIdParallel,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator"}, world.clock.Now()); err != nil {
-		t.Fatalf("open the search engine: %v", err)
-	}
 	self.startSigner(ctx, keys)
 	self.publishCatalog(ctx)
 	self.startBroker(ctx)
@@ -258,7 +249,7 @@ func (self *userToolSearch) signPolicy() {
 	self.tickets.Sit(batch)
 }
 
-// One price for a search in every mode the gateway has.
+// One price for a search in every mode the gateway has, whose gate has passed.
 func (self *userToolSearch) publishCatalog(ctx context.Context) {
 	t := self.t
 	t.Helper()
@@ -275,6 +266,7 @@ func (self *userToolSearch) publishCatalog(ctx context.Context) {
 	self.engineSettings = computeservice.DefaultComputeEngineSettings()
 	self.engineSettings.Search.ReportPollInterval = self.settings.JobInterval
 	now := self.clock.Now()
+	passUserSearchGate(t, ctx, self.db, now)
 	if err := computeservice.NewComputeCatalogStore(self.db, self.engineSettings.Broker).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: []*protocol.InferCatalogSection{{

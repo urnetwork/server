@@ -43,8 +43,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -564,9 +562,8 @@ func userPublicNetQuery(r *http.Request) ([]byte, error) {
 
 var userPublicNetRoots struct {
 	stateLock sync.Mutex
-	path      string
-	// what the file holds: a root drawn again has the same key and another
-	// signature, so only the first drawing is the one a verifier read
+	// what the process's file holds of them: a root drawn again has the same key
+	// and another signature, so only the first drawing is the one a verifier read
 	roots []byte
 	// the resolvers' authority, whose root is among roots
 	resolver *userPublicNetAuthority
@@ -600,14 +597,12 @@ func newUserPublicNetAuthority(name string) (*userPublicNetAuthority, error) {
 	return &userPublicNetAuthority{root: root, key: key}, nil
 }
 
-// Puts the fakes' roots where a device looks for the system's. It fails when
-// something in this process read the system's roots before, since Go keeps
-// what it read first.
-func useUserPublicNetRoots(t testing.TB) {
+// The fakes' roots and the resolvers', drawn once in a process.
+func userPublicNetRootsOnce(t testing.TB) []byte {
 	t.Helper()
 	userPublicNetRoots.stateLock.Lock()
 	defer userPublicNetRoots.stateLock.Unlock()
-	if userPublicNetRoots.path == "" {
+	if userPublicNetRoots.roots == nil {
 		services := []computetest.FakeTlsService{
 			computetest.FakeTlsServiceWeb, computetest.FakeTlsServiceParallel, computetest.FakeTlsServiceCalendar,
 			computetest.FakeTlsServiceGitHost, computetest.FakeTlsServiceFileSite,
@@ -631,22 +626,18 @@ func useUserPublicNetRoots(t testing.TB) {
 		// the world's own ingress too, which a device's broker client dials
 		ingress, _ := userSdkWorldAuthority(t)
 		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ingress.Raw})...)
-		// kept past this test, for the process's one read
-		dir, err := os.MkdirTemp("", "user-public-net-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if closing := caseCloseRunning.Load(); closing != nil {
-			closing.sharePath(dir, "the public net's roots, which the process reads once and every later case of it trusts")
-		}
-		path := filepath.Join(dir, "roots.pem")
-		if err := os.WriteFile(path, roots, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		userPublicNetRoots.path, userPublicNetRoots.roots, userPublicNetRoots.resolver = path, roots, resolver
+		userPublicNetRoots.roots, userPublicNetRoots.resolver = roots, resolver
 	}
-	t.Setenv("SSL_CERT_FILE", userPublicNetRoots.path)
-	for remaining := userPublicNetRoots.roots; ; {
+	return userPublicNetRoots.roots
+}
+
+// Puts the fakes' roots where a device looks for the system's. It fails when
+// something in this process read the system's roots before, since Go keeps
+// what it read first.
+func useUserPublicNetRoots(t testing.TB) {
+	t.Helper()
+	useUserProcessRoots(t)
+	for remaining := userPublicNetRootsOnce(t); ; {
 		block, rest := pem.Decode(remaining)
 		if block == nil {
 			break

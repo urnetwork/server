@@ -383,10 +383,14 @@ func TestE2eUserDue13(t *testing.T) {
 	// the check takes to launch (§34.6)
 	extraServed, extraModel := dueNamedModel("due13-extra", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", JobForegroundMs: (10 * time.Minute).Milliseconds()})
 	meter := newDue13Meter()
-	// a run on a desktop has 200 at work (DESIGN-COMPUTE 34.8, 53.7), more than there are children here
-	backstop := func(settings *sidecar.HarnessSettings) { settings.AgentDesktopConcurrentCount = due13Backstop }
+	configure := func(core *sidecar.SidecarSettings) {
+		meter.install(core)
+		// a desktop has 200 of one run's agents at work (§53.7): this laptop is set to the 32 every other host has, which
+		// the atlas's 46 children pass
+		core.Harness.AgentDesktopConcurrentCount = due13Backstop
+	}
 	// 31 agents open in one step, each with writes of its own to her network's record
-	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Harness: backstop, Configure: meter.install, StepWait: 2 * time.Minute}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: configure, StepWait: 2 * time.Minute}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
 		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		meter.watch(func() bool { return heard.working("survey") || heard.working("archive") })

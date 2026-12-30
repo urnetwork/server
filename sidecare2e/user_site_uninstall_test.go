@@ -40,6 +40,9 @@ var inst20Locales = []string{
 	"pt-PT", "ru", "sv", "sw", "th", "tr", "uk", "vi", "zh", "zh-HK",
 }
 
+// The guide's sections on taking ur out: of the coding tools, of a computer by either script, and what stays.
+var inst20Sections = []string{"uninstall", "uninstall-unix", "uninstall-windows", "data"}
+
 // What testdata/inst20/visit.mjs says a page showed.
 type inst20Part struct {
 	Status   int
@@ -77,8 +80,8 @@ type inst20Visit struct {
 	Locales map[string]*inst20Part
 }
 
-// Serves the staged ur.io (testdata/inst20/stage.sh) through its own Nginx rules, with the release's scripts and sums
-// where a promotion puts them, and answers its host and port.
+// Serves the staged ur.io (testdata/inst20/stage.sh) through its own Nginx rules, with the release's scripts and its
+// statement where its build puts them, and answers its host and port.
 func serveInst20Site(t *testing.T, site string, address string, files map[string][]byte) {
 	t.Helper()
 	server := &siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), Files: files}
@@ -121,7 +124,7 @@ func visitInst20(t *testing.T, site string, variant string, address string) *ins
 	if variant == "headless" {
 		argv = append(argv, filepath.Join(site, "node_modules", "playwright", "index.mjs"), site1Input(t, "SIDECAR_CHROMIUM"))
 	}
-	asked, err := json.Marshal(map[string]any{"guide": inst20Guide, "scripts": []string{inst20Shell, inst20Power}, "pages": []string{"/install", "/cli"}, "locales": inst20Locales})
+	asked, err := json.Marshal(map[string]any{"guide": inst20Guide, "sections": inst20Sections, "scripts": []string{inst20Shell, inst20Power}, "pages": []string{"/install", "/cli"}, "locales": inst20Locales})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +172,7 @@ func TestE2eUserInst20(t *testing.T) {
 	serveInst20Site(t, site, address, files)
 	visit := visitInst20(t, site, run.Variant, address)
 
-	// 1. The guide's Uninstall part.
+	// 1. The guide's sections on uninstalling.
 	guide := visit.Guide
 	if guide.Status != http.StatusOK || guide.Path != inst20Guide || !strings.HasPrefix(guide.Text, "Uninstall ") || (guide.Seen != nil && !*guide.Seen) {
 		t.Fatalf("the install guide shows no Uninstall part: %+v", guide)
@@ -250,7 +253,7 @@ func requireInst20Sums(t *testing.T, kit *releaseKit, address string, newest *co
 	}
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
 	fetch := func(name string) string {
-		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"curl", "-fsSLO", computetest.FakeReleaseBaseUrl + "/latest/download/" + name}, Env: on.UrEnviron()})
+		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"curl", "-fsSLO", computetest.FakeReleaseUrl + "/latest/download/" + name}, Env: on.UrEnviron()})
 		if err != nil || result.Exit != 0 {
 			t.Fatalf("the newest release's %s: %v\n%+v", name, err, result)
 		}
@@ -261,14 +264,10 @@ func requireInst20Sums(t *testing.T, kit *releaseKit, address string, newest *co
 		return string(data)
 	}
 	sums := fetch("SHA256SUMS")
-	signer, err := newest.Pair.InstallSignerLine()
-	if err != nil {
-		t.Fatal(err)
-	}
 	work := t.TempDir()
-	signers, signature := filepath.Join(work, "signers"), filepath.Join(work, computetest.FakeReleaseInstallSignatureName)
-	site1Write(t, signers, []byte(signer+"\n"))
-	site1Write(t, signature, []byte(fetch(computetest.FakeReleaseInstallSignatureName)))
+	signers, signature := filepath.Join(work, "signers"), filepath.Join(work, computetest.FakeReleaseSshsigName)
+	site1Write(t, signers, []byte(newest.Pair.SignerLine()+"\n"))
+	site1Write(t, signature, []byte(fetch(computetest.FakeReleaseSshsigName)))
 	verify := func(sums string) (string, error) {
 		command := exec.CommandContext(t.Context(), "ssh-keygen", "-Y", "verify", "-f", signers, "-I", computetest.FakeInstallNamespace, "-n", computetest.FakeInstallNamespace, "-s", signature)
 		command.Stdin = strings.NewReader(sums)
@@ -347,7 +346,7 @@ func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, relea
 				t.Fatalf("the saved copy is not the newest release's: %d bytes, %v", len(saved), err)
 			}
 			// "check the copy", as the guide's own part says: the sums and every file whose name begins with theirs
-			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs "+computetest.FakeReleaseInstallSignatureName+"; do curl -fsSLO "+computetest.FakeReleaseBaseUrl+"/latest/download/$name || exit; done", 0)
+			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs "+computetest.FakeReleaseSshsigName+"; do curl -fsSLO "+computetest.FakeReleaseUrl+"/latest/download/$name || exit; done", 0)
 			if said := do("ur release verify .", 0); !regexp.MustCompile(`(?m)^.*uninstall\.sh.*\bgood\b|^.*\bgood\b.*uninstall\.sh`).MatchString(said) {
 				t.Fatalf("ur does not say that the saved copy is good:\n%s", said)
 			}

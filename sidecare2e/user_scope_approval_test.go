@@ -430,10 +430,13 @@ func (self *scope9Approvals) shownAsAutomatic(ctx context.Context, t testing.TB)
 		if strings.Count(output, sidecar.SafetyAutoDecisionText) < len(self.automatic) || strings.Contains(strings.ToLower(output), "dana") {
 			t.Errorf("ur approvals --auto on %s says\n%s", name, output)
 		}
+		// what the check left to her stands there as that, and nothing else she decided does
 		for _, approvalId := range self.person {
-			// what the check read and left to her is there as that, and what it never read isn't
-			if _, after, shown := strings.Cut(output, "approval "+approvalId.String()+"\n"); shown && !strings.HasPrefix(after, "  it came to you:\n") {
-				t.Errorf("ur approvals --auto on %s shows Dana's own decision of %s as\n%s", name, approvalId, after)
+			_, entry, listed := strings.Cut(output, "  approval "+approvalId.String()+"\n")
+			verdict := ledger.verdicts[approvalId]
+			left := verdict != nil && verdict.GetVerdict() == uint32(sidecar.SafetyVerdictAsk) && verdict.GetReason() != uint32(sidecar.SafetyReasonNotAcknowledged)
+			if listed != left || listed && !strings.HasPrefix(entry, "  it came to you:\n") {
+				t.Errorf("ur approvals --auto on %s shows Dana's own decision of %s (listed %t) with the verdict %v", name, approvalId, listed, verdict)
 			}
 		}
 	}
@@ -653,14 +656,15 @@ func (self *scope9Approvals) phoneHistory(t testing.TB) map[sidecar.Id]*sidecar.
 	if shown, err := self.phone.app.AutoApprovals().History(); err != nil || json.Unmarshal([]byte(shown), history) != nil || !history.Complete {
 		t.Fatalf("the phone's history of automatic approvals: %v\n%s", err, shown)
 	}
-	automatic, _ := safeHistoryItems(t, history)
-	return automatic
+	return safeHistoryApprovals(t, history).approved
 }
 
 // What ur prints for args in terminal.
 func (self *scope9Approvals) ur(ctx context.Context, t testing.TB, terminal *userGatewayCli, args ...string) string {
 	t.Helper()
-	output, err := terminal.command(ctx, terminal.executable, args...).Output()
+	command := terminal.command(ctx, terminal.executable, args...)
+	output, err := command.Output()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}

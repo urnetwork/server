@@ -231,33 +231,19 @@ func (self *scrubDesk) awaitRewritten(ctx context.Context, t testing.TB, entryId
 // Starts an agent on model from the desktop app.
 func (self *scrubDesk) start(t testing.TB, name, model string) *scrubAgent {
 	t.Helper()
-	before := scrubFolders(t, self.workspaces[self.laptop])
+	before := userWorkspaces(t, self.workspaces[self.laptop])
 	agent := self.agentOn(t, name, model)
-	return &scrubAgent{safeDeskAgent: agent, desk: self, workspace: scrubNewFolder(t, self.workspaces[self.laptop], before)}
+	return &scrubAgent{safeDeskAgent: agent, desk: self, workspace: scrubNewWorkspace(t, self.workspaces[self.laptop], before)}
 }
 
-// The folders in directory.
-func scrubFolders(t testing.TB, directory string) []string {
+// The workspace that an agent's start made in directory, the only one that before does not hold.
+func scrubNewWorkspace(t testing.TB, directory string, before []string) string {
 	t.Helper()
-	entries, err := agentFolders(directory)
+	workspace, err := userOneWorkspace(directory, before...)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the workspace of a started agent: %v", err)
 	}
-	names := []string{}
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	return names
-}
-
-// The one folder of directory that was not among before.
-func scrubNewFolder(t testing.TB, directory string, before []string) string {
-	t.Helper()
-	added := slices.DeleteFunc(scrubFolders(t, directory), func(name string) bool { return slices.Contains(before, name) })
-	if len(added) != 1 {
-		t.Fatalf("starting an agent made %d workspaces, not one", len(added))
-	}
-	return filepath.Join(directory, added[0])
+	return workspace
 }
 
 // Dana puts a file into the workspace, at its path there.

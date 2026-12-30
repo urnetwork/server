@@ -75,6 +75,7 @@ func (self *userToolTerminal) readAll() {
 		}()
 		self.monitor.NotifyAll()
 		if err != nil {
+			casePrinted(self.command, self.screen())
 			return
 		}
 	}

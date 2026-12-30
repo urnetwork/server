@@ -1045,6 +1045,7 @@ type userMail5Held struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Plan    struct {
+		PlanId  string `json:"plan_id"`
 		Inboxes []struct {
 			RepoId sidecar.Id `json:"repo_id"`
 			Inbox  string     `json:"inbox"`
@@ -1068,11 +1069,12 @@ func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, 
 	space.GetApi().SetByJwt(strings.TrimPrefix(cleo.Member.Root, "Bearer "))
 	cleo.Phone.app.Team().SetApi(space.GetApi())
 	defer cleo.Phone.app.Team().SetApi(nil)
-	shown, err := cleo.Phone.app.Team().PlanRemoveMember(`{"member_id":"` + self.team.Owner.MemberId.String() + `"}`)
-	if err != nil {
-		t.Fatalf("Cleo's app plans the removal of a group's last reader: %v", err)
+	planned := &userMail5Held{}
+	plan, err := cleo.Phone.app.Team().PlanRemoveMember(`{"member_id":"` + self.team.Owner.MemberId.String() + `"}`)
+	if err != nil || json.Unmarshal([]byte(plan), planned) != nil || !planned.Ok || planned.Plan.PlanId == "" {
+		t.Fatalf("Cleo's app planned the removal of a group's last reader as %s: %v", plan, err)
 	}
-	answer, err := cleo.Phone.app.Team().RemoveMember(userTeamShownRemoval(t, self.team.Owner.MemberId, shown))
+	answer, err := cleo.Phone.app.Team().RemoveMember(userTeamPlannedRemoval(self.team.Owner.MemberId, planned.Plan.PlanId))
 	held := &userMail5Held{}
 	if err != nil || json.Unmarshal([]byte(answer), held) != nil || held.Ok || held.Denied || held.Code != "inbox_keys" {
 		t.Fatalf("Cleo's app answered the removal of a group's last reader with %s: %v", answer, err)

@@ -294,9 +294,8 @@ func TestE2eUserScrub15Program(t *testing.T) {
 		runId := runUserScrub15Program(ctx, t, core, harness, writer, program.Id)
 		directory := userReviewRuntimeDirectory(t)
 		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", core)
-		laptop.serve(t, append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }), sidecar.DaemonSidecarEnrollmentMethod()),
-			sidecar.ProgramShareDaemonMethods(laptop.daemon), sidecar.ProgramExportDaemonMethods(laptop.daemon))
-		shareUserScrub15(ctx, t, laptop, shares, program.Id)
+		shares.open(t, laptop)
+		shareUserScrub15(ctx, t, shares, program.Id)
 
 		// the share's own disclosure of the run
 		disclosed := []sidecar.Id{}
@@ -313,6 +312,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Fatalf("the share left %d disclosures of its run, want one", len(disclosed))
 		}
 
+		laptop.serve(t, append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }), sidecar.DaemonSidecarEnrollmentMethod()))
 		jwt := session.NewByJwt(shares.network.NetworkId, shares.network.OwnerUserId, "dana", false, false).Testing_Sign()
 		app := openUserScrubApp(ctx, t, shares.space, jwt, core, directory, "laptop")
 		raw, err := app.Redactions().Preview([]byte(userScrub15Phrase))
@@ -342,7 +342,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Error("the redaction's result holds the words themselves")
 		}
 		outageUserScrub15(ctx, t, world, writer, vaultId, run)
-		session := checkUserScrub15Archive(ctx, t, laptop, program.Id)
+		session := checkUserScrub15Archive(t, shares.app(ctx, t), program.Id)
 		if remaining := engine.Remaining(); remaining != 0 {
 			t.Errorf("%d scripted turns were not asked for", remaining)
 		}
@@ -371,11 +371,10 @@ func (self *userVariantRun) ranInChild() {
 	}
 }
 
-// Shares the program with its history: Dana's review in her desktop's app, over its ur daemon, and her approval on the
-// phone.
-func shareUserScrub15(ctx context.Context, t testing.TB, laptop *userReviewTerminal, shares *programShareWorld, program sidecar.Id) {
+// Shares the program with its history: Dana's review on the desktop, and her approval on the phone.
+func shareUserScrub15(ctx context.Context, t testing.TB, shares *programShareWorld, program sidecar.Id) {
 	t.Helper()
-	programs := laptop.app.Programs()
+	programs := shares.app(ctx, t)
 	raw, err := programs.ReviewShare(program.String(), `{"history":true}`)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	if !review.History {
@@ -402,12 +401,16 @@ func shareUserScrub15(ctx context.Context, t testing.TB, laptop *userReviewTermi
 	}
 }
 
-// The program's export with its history in Dana's terminal, after the redaction: a session, which it answers, and none of
-// the redacted words in any file.
-func checkUserScrub15Archive(ctx context.Context, t testing.TB, laptop *userReviewTerminal, program sidecar.Id) string {
+// The program's export with its history, after the redaction: a session, which it answers, and none of the redacted words
+// in any file.
+func checkUserScrub15Archive(t testing.TB, programs *sdk.SidecarPrograms, program sidecar.Id) string {
 	t.Helper()
+	raw, err := programs.ReviewExport(program.String(), `{"history":true}`)
+	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
 	path := filepath.Join(t.TempDir(), "program.agentx")
-	laptop.confirm(t, ctx, "History: included", "y", "program", "export", program.String(), "-o", path, "--history")
+	if _, err := programs.Export(review.ReviewId, path); err != nil {
+		t.Fatalf("export after the redaction: %v", err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

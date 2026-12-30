@@ -230,6 +230,39 @@ func (self *h1FailureSnapshotLogger) Infof(format string, args ...any) {
 	self.Logger.Infof(format, args...)
 }
 
+// connect writes the sequence_exit line at V(1), so that level is on for the recorder; the wrapped logger still gets
+// what its own verbosity takes.
+func (self *h1FailureSnapshotLogger) V(level int32) clientconnect.Verbose {
+	return observeSequenceExits(self.Logger.V(level), level, self.recorder.observe)
+}
+
+type sequenceExitVerbose struct {
+	clientconnect.Verbose
+	observe func(format string, args []any)
+}
+
+func observeSequenceExits(verbose clientconnect.Verbose, level int32, observe func(format string, args []any)) clientconnect.Verbose {
+	if level != 1 {
+		return verbose
+	}
+	return &sequenceExitVerbose{Verbose: verbose, observe: observe}
+}
+
+func (self *sequenceExitVerbose) Enabled() bool { return true }
+
+func (self *sequenceExitVerbose) Info(args ...any) {
+	if self.Verbose.Enabled() {
+		self.Verbose.Info(args...)
+	}
+}
+
+func (self *sequenceExitVerbose) Infof(format string, args ...any) {
+	self.observe(format, args)
+	if self.Verbose.Enabled() {
+		self.Verbose.Infof(format, args...)
+	}
+}
+
 func (self *h1FailureSnapshotRecorder) observe(format string, args []any) {
 	event, matched, malformed := decodeH1FailureExit(format, args)
 	if malformed {

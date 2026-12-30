@@ -12,6 +12,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/miekg/dns"
@@ -201,25 +202,29 @@ func reviveDnsAliasInTx(
 	now time.Time,
 	settings *DnsAliasSettings,
 ) (*sidecar.DnsAliasAnswer, error) {
-	if !networkNameExistsInTx(
+	retiring := false
+	held, err := tx.Query(
 		ctx,
-		tx,
 		`
-			SELECT EXISTS (
-				SELECT 1 FROM dns_label
-				WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4 AND state = $5
-				FOR UPDATE
-			)
+			SELECT true FROM dns_label
+			WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4 AND state = $5
+			FOR UPDATE
 		`,
 		root,
 		name,
 		request.NetworkId,
 		DnsLabelKindAlias,
 		DnsLabelStateRetiring,
-	) {
+	)
+	server.WithPgResult(held, err, func() {
+		if held.Next() {
+			server.Raise(held.Scan(&retiring))
+		}
+	})
+	if !retiring {
 		return nil, nil
 	}
-	// before the address is live: the root writes nothing in the zone of a live one (isDnsNetworkZoneOwnerInTx)
+	// the CAA leaves while the address still retires: the root writes nothing at a live address
 	result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
 		Root: root,
 		Deletes: []dnsservice.DnsRecordKey{
@@ -229,11 +234,11 @@ func reviveDnsAliasInTx(
 	if err != nil {
 		return nil, err
 	}
-	server.RaisePgResult(tx.Exec(
+	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE dns_label SET state = $5, state_time = $6, certified_time = NULL
-			WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4
+			WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4 AND state = $7
 		`,
 		root,
 		name,
@@ -241,7 +246,11 @@ func reviveDnsAliasInTx(
 		DnsLabelKindAlias,
 		DnsLabelStateLive,
 		now.UTC(),
+		DnsLabelStateRetiring,
 	))
+	if tag.RowsAffected() != 1 {
+		return nil, errors.New("the retiring address changed under its lock")
+	}
 	touchDnsLabelMapInTx(ctx, tx, root, request.NetworkId, result.Serial)
 	targetId := request.NetworkId
 	AddAdminEventInTx(ctx, tx, &AdminEvent{

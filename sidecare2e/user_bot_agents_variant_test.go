@@ -275,8 +275,12 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, broadcast.Thread))
 		})
 		showUserBotOutput(closing, "phone", "the broadcast", userBot4Json(t, told), notice)
-		// a line to all puts no agent to work (owner decision 1477): the parser reads it once Dana speaks to it
-		parser.reads(ctx, t, "the parser's turn after the broadcast", 1)
+		// a line to every agent starts a turn of none (owner decision 1477): the parser reads it at Dana's next word to it
+		toldParser := func() bool { return strings.Contains(strings.Join(parser.talker.texts(), "\n"), notice) }
+		if toldParser() {
+			t.Fatal("Dana's word to every agent began a turn of the parser")
+		}
+		parser.hears(ctx, t, "the parser's turn after the broadcast", userBot3AskNext, toldParser)
 		journey.checkpoint(ctx, t, userBot3OfflineBroadcast, broadcast.Thread)
 		laptop.Start(ctx, t)
 		awaitUserBot3LaptopAgents(ctx, t, laptop, reviewer.Name)

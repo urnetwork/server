@@ -38,12 +38,12 @@ const (
 	userHome6FileCount = 6
 )
 
-// What `ur storage import` says of a whole export of the store in use, of a folder that holds none, and of somebody
-// else's.
+// What `ur storage import` says of a whole export of the store in use, of a folder that holds none, and what every device
+// says of an export that another network made.
 const (
-	userHome6AllThere       = "All of it that can come back is in your storage already."
-	userHome6NoExport       = "this isn't an export or a takeout, or files are missing"
-	userHome6AnothersExport = "this is another network's export"
+	userHome6AllThere     = "All of it that can come back is in your storage already."
+	userHome6NoExport     = "this isn't an export or a takeout, or files are missing"
+	userHome6OtherNetwork = "another network's export"
 )
 
 // Sam's USB disk.
@@ -155,73 +155,54 @@ func exportUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, d
 	return words, true
 }
 
-// What the holder says of the export in dir as Sam asks to import it: its words, and whether it checked whole. A whole
-// one is a copy of the very store in use, so all that it has is there already and nothing of it comes in (owner decision
-// 1593). A device that uses another store reads one in: TestE2eUserHome6Restore and TestE2eUserHome6ExportIntoTheStore.
+// What the holder says of the export in dir as Sam picks it to bring files back: its words, and whether it was read whole.
+// Its files are all in the store in use, so a whole one brings nothing back (owner decision 1593). A device that uses
+// another store has some of it come in: TestE2eUserHome6ExportComesBack and TestE2eUserHome6ExportIntoTheStore.
 func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string) (string, bool) {
 	t.Helper()
 	nas := self.world.Nas
 	if nas == nil {
-		return checkUserHome6InApp(ctx, t, self.world.Phone.app, dir)
+		return checkUserHome6InApp(ctx, t, self.world, self.world.Phone, dir)
 	}
 	importing := nas.Terminal(ctx, t, "storage", "import", dir)
 	importing.Await("[y/N] ")
 	importing.Answer("yes")
 	words, _ := importing.End()
 	whole := strings.Contains(words, userHome6AllThere)
-	if refused := strings.Contains(words, userHome6NoExport) || strings.Contains(words, userHome6AnothersExport); whole == refused {
-		t.Fatalf("ur storage import neither checked the export whole nor refused it: %s", words)
+	refused := strings.Contains(words, userHome6NoExport) || strings.Contains(words, userHome6OtherNetwork)
+	if whole == refused {
+		t.Fatalf("ur storage import neither read the export whole nor refused it: %s", words)
 	}
 	return words, whole
 }
 
-// The same in an app, whichever device it runs on: a whole export of the store in use is then on its page "Bring files
-// back", which has nothing of it to choose.
-func checkUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, dir string) (string, bool) {
+// The same on the page "Bring files back" of the app on device. The words are the page's reason, as the app draws it.
+func checkUserHome6InApp(ctx context.Context, t testing.TB, world *userVariantWorld, device *userSdkPhone, dir string) (string, bool) {
 	t.Helper()
-	words, whole := importUserHome6InApp(ctx, t, app, dir)
-	if !whole {
-		return words, false
-	}
-	var page *sidecar.StorageBringBackPage
-	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the app to compare the export with the storage", func(ctx context.Context) (_ bool, err error) {
-		if page, err = app.Core().StorageBringBackPage(ctx); err != nil {
-			return false, err
+	account, signOut := openUserSdkAccountApi(ctx, t, world.Space, world.Credential)
+	defer signOut()
+	back := openExportBringPage(world, account, device)
+	defer back.close(t)
+	stateId := back.check(ctx, t, dir)
+	switch {
+	case stateId == sdk.SidecarStorageBringBackChoose:
+		if back.shown.SourceKindId != sdk.SidecarStorageBringBackExport || back.shown.UnknownCount != 0 {
+			t.Errorf("the page takes a copy of the store in use for %+v", back.shown)
 		}
-		if page.Error != sidecar.StorageBringBackErrorNone {
-			t.Fatalf("the app stopped comparing a whole export: %+v", page)
+		for _, row := range back.rows() {
+			if row.CanChoose {
+				t.Errorf("the page offers to bring back what the store in use has: %+v", row)
+			}
 		}
-		return page.Stage == sidecar.StorageBringBackChoose, nil
-	})
-	if !page.Own || page.SourceKind != sidecar.StorageBringBackExport || page.UnknownCount != 0 {
-		t.Errorf("the app takes a copy of the store in use for %+v", page)
+		back.giveUp(ctx, t)
+		return "read whole", true
+	case stateId == sdk.SidecarStorageBringBackPick && back.shown.ErrorId == sdk.SidecarStorageBringBackErrorNetwork:
+		return userHome6OtherNetwork, false
+	case stateId == sdk.SidecarStorageBringBackPick && back.shown.ErrorId == sdk.SidecarStorageBringBackErrorFiles:
+		return "no export, or files are missing", false
 	}
-	for _, part := range page.Parts {
-		if part.CanChoose {
-			t.Errorf("the app would bring back what is there already: %+v", part)
-		}
-	}
-	dropUserHome6InApp(ctx, t, app)
-	return words, true
-}
-
-// Has an app check the export in dir, which is of the store it uses, and answers its words and whether it checked whole.
-func importUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, dir string) (string, bool) {
-	t.Helper()
-	result := userDecAnswer(ctx, t, "import an export", func(callback sdk.SidecarResultCallback) { app.Storage().Import(dir, callback) })
-	if result.Ok && result.Value != "" || !result.Ok && result.Code != sidecar.StorageRefusalExportInvalid {
-		t.Fatalf("the app neither checked the export whole nor refused it: %+v", result)
-	}
-	return result.Code + ": " + result.Message, result.Ok
-}
-
-// Lets go of what an app had picked to bring back.
-func dropUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
-	t.Helper()
-	act := &sidecar.StorageBringBackAct{Act: sidecar.StorageBringBackActGiveUp}
-	if err := app.Core().ActOnStorageBringBack(ctx, act, sidecar.SidecarActConfirmed); err != nil {
-		t.Fatalf("let go of the checked export: %v", err)
-	}
+	t.Fatalf("the page neither read the export whole nor refused it: %q (%s)", stateId, back.shown.ErrorId)
+	return "", false
 }
 
 // The holder is switched off and on again.
@@ -381,7 +362,7 @@ func TestE2eUserHome6(t *testing.T) {
 		if words, whole := holder.check(ctx, t, disk.dir); !whole {
 			t.Fatalf("the finished export does not check whole: %s", words)
 		}
-		if words, whole := checkUserHome6InApp(ctx, t, phone.app, disk.dir); !whole {
+		if words, whole := checkUserHome6InApp(ctx, t, world, phone, disk.dir); !whole {
 			t.Fatalf("the finished export does not check whole on the phone: %s", words)
 		}
 
@@ -427,10 +408,10 @@ func TestE2eUserHome6(t *testing.T) {
 		if words, whole := neighborHolder.check(ctx, t, neighborDir); !whole {
 			t.Errorf("the neighbour's export does not check whole for him: %s", words)
 		}
-		if words, whole := holder.check(ctx, t, neighborDir); whole || !strings.Contains(words, "another network's export") {
+		if words, whole := holder.check(ctx, t, neighborDir); whole || !strings.Contains(words, userHome6OtherNetwork) {
 			t.Errorf("Sam's device says of a neighbour's export %s", words)
 		}
-		if words, whole := neighborHolder.check(ctx, t, disk.dir); whole || !strings.Contains(words, "another network's export") {
+		if words, whole := neighborHolder.check(ctx, t, disk.dir); whole || !strings.Contains(words, userHome6OtherNetwork) {
 			t.Errorf("the neighbour's device says of Sam's export %s", words)
 		}
 
@@ -536,7 +517,7 @@ func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 		closing.Screens().SaysError("phone", "export", "disk is full", "make room")
 		disk.clear(t)
 		directory := userHome6Directory(t, disk.dir)
-		if words, whole := checkUserHome6InApp(ctx, t, app, disk.dir); whole {
+		if words, whole := checkUserHome6InApp(ctx, t, world, world.Phone, disk.dir); whole {
 			t.Fatalf("an export that stopped checks whole: %s", words)
 		}
 
@@ -583,7 +564,7 @@ func TestE2eUserHome6ThroughTheHolder(t *testing.T) {
 		cut(1)
 		exported := userDecFiles(t, disk.dir)
 		requireUserHome6Whole(t, disk.dir, directory, world.NetworkId(), sidecar.Id(journey.repoId.Bytes()), history.HeadVersion, exported)
-		if words, whole := checkUserHome6InApp(ctx, t, app, disk.dir); !whole {
+		if words, whole := checkUserHome6InApp(ctx, t, world, world.Phone, disk.dir); !whole {
 			t.Fatalf("the finished export does not check whole on the phone: %s", words)
 		}
 		cut(2)

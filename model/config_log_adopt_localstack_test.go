@@ -79,21 +79,26 @@ func testConfigLogAdoptStackCluster(t testing.TB) sidecar.BlobCluster {
 }
 
 func TestConfigLogAdoptOneAdoptionOnMinio(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptOneAdoption(t, testConfigLogAdoptStackCluster)
 }
 
 func TestConfigLogAdoptRefusesWithNothingWrittenOnMinio(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptRefusesWithNothingWritten(t, testConfigLogAdoptStackCluster)
 }
 
 func TestConfigLogAdoptKillThenRetryOnMinio(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptKillThenRetry(t, testConfigLogAdoptStackCluster)
 }
 
 func TestConfigLogAdoptRenewalOnMinio(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptRenewal(t, testConfigLogAdoptStackCluster)
 }
 
 func TestConfigLogAdoptRenewalKillThenRetryOnMinio(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptRenewalKillThenRetry(t, testConfigLogAdoptStackCluster)
 }

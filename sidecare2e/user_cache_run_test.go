@@ -262,7 +262,7 @@ func TestE2eUserCache1(t *testing.T) {
 		for _, open := range []sidecar.HarnessAgent{agent, other} {
 			open.Close()
 		}
-		if left, err := agentFolders(workspaces); err != nil || len(left) != 0 {
+		if left, err := userWorkspacesIn(workspaces); err != nil || len(left) != 0 {
 			t.Fatalf("the closed agent left %d workspaces: %v", len(left), err)
 		}
 		// her seller takes no credits: the calls to it cost her nothing here, whatever its cache served

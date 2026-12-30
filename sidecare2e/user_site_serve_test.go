@@ -20,8 +20,8 @@ import (
 // ur.io and its key origin as mmm's image serves them: its own Nginx rules over staged files, on loopback and plain
 // HTTP, as the load balancer in front asks for them. A client picks the site by its Host.
 type siteServer struct {
-	// Holds nginx.conf.j2 and mime.types, and with ur.io's pages their ur-io-csp-hashes.conf. Where it has no
-	// ur-io-agent-twins.conf no page has an agent version, so everyone gets the page.
+	// Holds nginx.conf.j2 and mime.types, with ur.io's pages their ur-io-csp-hashes.conf, and where a stage has made it
+	// the ur-io-agent-twins.conf that names each page's markdown twin.
 	Rules string
 	// The host and port to listen on.
 	Address string

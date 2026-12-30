@@ -37,9 +37,11 @@ type userPay2Agent struct {
 	calls  int
 }
 
-// Runs `ur compute args` under the agent, answering its prompt with yes, and requires reason on stderr.
-func (self *userPay2Agent) refused(ctx context.Context, t testing.TB, displayed, prompt, reason string, args ...string) {
+// Runs `ur compute args` under the agent, answering its prompt with yes, and requires the daemon's refusal on stderr:
+// each of these asks for the person's yes, which no agent gives (sidecar's daemon_method_rules.go).
+func (self *userPay2Agent) refused(ctx context.Context, t testing.TB, displayed, prompt string, args ...string) {
 	t.Helper()
+	reason := sidecar.ErrDaemonMethodPersonOnly.Error()
 	call, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
 	self.calls++
@@ -77,14 +79,14 @@ func checkUserPay2AgentRedeem(ctx context.Context, t testing.TB, native *s5Nativ
 	t.Helper()
 	agent := &userPay2Agent{native: native}
 	agent.refused(ctx, t, "Redeem the promotion code …"+code[len(code)-4:], "for this network? [y/N] ",
-		sidecar.ErrDaemonMethodPersonOnly.Error(), "redeem", code)
+		"redeem", code)
 }
 
 // Holds that an agent cannot accept the web search terms in its person's place.
 func checkUserPay2AgentTerms(ctx context.Context, t testing.TB, native *s5NativeUr, text, prompt string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 1}
-	agent.refused(ctx, t, text, prompt, sidecar.ErrDaemonMethodPersonOnly.Error(), "terms", "accept")
+	agent.refused(ctx, t, text, prompt, "terms", "accept")
 }
 
 // Holds that an agent cannot refund a lot.
@@ -92,7 +94,7 @@ func checkUserPay2AgentRefund(ctx context.Context, t testing.TB, native *s5Nativ
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 2}
 	agent.refused(ctx, t, fmt.Sprintf("Refund what is unspent of lot %s to its card? What it paid for stays charged.", lotId), "[y/N] ",
-		sidecar.ErrDaemonMethodPersonOnly.Error(), "refund", lotId.String())
+		"refund", lotId.String())
 }
 
 // The agent process itself.

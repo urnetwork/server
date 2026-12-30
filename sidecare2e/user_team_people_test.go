@@ -256,7 +256,7 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 	self.closing.Screens().Showed("ana's phone", "Cleo's request", string(asked))
 	self.closing.Screens().Says("ana's phone", "Cleo's request", userTeam5AccessReason)
 	s12SdkResult(ctx, t, "give Cleo the report on Ana's phone", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	// the grant is Cleo's, so each of her devices has it
 	for _, reader := range []struct {
@@ -434,17 +434,17 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 	planned := &struct {
 		userDecTeamAnswer
 		Plan struct {
+			PlanId        string   `json:"plan_id"`
 			DeviceIds     []string `json:"device_ids"`
 			AgentIds      []string `json:"agent_ids"`
 			ReposRotating []string `json:"repos_rotating"`
 			KeepsNote     string   `json:"keeps_note"`
 		} `json:"plan"`
 	}{}
-	if err != nil || json.Unmarshal([]byte(answer), planned) != nil || !planned.Ok || len(planned.Plan.DeviceIds) != 3 ||
+	if err != nil || json.Unmarshal([]byte(answer), planned) != nil || !planned.Ok || planned.Plan.PlanId == "" || len(planned.Plan.DeviceIds) != 3 ||
 		!slices.Equal(planned.Plan.AgentIds, []string{self.agentId.String()}) || !slices.Contains(planned.Plan.ReposRotating, repoId.String()) {
 		t.Fatalf("Ana's app plans Cleo's removal as %s, %v", answer, err)
 	}
-	request = userTeamShownRemoval(t, self.cleo.MemberId, answer)
 	self.closing.Screens().Showed("ana's phone", "remove Cleo", planned.Plan.KeepsNote)
 	self.closing.Screens().Says("ana's phone", "remove Cleo", "nothing new from this network", "keep what they had already downloaded")
 	// the store's client that Cleo's phone holds: once the phone has read that she is out it gives out none
@@ -467,7 +467,7 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 	}
 	remove := func() *removal {
 		t.Helper()
-		answer, err := self.anaPhone.Team().RemoveMember(request)
+		answer, err := self.anaPhone.Team().RemoveMember(userTeamPlannedRemoval(self.cleo.MemberId, planned.Plan.PlanId))
 		removed := &removal{}
 		if err != nil || json.Unmarshal([]byte(answer), removed) != nil {
 			t.Fatalf("Ana's app removes Cleo: %s, %v", answer, err)

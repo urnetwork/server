@@ -168,6 +168,7 @@ func runUserPickOn(t *testing.T, store sidecart3.T3WorldStore, closing *caseClos
 		policy := direct.fakePolicy.NewPolicy(1)
 		policy.Direct.Providers = []*sidecar.ComputePolicyDirect{direct.provider.PolicyDirect()}
 		userPickPolicy(policy)
+		companies.chatEfforts = []string{"high"}
 		companies.addPlans(t, direct, policy, func(id string) []sidecar.PlanModelFamily {
 			families := []sidecar.PlanModelFamily{}
 			for _, model := range userPickPlanModels[id] {

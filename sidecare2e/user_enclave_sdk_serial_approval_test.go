@@ -334,7 +334,7 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 	unchanged()
 	approvals := phone.app.GetApprovals()
 	s12SdkResult(ctx, t, "decide on the serial-matched VM", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, decision, callback)
+		userDecideShown(approvals, item, decision, callback)
 	})
 	// The decision was about the machine alone: the other device still waits for its own.
 	onlyOther := func() bool {

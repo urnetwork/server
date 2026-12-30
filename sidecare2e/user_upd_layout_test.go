@@ -314,7 +314,7 @@ func TestE2eUserUpd12(t *testing.T) {
 		if err := on.WriteFile("/etc/hosts", []byte(strings.ReplaceAll(string(reached), kit.Address+"\t", "127.0.0.254\t")), 0o644); err != nil {
 			tb.Fatal(err)
 		}
-		// her daemon takes 0.4.3 at its idle minute
+		// her daemon takes 2026.4.3 at its idle minute
 		daemon := updService(on, "", "pid")
 		updPass(ctx, tb, on, 2*time.Minute, func() error {
 			if now := updService(on, "", "pid"); now == "" || now == daemon {

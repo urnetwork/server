@@ -1450,19 +1450,19 @@ func TestE2eUserPick7(t *testing.T) {
 			t.Errorf("Dana's picks became %v", picks)
 		}
 
-		// Step 4: Dana signs out of Grok, whose model backs her pick up, on both of her devices: a login is one device's own
-		// (owner decision 1594), and her phone's stays as her desktop's ends. The next run asks before it calls anything.
-		if err := desktop.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
-			t.Fatalf("sign out of Grok on the desktop: %v", err)
-		}
-		if row := phone.picker(t, sidecar.PickerHardBug, false).Entry(backed); row == nil || row.Disabled != "" {
-			t.Errorf("with the desktop signed out of Grok the phone's pick is %+v", row)
-		}
-		if err := phone.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
-			t.Fatalf("sign out of Grok on the phone: %v", err)
-		}
+		// Step 4: Dana signs out of Grok, whose model backs her pick up, on each device, since a login is its device's own.
+		// The next run there asks before it calls anything.
 		calls := len(world.chutes.Calls())
 		for _, seat := range []*userPickSeat{desktop, phone} {
+			if row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed); row == nil || row.Disabled != "" {
+				t.Errorf("%s has Dana's pick as %+v before she signs out there", seat.name, row)
+			}
+			told := userPlanGrokRequests(world.userPlanWorld)
+			if err := seat.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
+				t.Fatalf("sign out of Grok on %s: %v", seat.name, err)
+			}
+			// what the company hears of a sign-out is no request of a run
+			plans += userPlanGrokRequests(world.userPlanWorld) - told
 			awaitUserHelp(t, ctx, seat.name+"'s picker without Grok", func() bool {
 				row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed)
 				return row != nil && row.Disabled == userPickSignInGrok && row.Connect == sidecar.PlanIdGrok

@@ -206,19 +206,19 @@ func (self *userHumanAutoMode) askedKinds() []sidecar.SidecarActionKind {
 	return slices.Clone(self.asked)
 }
 
-// Has the approval gate on Dana's phone take its automatic answers from the case, in place of the one the app's own core
-// hosts (DESIGN 5.4, 16.6), until the answer is called.
+// Puts a gate of the same kind in the place of the one Dana's app hosts, its automatic approvals decided by a classifier
+// that notes what it was asked. The answer gives the phone the app's own gate back.
 func (self *userHumanWorld) installGate(ctx context.Context, t testing.TB) (*userHumanAutoMode, func()) {
 	t.Helper()
 	core := self.phone.app.Core()
-	own := awaitUserAppGate(ctx, t, core)
 	follower := core.ConfigFollower()
 	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
 		t.Fatal("the phone follows no configuration to gate its actions by")
 	}
+	hosted := awaitAppGate(ctx, t, "Dana's phone", core)
 	client := follower.Client()
 	auto := &userHumanAutoMode{}
-	gate, _, err := core.InstallApprovalGate(&sidecar.ApprovalGateSources{
+	gate, remove, err := core.InstallApprovalGate(&sidecar.ApprovalGateSources{
 		Grants: follower.AclEngine(),
 		States: func() (sidecar.ApprovalStates, error) {
 			if follower.Client() != client || client.Fork() != nil {
@@ -232,7 +232,8 @@ func (self *userHumanWorld) installGate(ctx context.Context, t testing.TB) (*use
 		t.Fatalf("install the phone's approval gate: %v", err)
 	}
 	if _, err := gate.Reconcile(ctx); err != nil {
-		core.InstallGate(own)
+		remove()
+		core.InstallGate(hosted)
 		t.Fatalf("reconcile the phone's approval gate: %v", err)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
@@ -241,7 +242,8 @@ func (self *userHumanWorld) installGate(ctx context.Context, t testing.TB) (*use
 	return auto, func() {
 		cancel()
 		running.Wait()
-		core.InstallGate(own)
+		remove()
+		core.InstallGate(hosted)
 	}
 }
 

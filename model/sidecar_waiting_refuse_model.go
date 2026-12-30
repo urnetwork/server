@@ -53,20 +53,18 @@ func GetSidecarsRefusedWith(ctx context.Context, networkId server.Id, sidecarId 
 	sidecarIds := []server.Id{sidecarId}
 	server.Tx(ctx, func(tx server.PgTx) {
 		sidecarIds = []server.Id{sidecarId}
-		parentClientIds := readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, sidecarIds)
+		clientIds := readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, sidecarIds)
+		if len(clientIds) == 0 {
+			return
+		}
+		// every descendant, of the youngest device too: a device that waits has mostly just signed in
+		children, err := walkActiveDescendantsInTx(ctx, tx, clientIds, networkId, func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+			return minChildClientId, true
+		})
+		server.Raise(err)
 		childClientIds := []server.Id{}
-		seenClientIds := map[server.Id]bool{}
-		for depth := 0; depth < session.ClientAncestryDepthLimit && 0 < len(parentClientIds); depth += 1 {
-			generationClientIds, err := readActiveChildClientIdsInTx(ctx, tx, parentClientIds, networkId, nil)
-			server.Raise(err)
-			parentClientIds = nil
-			for _, clientId := range generationClientIds {
-				if !seenClientIds[clientId] {
-					seenClientIds[clientId] = true
-					childClientIds = append(childClientIds, clientId)
-					parentClientIds = append(parentClientIds, clientId)
-				}
-			}
+		for _, parentChildClientIds := range children {
+			childClientIds = append(childClientIds, parentChildClientIds...)
 		}
 		if len(childClientIds) == 0 {
 			return

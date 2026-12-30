@@ -127,7 +127,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		}
 		benCli := newUserRevokeCli(ctx, t, binary, ben.Sidecar())
 		defer benCli.close(t)
-		screen, err := benCli.converse(ctx, t, "Revoke it?", "devices", "revoke", lostId.String(), "--compromise",
+		screen, err := benCli.converse(ctx, t, []string{"Revoke it?"}, "devices", "revoke", lostId.String(), "--compromise",
 			"--since="+time.Now().UTC().Format(time.RFC3339Nano))
 		proposed := userStart4ApproveLine.FindStringSubmatch(screen)
 		if err != nil || proposed == nil || !strings.Contains(screen, "it takes 2 admins") ||
@@ -152,7 +152,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		assertUserRevokeWriteRefused(ctx, t, phone.app.GetEvs(), sdkRepo, "plan.md")
 
 		// Ben's own laptop is one signer and cannot be the second
-		again, err := benCli.converse(ctx, t, "Approve the revocation?", "approve", proposed[1])
+		again, err := benCli.converse(ctx, t, []string{"Approve the revocation?"}, "approve", proposed[1])
 		if err == nil || strings.Contains(again, "approved at entry") {
 			t.Fatalf("Ben's laptop signed his own proposal twice:\n%s", again)
 		}
@@ -174,7 +174,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		}
 		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/config/delta", Status: run.faultStatus(2),
 			Count: 1, Match: userAskedBy(cleo.Sidecar().Identity().ClientId)})
-		approved, err := cleoCli.converse(ctx, t, "Approve the revocation?", "approve", proposed[1])
+		approved, err := cleoCli.converse(ctx, t, []string{"Approve the revocation?"}, "approve", proposed[1])
 		if err != nil || !strings.Contains(approved, lostId.String()) || !strings.Contains(approved, "suspended while the proposal waits") ||
 			!strings.Contains(approved, signed) {
 			t.Fatalf("ur approve on Cleo's laptop: %v\n%s", err, approved)
@@ -244,13 +244,15 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 	})
 }
 
-// `ur arguments...` on this laptop's terminal, whose person answers question with yes. Answers what it showed.
-func (self *userRevokeCli) converse(ctx context.Context, t testing.TB, question string, arguments ...string) (string, error) {
+// `ur arguments...` on this laptop's terminal, whose person answers each of questions with yes. Answers what it showed.
+func (self *userRevokeCli) converse(ctx context.Context, t testing.TB, questions []string, arguments ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	terminal := startUserToolTerminal(t, self.command(ctx, arguments...))
-	terminal.expect(question)
-	terminal.answer("yes")
+	for _, question := range questions {
+		terminal.expect(question)
+		terminal.answer("yes")
+	}
 	return terminal.wait()
 }

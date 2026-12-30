@@ -400,10 +400,10 @@ func sessionMemberKeys(networkId, sid server.Id) []string {
 
 const NetworkSsoSessionKind = "sso"
 
-// AuthenticatedWithTeamIdp says whether the sign-in meets the rule of a team that
-// takes its IdP's sign-ins alone: a team's IdP gave it, and the team still has an
-// IdP that knows the user (teamIdpKnowsWithQuery). What a team's IdP may not open
-// asks GivenByTeamIdp, which the IdP's removal does not change.
+// AuthenticatedWithTeamIdp checks the original Team sign-in, and that the team
+// still has an IdP that knows the user (teamIdpKnowsWithQuery): what a team that
+// asks for its IdP takes. Never the question whether a sign-in is the person's
+// own, which GivenByTeamIdp answers.
 func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, error) {
 	if credential == nil || credential.MemberId == nil || !server.SidecarMg6Linked() {
 		return false, nil
@@ -418,13 +418,13 @@ func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, er
 	return credential.GivenByTeamIdp(ctx)
 }
 
-// GivenByTeamIdp says whether a team's IdP gave the sign-in, when it was made.
-// It is the person's in that team alone from then on (team_sign_in.go), also once
-// the team has removed the IdP: it never becomes the person's own. Older tracked
-// sessions predate the signed claim and retain the method of their first mint in
-// Redis.
+// GivenByTeamIdp says whether a team's IdP gave this sign-in, which is then the
+// person's in that team alone (team_sign_in.go). It stays so whatever becomes of
+// the IdP: a team that removes it, or unlinks the person, makes no sign-in of
+// the person's own out of it. Older tracked sessions predate the signed claim
+// and retain the method of their first mint in Redis.
 func (credential *ByJwt) GivenByTeamIdp(ctx context.Context) (bool, error) {
-	if credential == nil || credential.MemberId == nil || !server.SidecarMg6Linked() {
+	if credential == nil || credential.MemberId == nil {
 		return false, nil
 	}
 	if credential.TeamSso {

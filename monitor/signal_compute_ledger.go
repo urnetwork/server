@@ -104,7 +104,7 @@ func computeLedgerFamily() *computeFamily {
 			),
 			computeAlarmWarnRule("compute-purchase-review", []string{"purchase_flagged", "purchase_refused", "purchase_mismatch", "purchase_refund_partial", "purchase_dispute_won", "purchase_card_detached", "purchase_closed_refunded", "paygo_setup_unused"},
 				"a purchase of compute credit waits for a person's review",
-				"api's log names the kind: settle a partial refund or a dispute won with an adjustment, review a flagged store purchase or a refused payer, and find what made a payment no checkout of ours made; a detached card, a closed network's refund or a pay as you go setup that came too late needs nothing more",
+				"api's log names the kind: settle a partial refund or a dispute won with an adjustment, review a flagged store purchase or a refused payer, and find what made a payment no checkout of ours made; a detached card, a closed network's refund or a pay as you go setup that could not be used, whose page says why, needs nothing more",
 			),
 			computeAlarmWarnRule("compute-broker-route-fault", []string{"refusal_code", "hijack_route", "stream_route", "stream_deadline"},
 				"a broker route answered in a way its row does not allow and was refused",

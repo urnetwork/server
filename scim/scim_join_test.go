@@ -210,16 +210,17 @@ func (self *scimFixture) signInThroughIdp(t testing.TB, person *scimPerson, emai
 	idp := &model.NetworkIdp{
 		IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: model.NetworkIdpClientAuthPrivateKeyJwt,
 	}
-	_, domain, _ := strings.Cut(person.email, "@")
 	var login *model.NetworkSsoLogin
 	var err error
 	server.Tx(self.ctx, func(tx server.PgTx) {
-		// one team at a time holds a domain, and this one has it from now on
-		server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_domain WHERE domain = $1`, domain))
-		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_domain (network_id, domain, challenge, verify_time, check_time) VALUES ($1, $2, 'synthetic-challenge', $3, $3)`,
-			self.teamNetworkId, domain, self.clock()))
 		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
 			idp.IdpId, idp.NetworkId, idp.Issuer, idp.ClientId, idp.ClientAuth))
+		// a provider begins memberships for the addresses of a domain that the team proved
+		server.RaisePgResult(tx.Exec(self.ctx, `
+			INSERT INTO network_domain (network_id, domain, challenge, verify_time) VALUES ($1, $2, 'challenge', $3)
+			ON CONFLICT (domain) WHERE verify_time IS NOT NULL DO UPDATE SET network_id = EXCLUDED.network_id
+		`,
+			idp.NetworkId, model.NetworkSsoDomainOfEmail(person.email), self.clock()))
 		login, err = model.ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &model.NetworkOidcIdentity{Sub: "employee-7", Email: person.email, EmailVerified: emailVerified},
 			&person.userId, self.clock(), model.DefaultNetworkIdpSettings())
 	})
@@ -409,8 +410,9 @@ func TestScimDeactivationEndsAnInvitedPersonBeforeTheyJoin(t *testing.T) {
 	})
 }
 
-// A person admitted under another id than the IdP holds, whose provisioning the queue has forgotten: an invitation of
-// theirs that nobody accepted keeps the IdP's id, and its active=false ends the membership with it.
+// A person admitted under another id than the IdP holds, whose provisioning the queue has forgotten: the join ended their
+// other invitations, so the membership keeps the IdP's id. The person reads under it, and its active=false ends the
+// membership.
 func TestScimDeactivationEndsAMemberUnderAnotherIdAfterTheQueue(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-apart-late")
@@ -420,7 +422,12 @@ func TestScimDeactivationEndsAMemberUnderAnotherIdAfterTheQueue(t *testing.T) {
 		spare := self.invite(t, person, 30)
 		member := self.accept(t, person, self.invite(t, person, 7))
 		connect.AssertEqual(t, member.MemberId, login.MemberId)
+		connect.AssertEqual(t, member.MemberId == scimUserId, false)
 		self.forgetTheQueue()
+		status, answer, _ := self.do(t, "GET", self.path("/Users/"+scimUserId.String()), nil)
+		if status != http.StatusOK || answer["active"] != true || answer["userName"] != person.email || answer["id"] != scimUserId.String() {
+			t.Fatalf("the member under the IdP's id: %d %v", status, answer)
+		}
 		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
 		connect.AssertEqual(t, self.accepts(t, person, spare), false)
 	})

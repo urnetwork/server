@@ -49,7 +49,7 @@ func (self *dueStack) openNight(ctx context.Context, t testing.TB) (*dueNight, f
 	night.folder = harness.WorkspaceParentForTest()
 	home := t.TempDir()
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: "due-night", Home: home, StateDirectory: home, Version: sidecar.Version,
-		SocketPath: filepath.Join(home, "night.sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
+		SocketPath: filepath.Join(home, "ur", "night.sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func (self *dueNight) run(ctx context.Context, t testing.TB, name, model string,
 	view := self.stack.recorded(ctx, t, self.stack.laptopRecord, self.stack.phoneRecord, agent)
 	dueWantBounds(t, view, self.stack.laptop.Sidecar().Identity().SidecarId,
 		dueBound{Due: reading.Requested.Add(time.Hour), Source: sidecar.HarnessDeadlineDefault}, dueBound{Due: reading.Due, Source: reading.Source})
-	if entries, err := agentFolders(self.folder); err != nil || len(entries) != 0 {
-		t.Fatalf("the ended run left %d workspaces: %v", len(entries), err)
+	if left, err := userWorkspacesIn(self.folder); err != nil || len(left) != 0 {
+		t.Fatalf("the ended run left %d workspaces: %v", len(left), err)
 	}
 }

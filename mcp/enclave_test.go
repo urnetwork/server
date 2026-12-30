@@ -561,15 +561,27 @@ func TestPrivateToolsAnswerWithThePersonsAddress(t *testing.T) {
 // No tool pays: buy says where the person does, and buys nothing. A token without mcp:read is refused before any tool, and
 // buy asks for that scope itself too.
 func TestBuyPaysNothing(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	stack := newEnclaveTestStack(t)
 	token, _ := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpFetch)
-	if status := mcpStatusWithAuth(t, stack.url, "Bearer "+token); status != http.StatusForbidden {
-		t.Fatalf("a token without %s is answered HTTP %d, want 403", oauth.ScopeMcpRead, status)
+	refused := mcpResponseWithAuth(t, stack.url, "Bearer "+token)
+	refused.Body.Close()
+	if refused.StatusCode != http.StatusForbidden || !strings.Contains(refused.Header.Get("WWW-Authenticate"), oauth.ScopeMcpRead) {
+		t.Fatalf("without its scope: %d, %q", refused.StatusCode, refused.Header.Get("WWW-Authenticate"))
 	}
+
 	called, err := buyToolHandler(t.Context(), &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{
 		Name: "buy", Arguments: json.RawMessage(`{"sku":"pro_1month","payment":"e30="}`),
 	}})
 	if err != nil || !called.IsError || !strings.Contains(called.Content[0].(*mcpsdk.TextContent).Text, oauth.ScopeMcpRead) {
 		t.Fatalf("without its scope: %+v, %v", called, err)
+	}
+
+	token, _ = mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
+	session := connectTestClientWithToken(t, context.Background(), stack.url, token)
+	defer session.Close()
+	called, err = session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "buy", Arguments: map[string]any{"sku": "pro_1month", "payment": "e30="}})
+	if err != nil || !called.IsError || called.Content[0].(*mcpsdk.TextContent).Text != MsgBuyPerson {
+		t.Fatalf("%+v, %v", called, err)
 	}
 }

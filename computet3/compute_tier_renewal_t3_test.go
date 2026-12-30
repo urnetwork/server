@@ -328,7 +328,6 @@ func TestComputeTierRenewalAfterAStop(t *testing.T) {
 		monthly := newComputeT3Monthly(t3, sidecar.ComputeTierPro)
 		end := monthly.subscription.end
 		monthly.changed("a change", monthly.ask(sidecar.ComputeTierMini, sidecar.ComputeTierPro), end)
-		// as Stripe's event of it does
 		if err := controller.ComputeMonthlyStateChanged(monthly.env, t3.ctx, monthly.settings, monthly.ref("card"), model.ComputeTierStateEnding, 0); err != nil {
 			t.Fatal(err)
 		}

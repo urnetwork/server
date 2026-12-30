@@ -322,7 +322,7 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 			"acl_groups":                  0,
 			"acl_requests":                1,
 			"acl_approvers_two":           0,
-			"acl_network_shares":          0,
+			"acl_network_shares":          1,
 			"smtp_connections_per_day":    5,
 			"smtp_bytes_per_day":          5 * mib,
 			"smtp_recipients_per_message": 5,

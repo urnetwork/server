@@ -750,7 +750,7 @@ func (self *WorldTeam) EnrollMemberDevices(ctx context.Context, member *WorldTea
 	return devices, nil
 }
 
-// Admits member's enrolled devices, then has each follow: the first by invite, the member's own (LetInByInvite); the rest
+// Admits member's enrolled devices, then has each follow: the first by invite, the member's own (joinCoreByInvite); the rest
 // by that consented first device (§7.9's scoped row). A member who already has a device admitted has each new one
 // admitted by that device, and needs no invite.
 func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, devices []*sidecart3.T3Device) error {
@@ -764,7 +764,7 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	pending := devices
 	if admitter == nil {
 		admitter, pending = devices[0], devices[1:]
-		if _, err := self.LetInByInvite(ctx, member, invite, admitter.Name, admitter.Sidecar()); err != nil {
+		if err := self.joinCoreByInvite(ctx, member, invite, admitter.Name, admitter.Sidecar()); err != nil {
 			return err
 		}
 		if err := self.FollowMemberDevice(ctx, member, admitter); err != nil {
@@ -798,22 +798,24 @@ func (self *WorldTeam) FollowMemberDevice(ctx context.Context, member *WorldTeam
 	return nil
 }
 
-// Lets first, name's core and the first device of member, a world device's or an app's, in by invite, each side as its
-// app does it (§7.5, §8.5; owner decision 1126): the device asks api to join with the proof that it makes from the link,
-// and the inviting device reads the joins that wait, checks this one's proof against the secret it kept and approves it.
-// The approval signs member's MemberAdmit too where the log holds none yet. No other device lets a member's first one in.
-// Answers the position in the log that holds the admission.
-func (self *WorldTeam) LetInByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, first *sidecar.Sidecar) (*bridge.AuthPin, error) {
-	return self.LetInAsked(ctx, member, invite, name, first.Identity().SidecarId, func() error {
+// Lets the first device of member, a world device or an app of the person's, in by invite, each side as its app does it
+// (§7.5, §8.5; owner decision 1126): the device asks api to join with the proof that it makes from the link, and the
+// inviting device reads the joins that wait, checks this one's proof against the secret it kept and approves it. The
+// approval signs member's MemberAdmit too where the log holds none yet. No other device lets a member's first one in.
+// core is what the device runs, and name what the case calls it.
+func (self *WorldTeam) joinCoreByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, core *sidecar.Sidecar) error {
+	_, err := self.LetInAsked(ctx, member, invite, name, core.Identity().SidecarId, func() error {
 		link, err := sidecar.ParseMemberInvite(invite.Link, nil)
 		if err != nil {
 			return err
 		}
-		return first.AskToJoin(ctx, link, member.MemberId, false)
+		return core.AskToJoin(ctx, link, member.MemberId, false)
 	})
+	return err
 }
 
-// LetInByInvite for a first device whose core is in another process, as a daemon's: ask has it ask to join.
+// joinCoreByInvite for a first device whose core is in another process, as a daemon's: ask has it ask to join. Answers the
+// position in the log that holds the admission.
 func (self *WorldTeam) LetInAsked(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, sidecarId sidecar.Id,
 	ask func() error) (*bridge.AuthPin, error) {
 	if invite == nil || invite.Inviter == nil {

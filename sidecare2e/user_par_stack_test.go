@@ -799,7 +799,7 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
 		t.Fatal(err)
 	}
-	// as ur daemon registers them; ur threads asks after the messages that wait for the person's yes too (owner decision 1273)
+	// as ur daemon registers them
 	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon), sidecar.DaemonFileEditorMethods(daemon.Sidecars),
 		sidecar.DaemonApprovalsAppMethods()) {
 		if err := daemon.RegisterMethod(method); err != nil {
@@ -846,7 +846,7 @@ func (self *userParStack) decide(ctx context.Context, t testing.TB, approvalId s
 	approvals := self.phone.app.GetApprovals()
 	item := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	s12SdkResult(ctx, t, "decide the pending call on the phone", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, decision, callback)
+		userDecideShown(approvals, item, decision, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

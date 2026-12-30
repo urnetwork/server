@@ -35,8 +35,8 @@ import (
 
 // What a case may change of the world before it starts.
 type teeComputeWorldSettings struct {
-	// The instances Chutes lists for the world's model. None names a GPU: this pin's verifier passes no profile that
-	// does (QD-2142).
+	// The instances Chutes lists for the world's model. None names a GPU: the world's policy pins no floor for one
+	// (QD-2142), and TEE-11 and TEEP-1 run with them.
 	Instances []*computetest.FakeTeeInstanceArgs
 	// Its window, and its prices at the provider and in the catalog alike.
 	ContextWindow                 int64

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -83,13 +84,11 @@ type siteVisit struct {
 		Links   []siteLink
 		Scripts []string
 		Dialog  string
-		// Sign in with Apple in its own window: where Apple is to send its answer, the answer's token, and what the page
-		// then signs in with.
+		// What the page signs in with after Sign in with Apple, and what it asked Apple's page for.
 		Apple struct {
-			Return string
-			Given  string
-			Type   string
-			Token  string
+			Type  string
+			Token string
+			Asked []map[string]string
 		}
 		// The policy of the page a step out of the web app loads.
 		Left string
@@ -242,9 +241,7 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	if !strings.Contains(app.Dialog, "Email or phone number") {
 		t.Errorf("signing in opens %q", app.Dialog)
 	}
-	if app.Apple.Return != "https://api.bringyour.com/auth/apple/callback" || app.Apple.Type != "apple" || app.Apple.Given == "" || app.Apple.Token != app.Apple.Given {
-		t.Errorf("Sign in with Apple's window handed the web app %+v", app.Apple)
-	}
+	requireSiteApple(t, app.Apple.Type, app.Apple.Token, app.Apple.Asked)
 
 	requireSiteSuggestion(t, visit.Suggestion)
 
@@ -293,6 +290,34 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	}
 }
 
+// The web app opened Apple's own page once, for a token that comes back through the api, and signs in with that token.
+func requireSiteApple(t testing.TB, kind string, token string, asked []map[string]string) {
+	t.Helper()
+	if len(asked) != 1 {
+		t.Errorf("Sign in with Apple opened Apple's page %d times: %v", len(asked), asked)
+		return
+	}
+	opened := asked[0]
+	back, err := url.Parse(opened["redirect_uri"])
+	if err != nil || back.Scheme != "https" || back.Host != "api.bringyour.com" || back.Path != "/auth/apple/callback" || opened["response_mode"] != "form_post" ||
+		opened["response_type"] != "code id_token" || opened["client_id"] == "" || opened["state"] == "" || opened["nonce"] == "" {
+		t.Errorf("Sign in with Apple asks Apple's page for %v", opened)
+	}
+	claims := struct {
+		Sub   string
+		Nonce string
+	}{}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Errorf("Sign in with Apple handed the web app %q, %q", kind, token)
+		return
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || json.Unmarshal(payload, &claims) != nil || kind != "apple" || claims.Sub != "synthetic.apple.person" || claims.Nonce != opened["nonce"] {
+		t.Errorf("Sign in with Apple handed the web app %q, %q for the nonce %q", kind, payload, opened["nonce"])
+	}
+}
+
 // What a server of the site answers for one of its hosts and paths.
 func getSite(ctx context.Context, t testing.TB, address string, host string, path string) (*http.Response, []byte) {
 	t.Helper()
@@ -338,17 +363,17 @@ func TestE2eUserSite1(t *testing.T) {
 	if err := os.RemoveAll(staged); err != nil {
 		t.Fatal(err)
 	}
-	publicKey, err := release.Pair.InstallKeyLine()
-	if err != nil {
+	const address = "127.0.0.122:8080"
+	builder := newSiteBuilder(t, kit, inputs)
+	built, statement := builder.stage(t, "app")
+	// taken from the builder and not copied: the page's programs are 550 MB, and the worker's disk has 3 GB
+	keyOrigin := filepath.Join(t.TempDir(), "v1")
+	if err := os.Rename(built, keyOrigin); err != nil {
 		t.Fatal(err)
 	}
-	const address = "127.0.0.122:8080"
-	keyOrigin, statement := promoteSitePage(t, kit, inputs, release)
-	if !bytes.Equal(statement, release.Statement) {
-		t.Errorf("the site's build serves another statement than the release's:\n%s", statement)
-	}
+	releaseKitDiscard(t, builder.FakeReleaseComputer)
 	(&siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), KeyOrigin: keyOrigin, Files: map[string][]byte{
-		"app/release-key.pub": []byte(publicKey + " " + computetest.FakeInstallNamespace + "\n"), "app/ur/latest.json": statement,
+		"app/release-key.pub": []byte(release.Pair.PublicLine() + "\n"), "app/ur/latest.json": statement,
 	}}).serve(t)
 
 	visit := visitSite(t, site, address)

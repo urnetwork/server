@@ -171,21 +171,9 @@ func TestTeamTransferOverageCountsEachLineByteOnce(t *testing.T) {
 
 		networkId := testingCreateTeamNetwork(t, ctx)
 		subscriptionId := testingAddTeamSubscription(t, ctx, networkId, day1.AddDate(0, 0, -28), day1.AddDate(0, 0, -28))
-		// its seats were bought up front: a subscription with none on file is of a Team made before seats were
-		// sold, whose seats Stripe still meters
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.Raise(PutTeamSeatInTx(ctx, tx, &TeamSeat{
-				Market:          SubscriptionMarketStripe,
-				SubscriptionRef: subscriptionId,
-				NetworkId:       networkId,
-				BaseSeatCount:   3,
-				SeatCount:       3,
-				NextSeatCount:   3,
-				Renews:          true,
-				StartTime:       day1.AddDate(0, 0, -28),
-				PeriodStartTime: day1.AddDate(0, 0, -28),
-				PeriodEndTime:   day3,
-			}))
+		testingStorageIncludedPutSeat(t, ctx, &TeamSeat{
+			Market: SubscriptionMarketStripe, SubscriptionRef: subscriptionId, NetworkId: networkId, SeatCount: 3, NextSeatCount: 3,
+			Renews: true, StartTime: day1.AddDate(0, 0, -28), PeriodStartTime: day1.AddDate(0, 0, -28), PeriodEndTime: day3,
 		})
 		// the first period's line ends a grace day past the boundary at day3's start, where the
 		// second period's begins

@@ -7,6 +7,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -55,13 +56,18 @@ func TestEscrowDrawOrderOnBeforeMg6sMarkerFailsTheGate(t *testing.T) {
 	}
 }
 
-// The checkout's own config holds escrow_draw_order off while MG6 is pending, so today's gates pass the rule.
+// The checkout's own config is the release's, every switch open from its first start (owner decision 1588's settings), and
+// that release registers MG6 with every other group: the rule passes it there. A build that still lacks MG6's marker may
+// not take it, so the rule names main until then.
 func TestEscrowDrawOrderRuleHoldsOnTheConfigCheckout(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "config")
 	if _, err := os.Stat(filepath.Join(root, "main", "sidecar.yml")); err != nil {
 		t.Skipf("config is not beside this checkout: %v", err)
 	}
-	if result := escrowDrawOrderCheck(root, func() bool { return false }); result.outcome != gatePass {
-		t.Fatalf("the config checkout: %+v", result)
+	if result := escrowDrawOrderCheck(root, func() bool { return true }); result.outcome != gatePass || !slices.Contains(result.details, "main: on, MG6 registered") {
+		t.Fatalf("the release's config on a build with MG6: %+v", result)
+	}
+	if result := escrowDrawOrderCheck(root, func() bool { return false }); result.outcome != gateFail || !slices.Contains(result.details, "main: on before M6's Gn-out registered MG6's index; turn it off") {
+		t.Fatalf("the release's config on a build without MG6: %+v", result)
 	}
 }

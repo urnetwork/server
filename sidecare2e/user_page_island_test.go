@@ -619,7 +619,8 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self.privacy.Check(ctx, t)
 		self.keep(page)
 		page.RequireNoKey(ctx, t)
-		revoking := world.Nas.Revoke(ctx, t, self.id.String(), time.Time{})
+		revoking := world.Nas.Terminal(ctx, t, "devices", "revoke", self.id.String())
+		revoking.AnswerOrdinaryRemoval()
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
 		// the NAS came by an auth key, so api takes no removal from it and ur says so. Sam ends the browser's sign-in with

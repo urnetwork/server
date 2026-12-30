@@ -183,7 +183,6 @@ func newComputeSearchWorld(t testing.TB, ctx context.Context, ledger *computeLed
 		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: searchFixtureCeiling}},
 	}
 	self.signPolicy()
-	self.openEngine(ctx)
 	self.publishCatalog(ctx)
 	self.startSigner(ctx)
 	self.startBroker(ctx)
@@ -215,25 +214,8 @@ func (self *computeSearchWorld) signPolicy() {
 	self.fakePolicy, self.policy, self.tickets = fakePolicy, signed, tickets
 }
 
-// Records the pass of the engine's gate, as an operator does: until then the broker takes no search for it (owner decision
-// 1498).
-func (self *computeSearchWorld) openEngine(ctx context.Context) {
-	self.t.Helper()
-	gate, known := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdParallel)
-	if !known {
-		self.t.Fatal("the search engine has no gate")
-	}
-	db, err := self.env.Db()
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	if _, err := computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, computeservice.ComputeProviderIdParallel,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator"}, self.clock.Now()); err != nil {
-		self.t.Fatalf("open the search engine: %v", err)
-	}
-}
-
-// Publishes a catalog whose search section prices every mode alike, through the broker's own store.
+// Publishes a catalog whose search section prices every mode alike, through the broker's own store, and records that the
+// gateway's gate passed, as an operator does: a broker admits an engine's searches only after that.
 func (self *computeSearchWorld) publishCatalog(ctx context.Context) {
 	self.t.Helper()
 	section := &protocol.WebSearchCatalogSection{}
@@ -251,6 +233,7 @@ func (self *computeSearchWorld) publishCatalog(ctx context.Context) {
 		self.t.Fatal(err)
 	}
 	now := self.clock.Now()
+	passUserSearchGate(self.t, ctx, db, now)
 	err = computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: []*protocol.InferCatalogSection{
@@ -954,7 +937,7 @@ func (self *searchFixtureDevice) authorize(ctx context.Context, amount uint64) (
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
 	err = self.broker.client.Post(ctx, "/v1/search/authorize", &protocol.ComputeSearchAuthorizeRequest{
 		CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, AgentId: self.agentId.Bytes(), SealedPayee: sealed,
-		Amount: amount, Asset: line.Asset[:], Network: line.Network, Engine: sidecar.WebSearchEngineParallel,
+		Engine: sidecar.WebSearchEngineParallel, Amount: amount, Asset: line.Asset[:], Network: line.Network,
 	}, answer, 0)
 	if err != nil {
 		return nil, err

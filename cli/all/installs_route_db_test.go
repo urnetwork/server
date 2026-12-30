@@ -118,13 +118,24 @@ type allInstallsNetwork struct {
 	networkName string
 }
 
-// The network's log is held by our servers, as on a plan with hosted storage: the routes ask api's gate cache for no
-// other's, whose log its own devices hold (owner decisions 816 and 1493).
+// Marks that our servers hold the network's log, as they do a paid plan's with storage: a network without one keeps its
+// log on its own devices (owner decision 1188), and api then takes no append of it and asks no gate cache for it.
+func holdAllNetworkLog(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO network_log_hosted (network_id, hosted_time) VALUES ($1, $2) ON CONFLICT (network_id) DO NOTHING`,
+			networkId,
+			server.NowUtc(),
+		))
+	})
+}
+
 func newAllInstallsNetwork(ctx context.Context) *allInstallsNetwork {
 	networkId, userId := server.NewId(), server.NewId()
 	networkName := fmt.Sprintf("allinstalls%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])
 	model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
-	server.Raise(model.Testing_HoldNetworkLog(ctx, networkId))
+	holdAllNetworkLog(ctx, networkId)
 	return &allInstallsNetwork{networkId: networkId, userId: userId, networkName: networkName}
 }
 

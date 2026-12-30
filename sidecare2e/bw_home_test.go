@@ -107,7 +107,7 @@ type bwApp struct {
 	disk *bwStoreDisk
 	// every act on the device waits for its person's answer, making an address among them, as in an app of its own
 	asks bool
-	// the approval gate the device's core hosts, and what puts it back in place of the stand-in for Dana's taps
+	// the approval gate the device's app hosts, and what takes Dana's own taps from before it
 	stock  *sidecar.ApprovalGate
 	ungate func()
 }
@@ -272,12 +272,7 @@ func (self *bwHome) senderResolver() (*sidecar.MailSenderResolver, error) {
 func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
-	self.home.await(ctx, t, "the "+self.Name+"'s own island", func() error {
-		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
-			return fmt.Errorf("its storage is %s", core.StorageMode())
-		}
-		return nil
-	})
+	self.home.startIsland(ctx, t, self.userSdkPhone)
 	self.movesStore(ctx, t, func() {
 		self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
 			// refused until the device has heard the network's tier
@@ -328,22 +323,22 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 	})
 }
 
-// Lets Dana's tap stand for her decision on bwOwnActs alone, and on none where the device asks, before the approval gate
-// that the device's own core hosts. Every other act that needs her waits for her answer in an app.
+// Waits for the approval gate the device's app hosts, and puts Dana's tap before it, which stands for her decision on
+// bwOwnActs alone, and for none where the device asks. Every other act that needs her waits for her answer in an app.
 func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.ungate()
 	core := self.app.Core()
-	own := awaitUserAppGate(ctx, t, core)
-	self.stock, self.ungate = own, func() {}
+	stock := awaitAppGate(ctx, t, "the "+self.Name, core)
+	self.stock, self.ungate = stock, func() {}
 	if !self.asks {
-		core.InstallGate(&worldDeviceGate{next: own, approved: bwOwnActs()})
-		// the core takes down no gate but its own, and hosts its next one only where none stands
-		self.ungate = sync.OnceFunc(func() { core.InstallGate(own) })
+		core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+		// the app takes down no gate but its own, and hosts its next one only where none stands
+		self.ungate = sync.OnceFunc(func() { core.InstallGate(stock) })
 	}
 }
 
-// Takes the stand-in for Dana's taps down while move changes whose config the device follows, whose gate its core then
+// Takes the stand-in for Dana's taps down while move changes whose config the device follows, whose gate its app then
 // hosts anew, and puts it back before that one where it stood.
 func (self *bwApp) movesStore(ctx context.Context, t testing.TB, move func()) {
 	t.Helper()

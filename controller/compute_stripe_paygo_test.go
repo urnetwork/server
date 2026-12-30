@@ -51,9 +51,8 @@ func newTestComputePaygoStand(tb testing.TB, team bool) *testComputePaygoStand {
 		tb.Fatal(err)
 	}
 	clock := sidecartest.NewFakeClock(serviceClock.Now().Add(-time.Hour))
-	networkId, payer := server.NewId(), server.NewId()
-	// a test makes several over one database, which holds each of Stripe's subscriptions once
-	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo " + networkId.String(), Clock: clock})
+	// Stripe's ids are never the same twice, and one database holds several stands
+	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo-" + server.NewId().String(), Clock: clock})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -64,6 +63,7 @@ func newTestComputePaygoStand(tb testing.TB, team bool) *testComputePaygoStand {
 		return &ComputeStripeConfig{ProductId: "prod_test_compute", SuccessUrl: "https://ur.example/success", CancelUrl: "https://ur.example/cancel",
 			Paygo: ComputeStripePaygoConfig{SuccessUrl: "https://ur.example/app/account/compute?checkout=complete", CancelUrl: "https://ur.example/app/account/compute?checkout=cancel", TestOnly: true, PriceId: "price_test_compute_block", TeamPriceId: "price_test_team_compute_block", MeterId: "mtr_test_compute_blocks", EventName: "compute_blocks"}}, nil
 	}
+	networkId, payer := server.NewId(), server.NewId()
 	InstallComputeNotices()
 	recipient := model.Testing_CreateNetwork(ctx, networkId, "meter-"+networkId.String()[24:], payer)
 	testComputeSpendableOnce.Do(func() {

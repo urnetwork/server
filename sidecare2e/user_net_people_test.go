@@ -134,8 +134,8 @@ func (self *userNetTeam) owner(ctx context.Context, t testing.TB, name string) *
 	return self.person(ctx, t, name, self.team.Owner, nil)
 }
 
-// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own. A teammate's is
-// their first device, which joins by invite and alone speaks for them until it admits another (§7.5, §8.5).
+// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own. A teammate's
+// phone is their first device, which only their invite lets in.
 func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, invite *WorldTeamInvite) *userNetPerson {
 	t.Helper()
 	side := *self.world
@@ -148,13 +148,14 @@ func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, 
 	t.Cleanup(func() { person.Phone.close(t) })
 	side.Phone = person.Phone
 	identity := person.Phone.app.Core().Identity()
-	if invite != nil {
-		if _, err := self.team.LetInByInvite(ctx, member, invite, name+"'s phone", person.Phone.app.Core()); err != nil {
-			t.Fatal(err)
-		}
-		self.admitted(ctx, t, self.desk().Sidecar(), name+"'s phone", identity.SidecarId)
+	if phone := name + "'s phone"; member == self.team.Owner {
+		self.admit(ctx, t, phone, member, &sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey})
 	} else {
-		self.admit(ctx, t, name+"'s phone", member, &sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey})
+		// it asks with the proof of the link they opened, and alone speaks for them until it admits another (§7.5, §8.5)
+		if err := self.team.joinCoreByInvite(ctx, member, invite, phone, person.Phone.app.Core()); err != nil {
+			t.Fatalf("admit %s: %v", phone, err)
+		}
+		self.admitted(ctx, t, phone, identity.SidecarId, self.desk().Sidecar())
 	}
 	client, err := person.Phone.app.Core().ConfigFollower().WaitStanding(ctx)
 	if err == nil {
@@ -191,11 +192,11 @@ func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *si
 	if err := admitter.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, check); err != nil {
 		t.Fatalf("admit %s: %v", name, err)
 	}
-	self.admitted(ctx, t, admitter, name, binding.SidecarId)
+	self.admitted(ctx, t, name, binding.SidecarId, admitter)
 }
 
-// Keeps for the close that admitter let the device name in.
-func (self *userNetTeam) admitted(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, name string, sidecarId sidecar.Id) {
+// Notes for the close that admitter let the device sidecarId in, which the case calls name.
+func (self *userNetTeam) admitted(ctx context.Context, t testing.TB, name string, sidecarId sidecar.Id, admitter *sidecar.Sidecar) {
 	t.Helper()
 	self.deviceNames[sidecarId] = name
 	self.statements = append(self.statements, "sidecar_admit by "+self.deviceNames[admitter.Identity().SidecarId])

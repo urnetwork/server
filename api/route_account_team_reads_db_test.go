@@ -92,18 +92,6 @@ func testAccountTeamReadsPerson(t testing.TB, ctx context.Context, teamId server
 	return
 }
 
-// Gives the member a client in the team that signed in an hour ago, so the
-// member is one that used the team lately (§20.9).
-func testAccountTeamReadsActiveClient(t testing.TB, ctx context.Context, teamId server.Id, memberId server.Id) {
-	t.Helper()
-	clientId := server.NewId()
-	model.Testing_CreateDevice(ctx, teamId, server.NewId(), clientId, "synthetic", "synthetic")
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET auth_time = $2 WHERE client_id = $1`, clientId, server.NowUtc().Add(-time.Hour)))
-		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client_owner (client_id, member_id) VALUES ($1, $2)`, clientId, memberId))
-	})
-}
-
 func requireAccountTeamReadsBodyOmits(t testing.TB, w *httptest.ResponseRecorder, what string, never ...string) {
 	t.Helper()
 	body := w.Body.String()
@@ -307,7 +295,18 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 			userId, byJwt := testAccountTeamReadsPerson(t, ctx, teamId, role)
 			byJwts[role] = byJwt
 			never = append(never, userId.String(), byJwt.MemberId.String())
-			testAccountTeamReadsActiveClient(t, ctx, teamId, *byJwt.MemberId)
+		}
+		// each of them signed in on a device just now, as a team made before seats were sold counts them
+		for _, role := range roles {
+			deviceId, clientId := server.NewId(), server.NewId()
+			model.Testing_CreateDevice(ctx, teamId, deviceId, clientId, "phone", "settings")
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET auth_time = $2 WHERE client_id = $1`, clientId, server.NowUtc()))
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_client_owner (client_id, owner_user_id, member_id) VALUES ($1, $2, $3)
+					ON CONFLICT (client_id) DO UPDATE SET owner_user_id = EXCLUDED.owner_user_id, member_id = EXCLUDED.member_id
+				`, clientId, byJwts[role].UserId, *byJwts[role].MemberId))
+			})
 		}
 
 		for _, role := range roles {

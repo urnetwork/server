@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stages INST-20's site, which the test is given as UR_INST20_SITE, and SITE-1's, UR_SITE1_SITE, with the landing page
-# and the page that Sign in with Apple comes back to, too (STAGE_PAGES="index.astro auth/apple/callback.astro"):
+# and the page that Sign in with Apple comes back to (STAGE_PAGES="index.astro auth/apple/callback.astro"):
 #
 #   stage.sh STAGE MMM_CHECKOUT SDK_CHECKOUT PACKAGES
 #

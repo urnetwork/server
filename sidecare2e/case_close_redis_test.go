@@ -40,6 +40,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
+	covered("connect-1", "the Redis relay-carried record of a client pair", `relay-carried:v1:\{`+caseRedisId+`:`+caseRedisId+`\}`)
 	covered("compute-1", "{cmpd_<k_p>} (direct calls in flight",
 		`\{cmpd_`+caseRedisHash+`\}:(n:[0-9]+|h:[0-9]+|q|r:[0-9a-f]{32}:[0-9a-f]{32})`)
 	covered("compute-1", "{cmpp_<k_p>} (direct calls pending", `\{cmpp_`+caseRedisHash+`\}:(f|p|d:[0-9]{8}:([crow]|n:[0-9a-f]{32}))`)
@@ -63,8 +64,6 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`client_reliability_stats\.[0-9]+\.[0-9]+`)
 	earlier("model/network_client_location_model.go: the places providers are in, and the scored providers of each",
 		`location_directory_v3|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[0-9a-z]+)*`)
-	earlier("model/peer_model.go: a removed client whose slot among its network's peers is free again, for as long as a registration "+
-		"on its way must not take it back", `\{np_`+caseRedisId+`\}released:`+caseRedisId)
 	earlier("model/network_client_score_capability.go: the providers that can do each thing a search asks for",
 		`\{provider_(capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
@@ -73,10 +72,16 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
 	earlier("controller/subscription_details_controller.go: a network's subscriptions as the stores last said, and how often a "+
 		"change dropped them", `subscription_details(_generation)?:`+caseRedisId)
-	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
-		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
+	earlier("model/peer_model.go, model/peer_admission_model.go and model/provider_intent_model.go: a network's connected peers, and "+
+		"for minutes the slot that a removed client left",
+		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p|released|left_[^:]*):.*|pi|pi_exempt|pi_expire|pi_present|store_place)`)
 	earlier("session: a network's sessions, each one's row, last use and revocation, and when the next of them is due",
 		`\{ns_`+caseRedisId+`\}((s|u|r|op):`+caseRedisId+`|[a-z_]+)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hrz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
+	// a stream's key is the ids of its two ends and of the clients between them, 16 bytes each and as they are
+	earlier("model/stream_model.go: the streams of a pair of clients, each stream's id and contracts, and each client's hops, for a day",
+		`\{(?s:.{8,160})\}s2_sk_(sid|cs)|\{`+caseRedisId+`\}s2_(c_hops|c_eid|ct_sk|ct_sid)|\{`+caseRedisId+`\.`+caseRedisId+`\}s2_pk`)
+	earlier("model/stream_authorization_model.go: which client is at each end of a stream, for as long as it may stay",
+		`\{sa_`+caseRedisId+`\}[bpr]`)
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
@@ -102,11 +107,6 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
 	earlier("model/subscription_payer_due_close.go: that a network asked in the last two minutes to have its overdue contracts closed, "+
 		"by its id", `payer_due_contract_close_`+caseRedisId)
-	earlier("model/stream_model.go: the streams two devices' contracts share, by the raw ids of the path, each contract's stream, "+
-		"each device's hops and the count of their changes, and a pair's streams",
-		`\{(?s:.{16,256})\}s2_sk_(sid|cs)|\{`+caseRedisId+`\}s2_(ct_(sk|sid)|c_(hops|eid))|\{`+caseRedisId+`\.`+caseRedisId+`\}s2_pk`)
-	earlier("model/stream_authorization_model.go: whom a stream's connections may carry, by its id: its participants, their binding "+
-		"and the fence that ends it", `\{sa_`+caseRedisId+`\}[bpr]`)
 	// the platform's main has each of these and none of Sidecar
 	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
 		`http_idempotency:\{`+caseRedisHash+`\}`)

@@ -164,7 +164,7 @@ func (self *casePerson) decide(ctx context.Context, device string, app *sdk.Side
 			return nil, fmt.Errorf("the %s card offers no %s: %s", card.Kind, decision, text)
 		}
 		answers := make(chan error, 1)
-		decideShownApproval(app.GetApprovals(), item, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		userDecideShown(app.GetApprovals(), item, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 			if err == nil && result == nil {
 				err = errors.New("the device answered nothing")
 			}

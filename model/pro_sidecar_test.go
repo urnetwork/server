@@ -122,7 +122,7 @@ var proSidecarEveryTier = []NetworkTier{NetworkTierFree, NetworkTierPro, Network
 func proSidecarUnusableReading(limitKey string) int64 {
 	switch limitKey {
 	case "sidecar_clients", "top_level_client_limit":
-		// they limit nothing any more, whatever the file says (owner decisions 1515 and 1530)
+		// they limit nothing any more, whatever the file says (owner decisions 1515, 1530)
 		return -1
 	case "evs_closure_bytes_floor", "evs_closure_bytes_per_day":
 		return 1088 * Kib
@@ -667,6 +667,7 @@ func TestProTeamSeatPricesParse(t *testing.T) {
 	c = parseProSidecarYml("team: {price_usd: {base: 100, seat: 20}}")
 	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
 	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
 
 	// a value that is no price is none, and never falls back to the older name
 	c = parseProSidecarYml("team: {price_usd: {seats: free, base: 100}}")

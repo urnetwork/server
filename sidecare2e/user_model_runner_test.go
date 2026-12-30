@@ -618,7 +618,7 @@ func newUserModelRunnerGateway(t testing.TB, ctx context.Context, world *directC
 	if err := runner.daemon.AddSidecar(runner.core.Identity().NetworkId, runner.core); err != nil {
 		t.Fatal(err)
 	}
-	// the runner's own ur calls the daemon over its socket, which keeps the start that the system gives of a caller
+	// the runner's daemon reads its callers from the system, so the real `ur` below keeps its own start here
 	processes, err := sidecartest.NewFakeProcessTableOfThisProcess()
 	if err != nil {
 		t.Fatal(err)
@@ -703,10 +703,13 @@ func userModelRunnerGatewayToken(t testing.TB, ctx context.Context, runner *user
 		t.Fatal(err)
 	}
 	harness := processes.Spawn(1, "codex")
-	_, placeErr := processes.SpawnStarted(command.Process.Pid, harness.Identity.Pid, "ur")
+	if _, err := processes.AdoptPid(command.Process.Pid, harness.Identity.Pid, "ur"); err != nil {
+		ready.Close()
+		t.Fatal(errors.Join(err, command.Wait()))
+	}
 	defer processes.Exit(command.Process.Pid)
 	_, writeErr := io.WriteString(ready, "go\n")
-	if err := errors.Join(placeErr, writeErr, ready.Close(), command.Wait()); err != nil {
+	if err := errors.Join(writeErr, ready.Close(), command.Wait()); err != nil {
 		t.Fatalf("the tagged runner's gateway token command: %v", err)
 	}
 	token := strings.TrimSpace(output.String())

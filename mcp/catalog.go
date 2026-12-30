@@ -253,8 +253,8 @@ var builtInControlPlaneTools = map[string]func(mcpServer *mcpsdk.Server, tool *m
 }
 
 // Lists every row of the catalog on mcpServer: this package's control-plane
-// tools, those registered by name, and for every private one where it runs. A
-// listing-safe client's name no payment (listing_safe.go).
+// tools, those registered by name, and for every private one where it runs.
+// A listing-safe client's name no payment (listing_safe.go).
 func registerCatalogTools(mcpServer *mcpsdk.Server, places AssistantPlaces, listingSafe bool) {
 	document := Catalog()
 	for _, entry := range document.Tools {

@@ -725,7 +725,8 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 func (self *home3Store) removePhone(ctx context.Context, t testing.TB, closing *caseClose, path string, text string) {
 	t.Helper()
 	phoneId := self.core().Identity().SidecarId.String()
-	revoking := self.laptop.Revoke(ctx, t, phoneId, time.Time{})
+	revoking := self.laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+	revoking.AnswerOrdinaryRemoval()
 	if plan := revoking.Await("Revoke it? [y/N] "); strings.Contains(plan, "loses ") {
 		t.Errorf("the laptop can sign for what the phone moved in, and its plan says %q", plan)
 	}

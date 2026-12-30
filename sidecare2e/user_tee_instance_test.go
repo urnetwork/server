@@ -407,7 +407,7 @@ func TestE2eUserTee1(t *testing.T) {
 			replaced.First.InstanceId: true}); !maps.Equal(runInstances, kept) {
 			world.t.Fatalf("the record names machines %v for the run, which kept %v", runInstances, kept)
 		}
-		// the broker's recovery comes round to the refused calls and the hedge's loser
+		// the broker's recovery comes round to the refused calls
 		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})

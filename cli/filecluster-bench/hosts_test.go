@@ -130,7 +130,7 @@ func runTestHosts(t *testing.T, world *fakeHostsWorld, broken string, settings *
 	measurement := &HostsMeasurement{RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
 	kinds := map[string]string{"seg-1": server.FileClusterKindSegment, "meta-1": server.FileClusterKindMetadata}
 	var runErr error
-	runOnClock(t, clock, 100*time.Millisecond, func() {
+	advanceUntil(t, clock, 100*time.Millisecond, func() {
 		runErr = RunHosts(context.Background(), store, []string{"seg-1", "meta-1"}, kinds, world.control, world.adminInfo, queuedClock{FakeClock: clock}, settings, "filecluster-bench/0123456789abcdef/", measurement)
 	})
 	if runErr != nil {

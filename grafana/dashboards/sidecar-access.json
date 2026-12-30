@@ -24,15 +24,14 @@
       ]
     },
     {
-      "id": 3, "type": "timeseries", "title": "Role, sign-in and internal access refusals · last hour",
-      "description": "Missing role permissions on application calls, limited sign-ins asked to sign in again, and rejected credentials on internal service calls. A sign-in is limited by its own claim, or by its age when it was first made before full_sign_ins_since. The internal gate refuses before reading the request body.",
+      "id": 3, "type": "timeseries", "title": "Role and internal access refusals · last hour",
+      "description": "Missing role permissions on application calls and rejected credentials on internal service calls. The internal gate refuses before reading the request body.",
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 1},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
         {"refId": "A", "expr": "sum by (permission) ((increase(urnetwork_auth_role_permission_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_auth_role_permission_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_auth_role_permission_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "role · {{permission}}"},
-        {"refId": "B", "expr": "sum by (refusal) ((increase(urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "internal · {{refusal}}"},
-        {"refId": "C", "expr": "sum by (cause) ((increase(urnetwork_auth_limited_sign_in_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_auth_limited_sign_in_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_auth_limited_sign_in_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "limited sign-in · {{cause}}"}
+        {"refId": "B", "expr": "sum by (refusal) ((increase(urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "internal · {{refusal}}"}
       ]
     },
     {"id": 4, "type": "row", "title": "Authorization log and revocation", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 9}, "collapsed": false, "panels": []},
@@ -142,25 +141,25 @@
         {"refId": "A", "expr": "sum(increase(urnetwork_monitor_tlsedge_warm_setup_overhead_seconds_bucket{env=\"$env\",service=\"monitor\",instance!=\"\",le=\"0.3\"}[1h])) / (sum(increase(urnetwork_monitor_tlsedge_warm_setup_overhead_seconds_count{env=\"$env\",service=\"monitor\",instance!=\"\"}[1h])) > 0)", "legendFormat": "within target"}
       ]
     },
-    {"id": 17, "type": "row", "title": "Live switches and storage deletion", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 52}, "collapsed": false, "panels": []},
+    {"id": 19, "type": "row", "title": "Sign-ins and live switches", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 52}, "collapsed": false, "panels": []},
     {
-      "id": 18, "type": "timeseries", "title": "Processes by live switch revision",
-      "description": "Running processes by service and the revision of the live switches each goes by. A revision is the Unix time at which warpctl switches sent it. 0 means that none was sent, and -1 that the process takes none or cannot read them. After a send every process should move to the newest revision; one that stays behind still goes by the older switches.",
+      "id": 17, "type": "timeseries", "title": "Limited sign-ins refused · last hour",
+      "description": "Calls refused with sign_in_again because the sign-in is limited: its credential says so (claim), or it was first made before every sign-in was whole (age). The app asks the person to sign in again.",
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 53},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
-        {"refId": "A", "expr": "count_values by (service) (\"revision\", urnetwork_sidecar_switches_revision{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{service}} · revision {{revision}}"}
+        {"refId": "A", "expr": "sum by (cause) ((increase(urnetwork_auth_limited_sign_in_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_auth_limited_sign_in_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_auth_limited_sign_in_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "{{cause}}"}
       ]
     },
     {
-      "id": 19, "type": "timeseries", "title": "Real deletion withheld",
-      "description": "1 while sidecar.yml asks for real deletion and a file cluster takes none, because no passed build, or on a segment cluster no measured capacity, is recorded for what it runs. Replaced and dropped content stays stored meanwhile. Maximum by cluster across processes. sidecarctl evs delete-status prints the reason, and the monitor warns as evs-delete-not-allowed.",
+      "id": 18, "type": "timeseries", "title": "Live switches: the revision every process goes by",
+      "description": "The lowest revision of the live switches among a service's processes, so a line below the others is a service that has not taken the last change. 0 is none sent. -1 is a process that takes none or cannot read them.",
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 53},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "fieldConfig": {"defaults": {"unit": "short", "min": -1}},
       "targets": [
-        {"refId": "A", "expr": "max by (cluster) (urnetwork_filecluster_deletes_withheld{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{cluster}}"}
+        {"refId": "A", "expr": "min by (service) (urnetwork_sidecar_switches_revision{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{service}}"}
       ]
     }
   ]

@@ -59,10 +59,10 @@ type userImportWorldSettings struct {
 	Featured []string
 	// What the enclave provider asks for a running hour. Zero leaves the devices with none.
 	HourNanoUsd int64
+	// Whether the case gives the devices an enclave provider of its own once they stand.
+	OwnProvider bool
 	// Adjusts the hosted services before they start.
 	ConfigureWorld func(*WorldSettings)
-	// Adjusts the person's computer before it starts.
-	ConfigureComputer func(name string, device *sidecar.SidecarSettings)
 }
 
 // A person's network whose devices import packs: the git host, the file site and the registry they come from, and the
@@ -99,7 +99,16 @@ func runUserImportWorld(t *testing.T, settings *userImportWorldSettings, run fun
 	}
 	self.featureRelease(t.Context(), t)
 	tool := defaultUserToolWorldSettings()
-	tool.Name, tool.ConfigureWorld, tool.ConfigureComputer = settings.Name, settings.ConfigureWorld, settings.ConfigureComputer
+	tool.Name, tool.ConfigureWorld = settings.Name, settings.ConfigureWorld
+	if settings.HourNanoUsd != 0 || settings.OwnProvider {
+		// a computer asks nobody for a price while its settings name no source of enclaves (NoEnclaveProvider), as an
+		// installed ur's do; this one has none of its own, and the provider is installed once the computer stands
+		tool.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
+			device.Enclave.Client.Provision = func(*sidecar.Sidecar) (sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle, error) {
+				return nil, nil, sidecar.ErrComputeComponentUnavailable
+			}
+		}
+	}
 	tool.StartCompute = func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet) {
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			t.Fatalf("start compute: %v", err)

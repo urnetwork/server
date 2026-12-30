@@ -956,6 +956,22 @@ func watchTierRemote() func() string {
 	}
 }
 
+// Where the goroutines stand that compute a page of a remote search: what an ask that got no answer is still about.
+func tierRemoteServing() string {
+	stacks := make([]byte, 16<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	serving := []string{}
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, "SearchRemoteServer).Handle") {
+			serving = append(serving, stack)
+		}
+	}
+	if len(serving) == 0 {
+		return "no page"
+	}
+	return strings.Join(serving, "\n\n")
+}
+
 // The requesting device must receive its result from the signed indexer.
 func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar, receiver *sidecart3.T3Device, message *tierIndexerMessage) {
 	t.Helper()
@@ -981,7 +997,8 @@ func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar
 	for {
 		page, progress, done, err := stream.Next()
 		if err != nil || progress.TooBroad || progress.FallbackReason != "" {
-			t.Fatalf("search more failed after %v (%s): %v, %+v, the indexer holding %s", time.Since(asked), steps(), err, progress, tierArchiveStatus(receiver, progress.Excluded))
+			t.Fatalf("search more failed after %v (%s): %v, %+v, the indexer holding %s, and at work on\n%s", time.Since(asked), steps(), err, progress,
+				tierArchiveStatus(receiver, progress.Excluded), tierRemoteServing())
 		}
 		hits = append(hits, page...)
 		if done {

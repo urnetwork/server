@@ -260,9 +260,8 @@ func (self *quotaDowngradeNames) checkSuspension(lapsePlan func() time.Time, ren
 		t.Fatalf("the committed Pro lapse: %s, %s, %t", at, from, ok)
 	}
 
-	// Storage follows the tier at every pass and no clock. Our servers hold this network's log, so no plan's limit is over
-	// its bytes: Community's has none, and what Pro includes is no limit, since credit pays for more (owner decision 1341).
-	// Whether the pass or an evs usage batch before it wrote the mark is no part of the plan, so the mark is held.
+	// Storage follows the tier at every pass and no clock. The few bytes the network keeps on the hosted store lie
+	// within what Pro includes (owner decision 1341, §48.11), and Community's has no limit, so no pass marks them over.
 	pass := func(at time.Time, want model.ApplyNetworkDowngradesResult) {
 		t.Helper()
 		result, err := model.ApplyNetworkDowngrades(ctx, at, nil)
@@ -272,7 +271,7 @@ func (self *quotaDowngradeNames) checkSuspension(lapsePlan func() time.Time, ren
 		}
 		state, err := model.GetNetworkQuotaState(ctx, network.NetworkId)
 		if err != nil || state == nil || state.StoredByteCount <= 0 || state.StorageOver {
-			t.Fatalf("the network's stored bytes after the pass at %s: %+v, %v, want some, over no limit", at, state, err)
+			t.Fatalf("the network's stored bytes after the pass at %s: %+v, %v, want some, within its plan's storage", at, state, err)
 		}
 		if count := model.DnsEntryCount(ctx, network.NetworkId); count != 2 {
 			t.Fatalf("the two enrolled DNS records after the pass: %d", count)

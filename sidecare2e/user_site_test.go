@@ -395,7 +395,7 @@ type siteEngineStart struct {
 }
 
 // What a model in the browser still needs of the product, for the reports of a run that cannot reach SITE-2's case.
-const site2Missing = "not run: ur.io's page runs no model of its own. The product has no engine Worker, no WebGPU probe and no ur-models bucket " +
+const site2Missing = "not run: a model in the browser comes after version 1 (CO-145), so ur.io's page runs none of its own. The product has no engine Worker, no WebGPU probe and no ur-models bucket " +
 	"(DESIGN-COMPUTE.md 6.5, CO-47, CO-49): sidecar/infer_host_state_js.go gives the page no place for a model, sidecar.ur.io serves no /v1/engine/, " +
 	"and the release's infer_manifest.json names no browser model"
 

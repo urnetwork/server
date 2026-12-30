@@ -671,8 +671,17 @@ func (self *userRevokeCli) command(ctx context.Context, arguments ...string) *ex
 	command := exec.CommandContext(ctx, self.binary, arguments...)
 	command.Dir = self.dir
 	command.Env = []string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=revoke", "TERM=dumb"}
-	return command
+	return caseTyped(command)
 }
+
+// What ur devices revoke asks before it shows what goes, and where the person answers. A yes is the ordinary removal: what
+// the device signed before it still counts. A device whose doings since don't count goes with a no and a time.
+const (
+	userRevokeAsks         = "Do you still have this device?"
+	userRevokeAnswers      = "yes or no: "
+	userRevokeAs           = " as an ordinary removal"
+	userRevokeAsCompromise = " as compromise, from entry "
+)
 
 // A real terminal says that the person still has the device where it is asked, and gives their answer only after the
 // exact device and confirmation prompt have both appeared.
@@ -692,19 +701,18 @@ func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId 
 	}()
 	var output bytes.Buffer
 	buffer := make([]byte, 4096)
-	told, answered := false, false
+	asked, answered := false, false
 	for {
 		n, readErr := terminal.Read(buffer)
 		output.Write(buffer[:n])
-		if !told && bytes.Contains(output.Bytes(), []byte(userRevokeStillHave)) {
-			// as her app removes it afterwards: an ordinary removal, by which what the device signed stands
+		if !asked && bytes.Contains(output.Bytes(), []byte(userRevokeAnswers)) {
 			if _, err := terminal.WriteString("yes\n"); err != nil {
 				t.Fatal(err)
 			}
-			told = true
+			asked = true
 		}
 		if !answered && bytes.Contains(output.Bytes(), []byte("Revoke it?")) {
-			if !bytes.Contains(output.Bytes(), []byte(deviceId.String()+" as an ordinary removal")) {
+			if !bytes.Contains(output.Bytes(), []byte(deviceId.String()+userRevokeAs)) {
 				t.Fatal("the displayed plan did not name the exact lost phone")
 			}
 			if _, err := terminal.WriteString(answer); err != nil {
@@ -719,6 +727,7 @@ func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId 
 			break
 		}
 	}
+	casePrinted(command, output.String())
 	if err := command.Wait(); err != nil || !answered {
 		t.Fatalf("the native revoke did not finish the terminal preview: %v\n%s", err, output.String())
 	}

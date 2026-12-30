@@ -30,7 +30,8 @@ type upd13Fault struct {
 	// How many bytes a padded file has past its end, and whether its answer names no length.
 	padding int64
 	unnamed bool
-	// What each says, empty for the one that does not read the file: each reads its own signatures.
+	// What each says, empty for a file it does not read: install.sh reads the sums' SSH signature alone, and ur the other
+	// two.
 	update  string
 	install string
 }
@@ -77,9 +78,9 @@ func TestE2eUserUpd13(t *testing.T) {
 	documents := []*upd13Fault{
 		{kind: computetest.FakeFileEndless, name: "ur-release.json", most: 64 * 1024, update: "ur-release.json passed its limit of 64 KiB " + kept, install: "ur-release.json exceeds its limit of 65536 bytes"},
 		{kind: computetest.FakeFileEndless, name: "SHA256SUMS", most: 1024 * 1024, update: "SHA256SUMS passed its limit of 1 MiB " + kept, install: "SHA256SUMS exceeds its limit of 1048576 bytes"},
-		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sig", most: 16 * 1024, update: "SHA256SUMS.sig passed its limit of 16 KiB " + kept},
-		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sigs", most: 16 * 1024, update: "SHA256SUMS.sigs passed its limit of 16 KiB " + kept},
-		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sshsig", most: 16 * 1024, install: "SHA256SUMS.sshsig exceeds its limit of 16384 bytes"},
+		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sig", most: 16 * 1024, update: "SHA256SUMS.sig passed its limit of 16 KiB " + kept, install: ""},
+		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sigs", most: 16 * 1024, update: "SHA256SUMS.sigs passed its limit of 16 KiB " + kept, install: ""},
+		{kind: computetest.FakeFileEndless, name: "SHA256SUMS.sshsig", most: 16 * 1024, update: "", install: "SHA256SUMS.sshsig exceeds its limit of 16384 bytes"},
 	}
 	exceeds := fmt.Sprintf("%s exceeds its limit of %d bytes", archive, listed)
 	archives := []*upd13Fault{
@@ -194,7 +195,7 @@ func TestE2eUserUpd13(t *testing.T) {
 		}
 		state := checked(since)
 		if state.Result != "refused: "+documents[0].update || made.Acted() != 1 {
-			tb.Errorf("the daemon's check of a statement without end says %q, sent %d times", state.Result, made.Acted())
+			tb.Errorf("the daemon's check of a ur-release.json without end says %q, sent %d times", state.Result, made.Acted())
 		}
 		kit.Site.ClearFaults()
 		if state = checked(state.CheckedAt); state.Result != "newer "+updRelease3 {

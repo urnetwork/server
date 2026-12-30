@@ -238,9 +238,9 @@ func newInst7Laptop(t testing.TB, world *userVariantWorld, name string, harnesse
 	}
 	laptop.state = state
 	profile := &s5NativeUr{binary: world.binary, dir: dir, done: make(chan struct{}), stop: func() {}, env: append(home.Environ(),
-		"TERM=dumb", "TMPDIR="+dir, "UR_INSTANCE=s5",
-		// she sits at a desktop, where ur opens her browser: with no display it would show a code to type elsewhere
+		// a screen, without which ur opens no browser and shows a code for another device
 		"DISPLAY=:0",
+		"TERM=dumb", "TMPDIR="+dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+state, "XDG_CONFIG_HOME="+filepath.Join(dir, "config"), "XDG_CACHE_HOME="+dir,
 		"HTTPS_PROXY="+world.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv+"="+world.Ingress.RootPath,
 		// the login is an OAuth client of its own, which trusts Go's system roots alone

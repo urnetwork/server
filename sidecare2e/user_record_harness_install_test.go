@@ -58,7 +58,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	directory := newUserRestoreWorktree(ctx, t, git, map[string]string{"personal.txt": "Dana's separate project notes.\n"})
 	harness := newUserRecordHarness(lifetime, t, executable, directory, git, laptop)
 	root := harness.cli.home
-	// the built ur is this release, which has support on (owner decision 1196), whatever release the case gives its apps
+	// the built ur is its release's, whose support is on (owner decision 1196), whichever manifest the case gives the devices
+	// of this process
 	release := sidecar.DefaultSidecarSettings()
 	release.Support.ServiceEnabled = true
 	installArgs := &mcp.HarnessInstallArgs{
@@ -100,8 +101,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	cli := *harness.cli
 	cli.home = directory
 	cli.confirm(t, ctx, "write these changes", args...)
-	if installed := snapshotUserRecordHarnessFiles(t, harness); !maps.Equal(want, installed) {
-		t.Fatalf("%s did not apply exactly the planned project and home edits:\n%s", label, userRecordHarnessDifference(want, installed))
+	if after := snapshotUserRecordHarnessFiles(t, harness); !maps.Equal(want, after) {
+		t.Fatalf("%s did not apply exactly the planned project and home edits:\n%s", label, userRecordHarnessDifferences(want, after))
 	}
 	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude" &&
 		!strings.Contains(want[hookPath].bytes, personal) || adapter == "codex" && !strings.Contains(want[relayPath].bytes, personal) {
@@ -196,6 +197,32 @@ type userRecordHarnessFile struct {
 	bytes string
 }
 
+// Each file that is not as planned, with the first line that differs.
+func userRecordHarnessDifferences(want, got map[string]userRecordHarnessFile) string {
+	differences := &strings.Builder{}
+	paths := maps.Clone(want)
+	maps.Copy(paths, got)
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		planned, isPlanned := want[path]
+		held, isHeld := got[path]
+		switch {
+		case planned == held && isPlanned == isHeld:
+		case !isPlanned:
+			fmt.Fprintf(differences, "%s, %s, is in no plan: %.300q\n", path, held.mode, held.bytes)
+		case !isHeld:
+			fmt.Fprintf(differences, "%s was not written\n", path)
+		default:
+			plannedLines, heldLines := strings.Split(planned.bytes, "\n"), strings.Split(held.bytes, "\n")
+			at := 0
+			for at < min(len(plannedLines), len(heldLines))-1 && plannedLines[at] == heldLines[at] {
+				at++
+			}
+			fmt.Fprintf(differences, "%s, %s for %s, line %d: %.300q, planned %.300q\n", path, held.mode, planned.mode, at+1, heldLines[at], plannedLines[at])
+		}
+	}
+	return differences.String()
+}
+
 // Captures the complete visible install footprint, including unrelated files.
 func snapshotUserRecordHarnessFiles(t testing.TB, harness *userRecordHarness) map[string]userRecordHarnessFile {
 	t.Helper()
@@ -220,34 +247,6 @@ func snapshotUserRecordHarnessFiles(t testing.TB, harness *userRecordHarness) ma
 		}
 	}
 	return files
-}
-
-// Which files of got are not those of want, a line each, with the first line that differs.
-func userRecordHarnessDifference(want map[string]userRecordHarnessFile, got map[string]userRecordHarnessFile) string {
-	lines := []string{}
-	for path, planned := range want {
-		file, ok := got[path]
-		if !ok {
-			lines = append(lines, path+" is missing")
-			continue
-		}
-		if file == planned {
-			continue
-		}
-		plannedLines, fileLines := strings.Split(planned.bytes, "\n"), strings.Split(file.bytes, "\n")
-		i := 0
-		for i < min(len(plannedLines), len(fileLines))-1 && plannedLines[i] == fileLines[i] {
-			i++
-		}
-		lines = append(lines, fmt.Sprintf("%s has mode %o, planned %o; line %d reads %q, planned %q", path, file.mode, planned.mode, i+1, fileLines[i], plannedLines[i]))
-	}
-	for path := range got {
-		if _, ok := want[path]; !ok {
-			lines = append(lines, path+" was not planned")
-		}
-	}
-	slices.Sort(lines)
-	return strings.Join(lines, "\n")
 }
 
 // Drives the configured hook at the recognized event boundary.

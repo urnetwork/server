@@ -53,8 +53,8 @@ func userPickByTier(view *sidecar.InferPicker) []*sidecar.InferPickerRow {
 	return rows
 }
 
-// The words of a row at a terminal, in their order: its name, privacy tier, price basis, privacy and combination, then its
-// tag or why it can't be picked.
+// The words of a row at a terminal, in their order: its name, privacy tier, price basis, where it runs and combination, then
+// its tag or why it can't be picked.
 func userPick13Line(row *sidecar.InferPickerRow) string {
 	parts := []string{row.Name, row.Tier.Words(), row.Price, row.Privacy}
 	if row.Id != row.Name {
@@ -248,17 +248,27 @@ func TestE2eUserPick13(t *testing.T) {
 				words := slices.DeleteFunc([]string{view.Reviewer.Text, view.Reviewer.Figure, view.Reviewer.Cost}, func(word string) bool { return word == "" })
 				lines = append(lines, strings.Join(words, " · "))
 			}
-			var tier sidecar.ModelTier
-			for _, row := range userPickByTier(view) {
-				if row.Tier != tier {
-					tier = row.Tier
+			// by privacy tier, the most private first, each in the app's order
+			listed := 0
+			for _, tier := range sidecar.ModelTiersAll() {
+				rows := slices.DeleteFunc(slices.Clone(view.Rows), func(row *sidecar.InferPickerRow) bool { return row.Tier != tier })
+				if len(rows) != 0 {
 					lines = append(lines, tier.Words())
 				}
-				mark := "  "
-				if row.Id == view.Pick {
-					mark = "✓ "
+				for _, row := range rows {
+					mark := "  "
+					if row.Id == view.Pick {
+						mark = "✓ "
+					}
+					lines = append(lines, mark+userPick13Line(row))
+					if notes := sidecar.AttestGpuNotesText(row.GpuNotes()); notes != "" {
+						lines = append(lines, "    "+notes)
+					}
 				}
-				lines = append(lines, mark+userPick13Line(row))
+				listed += len(rows)
+			}
+			if listed != len(view.Rows) {
+				t.Errorf("%d of the app's %d rows have a privacy tier", listed, len(view.Rows))
 			}
 			return strings.Join(lines, "\n") + "\n"
 		}

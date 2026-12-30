@@ -64,6 +64,7 @@ func startDue26Terminal(ctx context.Context, t testing.TB, cli *userGatewayCli, 
 	}()
 	go func() {
 		<-read
+		casePrinted(cmd, self.text())
 		self.finished <- cmd.Wait()
 	}()
 	userVariantCleanup(t, func() {

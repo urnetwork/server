@@ -5,13 +5,17 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -141,7 +145,7 @@ func TestE2eUserInst26(t *testing.T) {
 			t.Errorf("the daemon's own log (%v): %s", err, said)
 		}
 
-		// a repair of the repo is his command alone, and there is nothing in it to put back
+		// a repair of a path is his command alone. Nobody wrote against a folder's rules here, so it has nothing to do
 		if words := laptop.Do(ctx, t, 0, "ur", "evs", "repair", repoId); words != "0 repair push(es), 0 bytes; 0 journal unit(s) settled\n" {
 			t.Errorf("ur evs repair says %q", words)
 		}
@@ -179,8 +183,118 @@ func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network s
 	}
 }
 
-// INST-26's note no daemon can come to at launch: a path its mirror journalled as ignored, and ur evs repair clearing it.
+// What ur evs repair says once it wrote one path back.
+var userDocRepaired = regexp.MustCompile(`^1 repair push\(es\), [1-9][0-9]* bytes; 1 journal unit\(s\) settled\n$`)
+
+// INST-26's path that waits for its repair. Dana lets her first device change files in one folder alone, and a program on
+// it that keeps to no rule writes over her note, which is in none. The laptop, which mirrors her network, journals that
+// version as ignored; ur doctor names it with its command and leaves it, and ur evs repair writes Dana's note back.
 func TestE2eUserInst26Repair(t *testing.T) {
-	t.Skip("no path is ever ignored: only a prefix write rule makes a mirror journal one, and those rules are off past launch " +
-		"(owner decision 586, QD-1032), so ur doctor has no path to name and ur evs repair turns every repair down")
+	const against = "a text written against the rules"
+	unshown := map[string]string{against: "no device of Dana's shows a version that her folder rules don't allow"}
+	runUserDoc(t, &userDocCase{Name: "INST-26-repair", Host: 135, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
+		laptop := world.SetUp(ctx, t, "laptop", computetest.FakeInstallByScript, "claude")
+		note, phone := world.files[0], world.Phone.app.Core()
+		repo := note.repoId.String()
+		laptop.At(ctx, t, 0, []string{"ur", "indexer", "add", "--network=" + world.NetworkId().String()}, userOffAnswer{"[y/N] ", "yes"})
+		world.statements = append(world.statements, "indexer_set by "+laptop.Name)
+		laptop.awaitStatus(ctx, t, "it mirrors all of the note's repo", func(screen string) bool {
+			return strings.Contains(screen, "coverage:   repo "+repo+" full\n")
+		})
+		// the lines of ur status about paths that wait
+		waits := func(screen string) []string {
+			return slices.DeleteFunc(strings.Split(screen, "\n"), func(line string) bool { return !strings.HasPrefix(line, "prefix: ") })
+		}
+
+		// 1. The rule, from Dana's phone, which made the repo.
+		folders, err := phone.RepoFolders(ctx, &sidecar.RepoFoldersArgs{RepoId: note.repoId})
+		if err != nil || !folders.Admin {
+			t.Fatalf("the phone may not say who changes files in the note's repo: %+v, %v", folders, err)
+		}
+		first := world.Owner.Sidecar().Identity().SidecarId
+		if err := phone.ChangeRepoFolders(ctx, &sidecar.RepoFoldersChangeArgs{RepoId: note.repoId, Change: sidecar.RepoFoldersSave, At: folders.At,
+			Subject: first, Folders: []string{"drafts"}, Confirmed: true}); err != nil {
+			t.Fatalf("the rule for Dana's first device: %v", err)
+		}
+		world.statements = append(world.statements, "repo_prefix_rules by "+userDocPhone)
+
+		// 2. Her first device keeps to the rule by itself. The program on it doesn't, and evs, which knows of no rule, takes it.
+		text := privacy.Canary(against)
+		breachUserDocRules(ctx, t, world.Owner, note, text)
+		note.later = append(note.later, &caseFileWrite{deviceName: userDocFirst, byteCount: len(text)})
+		if err := world.closing.Surprises().Expect("a device that reads the note past the version against the rules says who wrote it",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventEvsAlarm)+" "+string(sidecar.SidecarEvsAlarmPrefixRule)+caseAlarmEnd, 1, 3); err != nil {
+			t.Fatal(err)
+		}
+		// Dana's phone still shows her note
+		var shown bytes.Buffer
+		if _, err := phone.EvsClient().Repo(note.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: note.path, Fresh: true}, &shown); err != nil || shown.String() != note.text {
+			t.Fatalf("the phone shows %q for the note, %v", shown.String(), err)
+		}
+		screen := laptop.awaitStatus(ctx, t, "a path waits for its repair", func(screen string) bool { return 0 < len(waits(screen)) })
+		waiting := waits(screen)
+		if len(waiting) != 1 || !strings.HasPrefix(waiting[0], "prefix:     repo "+repo+" ref ") ||
+			!strings.HasSuffix(waiting[0], " "+note.path+": version 2 (write) ignored, signed by "+first.String()+"; waits for its repair") {
+			t.Fatalf("ur status names %q", waiting)
+		}
+
+		// 3. ur doctor names the path with its command, which is no failure, and leaves it.
+		screen = laptop.DoctorIdle(ctx, t, 0)
+		requireUserDocFails(t, laptop, screen)
+		if data, want := userDocData(screen), []string{"A path waits for its repair in repo " + repo + ". Data, not doctor's: ur evs repair " + repo}; !slices.Equal(data, want) {
+			t.Errorf("ur doctor names the data %q, want %q", data, want)
+		}
+		if after := waits(laptop.Do(ctx, t, 0, "ur", "status")); !slices.Equal(after, waiting) {
+			t.Errorf("after ur doctor ur status names %q, and before it %q", after, waiting)
+		}
+
+		// 4. The command that it names writes the note back, and the line is gone.
+		if words := laptop.Do(ctx, t, 0, "ur", "evs", "repair", repo); !userDocRepaired.MatchString(words) {
+			t.Fatalf("ur evs repair says %q", words)
+		}
+		note.later = append(note.later, &caseFileWrite{deviceName: laptop.Name, byteCount: len(note.text)})
+		screen = laptop.DoctorIdle(ctx, t, 0)
+		requireUserDocFails(t, laptop, screen)
+		if data := userDocData(screen); len(data) != 0 {
+			t.Errorf("after the repair ur doctor names the data %q", data)
+		}
+		if after := waits(laptop.Do(ctx, t, 0, "ur", "status")); len(after) != 0 {
+			t.Errorf("after the repair ur status names %q", after)
+		}
+	}})
+}
+
+// Writes text over file from device, once it holds the folder rules of the file's repo, without asking them: what a
+// program sends that keeps to none. The device asks them again after.
+func breachUserDocRules(ctx context.Context, t testing.TB, device *sidecart3.T3Device, file *userDocFile, text string) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		if state := device.Follower().VerifiedState(); state == nil || len(state.Repo(file.repoId).GetPrefixRules()) == 0 {
+			return errors.New("it holds no rules of the repo")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Dana's first device never hears of the rules: %v", err)
+	}
+	client, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.EnablePrefixRules(device.Sidecar().EvsPrefixRulesArgs())
+	rules := device.Sidecar().EvsPrefixRulesArgs()
+	write := func() error {
+		_, err := client.Repo(file.repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: file.path, Content: strings.NewReader(text), Size: int64(len(text))})
+		return err
+	}
+	var refused *sidecar.EvsPrefixRuleError
+	if err := write(); !errors.As(err, &refused) || refused.Detail != sidecar.EvsPrefixDetailRefused {
+		t.Fatalf("Dana's first device writes the note against her rule: %v", err)
+	}
+	rules.AllowWrite = func(*sidecar.AclPrefixWrite) sidecar.AclPrefixWriteDecision {
+		return sidecar.AclPrefixWriteDecision{AclDecision: sidecar.AclDecision{Allowed: true}}
+	}
+	client.EnablePrefixRules(rules)
+	if err := write(); err != nil {
+		t.Fatalf("the program's write: %v", err)
+	}
 }

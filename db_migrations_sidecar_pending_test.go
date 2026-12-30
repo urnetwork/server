@@ -603,7 +603,7 @@ func TestSidecarMg0RunsBesideTheRunningRelease(t *testing.T) {
 				FROM information_schema.columns
 				WHERE
 					(table_name = 'account_api_key' AND column_name IN ('scopes', 'expire_time', 'creator_user_id')) OR
-					(table_name = 'auth_code' AND column_name IN ('api_key_id', 'limited'))
+					(table_name = 'auth_code' AND column_name IN ('api_key_id', 'limited', 'team_sso'))
 			`)
 			WithPgResult(result, err, func() {
 				for result.Next() {
@@ -614,7 +614,7 @@ func TestSidecarMg0RunsBesideTheRunningRelease(t *testing.T) {
 				}
 			})
 		})
-		want := []string{"account_api_key.creator_user_id", "account_api_key.expire_time", "account_api_key.scopes", "auth_code.api_key_id", "auth_code.limited"}
+		want := []string{"account_api_key.creator_user_id", "account_api_key.expire_time", "account_api_key.scopes", "auth_code.api_key_id", "auth_code.limited", "auth_code.team_sso"}
 		got := []string{}
 		for column, nullable := range columns {
 			got = append(got, column)
@@ -787,6 +787,8 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"sidecar_identity.status":              {"api-5", "status"},
 	"sidecar_identity.create_time":         {"api-5", "create and revoke times"},
 	"sidecar_identity.revoke_time":         {"api-5", "create and revoke times"},
+	"sidecar_identity.storage_holder_n":    {"api-5", "which device that is and which ones had it before, in turn"},
+	"sidecar_identity.storage_enclave_id":  {"api-5", "the tag of its enclave where it is one's start"},
 
 	"sidecar_identity_binding.sidecar_id":        {"api-5", "append-only bindings"},
 	"sidecar_identity_binding.generation":        {"api-5", "generation"},

@@ -818,6 +818,7 @@ func (self *networkDomains) verify(args *NetworkDomainArgs, clientSession *sessi
 			))
 			clearMovedDmarcInTx(ctx, tx, networkId, domain)
 			clearDepartedPolicyInTx(ctx, tx, domain)
+			pollVerifiedMailDomainInTx(ctx, tx, networkId, domain, now)
 			verified := getNetworkDomainWithQuery(ctx, tx, networkId, domain, false)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainVerify, AdminEventTargetDomain, nil))
 			// from here the domain's sign-ins route to the team's IdP (§7.8)

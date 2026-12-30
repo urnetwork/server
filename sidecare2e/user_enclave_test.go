@@ -144,7 +144,7 @@ func (self *userEnc5Sam) requireNothingBeforeCreate(ctx context.Context, t testi
 		plan := device.plan(ctx, t, userEnc5Spec(sidecar.CloudAws))
 		monthlyVm := int64(userEnc5AwsSmallNanoUsd) * 730 / 1000
 		monthlyDisk := int64(userEnc5AwsDiskNanoUsd) * (plan.Spec.DiskByteCount >> 30) * 730 / 1000
-		// the machine's own small disk and its public address cost by the hour too
+		// the machine's own disk and its address cost too
 		monthlyBoot, monthlyAddress := int64(userEnc5AwsDiskNanoUsd)*sidecar.CloudAwsBootDiskGiB*730/1000, int64(userEnc5AwsAddressNanoUsd)*730/1000
 		if plan.MachineType != "m6a.large" || plan.Currency != "USD" || plan.ShapeMicros != monthlyVm || plan.DiskMicros != monthlyDisk ||
 			plan.BootDiskMicros != monthlyBoot || plan.AddressMicros != monthlyAddress ||

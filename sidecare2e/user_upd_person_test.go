@@ -117,11 +117,11 @@ func TestE2eUserUpd10(t *testing.T) {
 					tb.Errorf("%s: %s left %s", on.Name, what, name)
 				}
 			}
-			// how often GitHub was asked for the newest statement, and what else was asked for, since a request
+			// how often GitHub was asked for the newest release's statement, and what else was asked for, since a request
 			statements := func(from int) (int, []string) {
 				count, others := 0, []string{}
 				for _, request := range kit.Site.RequestsSince(from) {
-					if request.Address() == computetest.FakeReleaseStatementUrl {
+					if updChecks(request) {
 						count += 1
 					} else {
 						others = append(others, request.Address())

@@ -32,7 +32,7 @@ func TestE2eUserFile9InTheBrowser(t *testing.T) {
 		// the repo she searched is held from then on
 		invoice := self.notes.url + "/" + userFile9Path(userFile9Invoice, 0)
 		shown := self.page.Files(ctx, t, "chat", "show", "invoice-heron-000")
-		if cards := shown.cards(); len(cards) != 1 || cards[0].Key != invoice {
+		if shown.File != nil || shown.NamesOnly || shown.card(t, invoice).Path != invoice {
 			t.Errorf("after Search more the page shows %s", shown)
 		}
 		closing.Screens().Showed("ur.io", "the found file", shown.String())

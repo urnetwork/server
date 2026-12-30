@@ -236,8 +236,12 @@ func TestE2eUserImp1(t *testing.T) {
 			}
 		}
 		world.takeCards(t)
+		// the app as it ships asks her itself, behind the gate it hosts
+		awaitAppGate(ctx, t, "Dana's phone", phone.Core())
+		if page, rooms := world.onPhone(t, stack.Name), len(world.enclaves.rooms.all()); page != nil || rooms != 0 {
+			t.Fatalf("before Get the phone has %d rooms and the page %+v", rooms, page)
+		}
 		// the phone approves its own request, so it asks for her face or fingerprint (DESIGN 16.6)
-		awaitUserAppGate(ctx, t, phone.Core())
 		(&userHumanWorld{phone: world.phone, owner: world.network.Owner(), person: face}).registerPresence(ctx, t)
 
 		world.whileCardWaits(func() error {

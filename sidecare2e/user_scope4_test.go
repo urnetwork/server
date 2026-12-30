@@ -32,7 +32,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -339,8 +338,8 @@ func TestE2eUserScope4(t *testing.T) {
 		world.takeCards(t, userImportCreateCard)
 
 		// The indexer's own question says it again before she picks it, and she doesn't. One that has no mail to receive is
-		// refused before its question, so her network's mail is on, as her ur mail enable leaves it at api.
-		worldTurnMailOn(ctx, t, server.Id(desk.core.Identity().NetworkId))
+		// refused before its question, so her network's mail is on.
+		turnWorldMailOn(ctx, t, desk.core.Identity().NetworkId)
 		world.source.offerIndexerIn("cpu-1", 2)
 		indexer := desk.cli.converse(ctx, []userFlAnswer{{question: ask, reply: "n"}}, "enclave", "create", "post-bench", "--role=indexer", "--shape=cpu-1",
 			"--provider="+sidecar.EnclaveProviderCathedral)

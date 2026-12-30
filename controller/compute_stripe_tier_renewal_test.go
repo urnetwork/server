@@ -38,8 +38,7 @@ func newTestComputeTierRenewal(t testing.TB, tier sidecar.ComputeTier) *testComp
 	self := &testComputeTierRenewal{t: t, instance: instance, fake: fake, env: env, networkId: server.NewId(), payerId: server.NewId()}
 	self.start = server.NowUtc().AddDate(0, 0, -10).Truncate(time.Second)
 	self.end = self.start.AddDate(0, 1, 0)
-	// a test makes several, each with a name of its own
-	servermodel.Testing_CreateNetwork(context.Background(), self.networkId, "compute-stripe-renewal-"+self.networkId.String()[24:], self.payerId)
+	servermodel.Testing_CreateNetwork(context.Background(), self.networkId, "compute-stripe-renewal-"+self.networkId.String(), self.payerId)
 	fake.stateLock.Lock()
 	defer fake.stateLock.Unlock()
 	fake.subscriptionObjects[testComputeRenewalSubscription] = map[string]any{

@@ -586,7 +586,8 @@ func (self *userStartReturnGit) run(ctx context.Context, t testing.TB, args ...s
 	command := exec.CommandContext(ctx, self.binary, args...)
 	command.Dir = self.dir
 	command.Env = append(append([]string(nil), self.env...), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
-	output, err := command.CombinedOutput()
+	output, err := caseTyped(command).CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("git %s: %v (%s)", strings.Join(args, " "), err, output)
 	}
@@ -848,6 +849,13 @@ func (self *userStartReturnEvsOrigin) ServeHTTP(w http.ResponseWriter, r *http.R
 func rotateUserStartReturnKeychain(ctx context.Context, t testing.TB, native *s5NativeUr, state string, binding *sidecar.SidecarIdentityBinding, oldPass string, newPass string) {
 	t.Helper()
 	changeUserStartReturnPass(ctx, t, native, oldPass, newPass)
+	// the old pass changes nothing any more
+	if err := userStartReturnTerminal(ctx, native, []string{"keychain", "pass"},
+		userStartReturnPrompt{"current pass: ", oldPass},
+		userStartReturnPrompt{"new pass: ", oldPass},
+		userStartReturnPrompt{"new pass again: ", oldPass}); err == nil || !strings.Contains(err.Error(), "pass refused") {
+		t.Fatalf("the old pass did not receive the native refusal: %v", err)
+	}
 	if _, err := native.run(ctx, "lock"); err != nil {
 		t.Fatal(err)
 	}

@@ -44,7 +44,7 @@ var himp12Added = map[string][]string{
 	"event":               {"agent", "seq", "enclave"},
 	"event/agent_end":     {"check", "checkDetail", "asks", "leftOpen"},
 	"event/agent_settled": {"agent", "seq", "enclave", "stopReason"},
-	// the session entry the event was made for, so that a view shows the two as one row (DESIGN-COMPUTE 7.6)
+	// the id of the entry the session holds the message as, and whether the run did not trust its text
 	"event/message_end":  {"entry", "untrusted"},
 	"message/user":       {"personMessage", "sidecarQuestionStartsPrompt"},
 	"message/assistant":  {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},

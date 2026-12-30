@@ -296,13 +296,13 @@ func TestE2eUserDue21(t *testing.T) {
 		// the other two, so its Harness counts all three.
 		seated := laptop.openDesk(ctx, t, "due21-laptop")
 		seated.skipReview(ctx, t)
-		app := newDueHostView(t, "laptop", seated.app)
+		app := newDueDeskView(t, "laptop", seated)
 		app.registerKey(t)
 		app.manage(t, build1)
 		desk := build1.openDesk(ctx, t, "due21")
-		seat := newDueHostView(t, "build1", desk.app)
+		seat := newDueDeskView(t, "build1", desk)
 		seat.registerKey(t)
-		seat.openSessions(ctx, t, build1, world.hosts["build2"], world.hosts["build3"])
+		seat.openSessions(ctx, t, world.hosts["build2"], world.hosts["build3"])
 		seat.forgetTasks(t)
 		self := &due21Case{world: world, build1: build1, app: app, shell: shell}
 

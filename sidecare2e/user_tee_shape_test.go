@@ -332,7 +332,7 @@ func newUserTeeEnclaves(t testing.TB) *userTeeEnclaves {
 	return newUserTeeEnclavesOf(t, enclaveWorldImage)
 }
 
-// The same for the image's version, which in a person's own cloud is that of a release of ur's.
+// The same with the image of that version.
 func newUserTeeEnclavesOf(t testing.TB, version string) *userTeeEnclaves {
 	t.Helper()
 	self := &userTeeEnclaves{image: &computetest.FakeEnclaveImage{Version: version, Payload: []byte("TEE-13's agents' image")}}

@@ -49,14 +49,11 @@ type userImportDesk struct {
 // Runs a case at the desk, with the provider in place of the world's price alone, and ends it with the shared close.
 func runUserImportDesk(t *testing.T, caseId string, settings *userImportWorldSettings, run func(ctx context.Context, t testing.TB, desk *userImportDesk)) {
 	t.Helper()
-	if settings.HourNanoUsd != 0 || settings.ConfigureWorld != nil || settings.ConfigureComputer != nil {
+	if settings.HourNanoUsd != 0 || settings.ConfigureWorld != nil {
 		t.Fatal("the desk's provider sets its own price, and its close joins the world")
 	}
 	closing := newCaseClose(t, caseId, nil)
-	settings.ConfigureWorld = closing.join
-	// ur daemon has a provider from its start, and lists the featured skills with no price where its settings name none. This
-	// desk's own is installed once its world stands, and until then nobody opens a room
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { nameEnclaveProvider(device) }
+	settings.ConfigureWorld, settings.OwnProvider = closing.join, true
 	runUserImportWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		defer func() {
 			if t.Failed() {

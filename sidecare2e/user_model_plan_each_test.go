@@ -40,7 +40,7 @@ func (self *userPlanWorld) signInApp(t testing.TB, ctx context.Context, app *sdk
 	t.Helper()
 	// the app takes their yes only to a text it has shown them
 	if notice := safetyRouteView(t, app, sidecar.PlanDisclosureId(planId)); notice.Summary == "" {
-		t.Fatalf("the app's notice for %s says nothing: %+v", planId, notice)
+		t.Fatalf("the app shows of what %s receives: %+v", planId, notice)
 	}
 	if err := app.AckDisclosure(sidecar.PlanDisclosureId(planId)); err != nil {
 		t.Fatalf("take %s's disclosure: %v", planId, err)

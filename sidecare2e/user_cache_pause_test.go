@@ -906,7 +906,7 @@ func (self *cache15Case) approve(ctx context.Context, approver *sidecar.Approval
 	if err := self.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var shown *sidecar.SidecarRequestItem
+	requestSha256 := ""
 	if err := s5Wait(ctx, func() error {
 		items, err := approver.Pending(ctx)
 		if err != nil {
@@ -914,7 +914,7 @@ func (self *cache15Case) approve(ctx context.Context, approver *sidecar.Approval
 		}
 		for _, item := range items {
 			if item.ApprovalId == approvalId && item.Channel == protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE && item.Render != nil && item.Render.Whole() {
-				shown = item
+				requestSha256 = item.RequestSha256
 				return nil
 			}
 		}
@@ -922,7 +922,7 @@ func (self *cache15Case) approve(ctx context.Context, approver *sidecar.Approval
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: shown.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana approves on her other device: %v", err)
 	}
 	if err := record.Flush(ctx); err != nil {

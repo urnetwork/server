@@ -18,10 +18,10 @@ import (
 
 // Sam's NAS holds the network's store, and he exports it to a disk on his laptop. He goes on: one more commit goes to the
 // NAS. Then the NAS keeps its storage for itself, and the laptop has storage of its own, without his notes. He reads the
-// disk in on the laptop. The keys it has of the old store open the export with his 12 words, and the notes move in as
-// old as the disk has them. The laptop, which had read a later version, reads them all the same and says what is
-// missing: `ur storage status` names the export, and `ur storage left` lists the commit and writes it out as a bundle.
-// His folder still has it, and he pushes it again.
+// disk in on the laptop. The keys it has of the old store open the export with his 12 words, he chooses all of it, and
+// the notes move in as old as the disk has them. The laptop, which had read a later version, reads them all the same and
+// says what is missing: `ur storage status` names the export, and `ur storage left` lists the commit and writes it out
+// as a bundle. His folder still has it, and he pushes it again.
 func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
 	git, err := exec.LookPath("git")
@@ -96,11 +96,12 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		importing := laptop.Terminal(ctx, t, "storage", "import", disk)
 		importing.Await("[y/N] ")
 		importing.Answer("yes")
+		// the export's log knows the laptop, so its words open it at once
 		if asked := importing.Await("recovery code (12 words): "); !strings.Contains(asked, "Enter the 12 recovery words you had when it was made.") {
 			t.Fatalf("the import does not say which words it asks for: %q", asked)
 		}
 		importing.Answer(string(words))
-		listed := importing.Await("or Enter to stop: ")
+		listed := importing.Await("or all, or Enter to stop: ")
 		if strings.Contains(listed, string(words)) {
 			t.Fatal("a recovery phrase was echoed")
 		}
@@ -108,8 +109,8 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 			t.Fatalf("the import does not list the notes, which the laptop's storage lacks: %q", listed)
 		}
 		importing.Answer("all")
-		if words := importing.Finish(); !strings.Contains(words, "the files are back") {
-			t.Fatalf("bringing the export's notes back ended with %q", words)
+		if printed := importing.Finish(); !strings.Contains(printed, "the files are back") {
+			t.Fatalf("bringing the export's files back ended with %q", printed)
 		}
 		if run.Chaos {
 			laptop.Stop()

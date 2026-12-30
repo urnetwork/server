@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// SCOPE-12: a new network starts with agent repos, the compute policy, listeners, enclaves and the formats that came to
-// them since on, with nobody asked to turn them on; what a person consents to still waits for that person; and a format a later release adds is an Admin's
+// SCOPE-12: a new network starts with agent repos, the compute policy, listeners, enclaves and this release's other
+// starting formats on (userScope12Defaults), with nobody asked to turn them on; what a person consents to still waits for that person; and a format a later release adds is an Admin's
 // to turn on, which holds a device whose release lacks it until it updates (DESIGN-COMPUTE §16.6; QD-1672, QD-1675,
 // QD-1676).
 //
@@ -33,11 +33,11 @@ import (
 )
 
 const (
-	// the later release's format, and what a release without its name calls its bit, far above those that releases take in
-	// their order
+	// the later release's format, and what a release without its name calls its bit, one far from those that this release's
+	// next formats take
 	userScope12Format = "berth_plans"
-	userScope12Bit    = sidecar.AuthFeature(1 << 30)
-	userScope12Lacks  = "bit30"
+	userScope12Bit    = sidecar.AuthFeature(1 << 24)
+	userScope12Lacks  = "bit24"
 
 	userScope12PlanPath  = "plan.md"
 	userScope12LaterPath = "later.md"
@@ -52,8 +52,7 @@ const (
 	userScope12Desk  = "Sam's desktop"
 )
 
-// The formats a network's first head turns on (DESIGN §7.9): all but implicit_tag_owners and address_moves, each of which
-// an act of its own turns on.
+// The formats a network's first head turns on, in the order of their bits.
 var userScope12Defaults = []string{"agent_repos", "compute_policy", "listeners", "enclaves", "team_roles", "agent_requests", "enclave_mail",
 	"publish_until_ended", "mail_rules"}
 
@@ -236,7 +235,7 @@ func userScope12Computer(t testing.TB, team *WorldTeam, phone *userSdkPhone) *si
 	return nil
 }
 
-// The formats on in the log Ana's computer verified, which only the first head has set so far: its defaults, and no other.
+// The formats on in the log Ana's computer verified, which only the first head has set so far: those, and no other.
 func requireUserScope12Head(t testing.TB, device *sidecart3.T3Device) {
 	t.Helper()
 	features, want := device.Follower().Client().State().AuthFeatures(), sidecar.ParseAuthFeatureNames(strings.Join(userScope12Defaults, ","))
@@ -245,7 +244,7 @@ func requireUserScope12Head(t testing.TB, device *sidecart3.T3Device) {
 	}
 }
 
-// What an app shows of the formats: the defaults on and none of them to turn on, and every other one off.
+// What an app shows of the formats: those on and none of them to turn on, and every other one off.
 func requireUserScope12App(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, name string, app *sdk.Sidecar) {
 	t.Helper()
 	awaitUserScope12Format(ctx, t, app, func(feature *sdk.SidecarAuthFeature) bool { return feature.SupportKnown })

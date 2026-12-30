@@ -7,7 +7,6 @@ package controller
 // Stripe are fakes.
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -21,14 +20,24 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// A signed-in request to target with the given headers, from a new network.
-func newX402V2RouteRequest(tb testing.TB, target string, body string, header map[string]string) *http.Request {
+// An agent's own new network, which no person has attached to: the one that
+// x402 sells a Team month while it is no Team (model.CheckTeamX402Purchase).
+func newX402TestAgentNetwork(tb testing.TB) (networkId server.Id, userId server.Id, networkName string) {
 	tb.Helper()
-	networkId, userId := server.NewId(), server.NewId()
+	networkId, userId = server.NewId(), server.NewId()
 	// the id's tail: its head is a time prefix shared by ids made together
 	id := strings.ReplaceAll(networkId.String(), "-", "")
-	networkName := "x402v2route" + strings.ToLower(id[len(id)-12:])
+	networkName = "x402v2route" + strings.ToLower(id[len(id)-12:])
 	model.Testing_CreateNetwork(tb.Context(), networkId, networkName, userId)
+	model.AddNetworkAgent(tb.Context(), networkId, false, server.NowUtc())
+	return
+}
+
+// A signed-in request to target with the given headers, from an agent's own
+// new network.
+func newX402V2RouteRequest(tb testing.TB, target string, body string, header map[string]string) *http.Request {
+	tb.Helper()
+	networkId, userId, networkName := newX402TestAgentNetwork(tb)
 	request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
 	request.RemoteAddr = "192.0.2.54:4500"
 	request.Header.Set("Authorization", "Bearer "+session.NewByJwt(networkId, userId, networkName, false, false).Testing_Sign())
@@ -84,8 +93,6 @@ func TestX402V2RoutesAnswerInTheirVersion(t *testing.T) {
 		SetX402Config(x402CdpTestConfig(tb, x402CdpTestDocument(facilitator.url, key, "base")))
 		tb.Cleanup(func() { SetX402Config(nil) })
 		x402SellTeamMonth(tb)
-		// an agent-only account buys a Team month here, a person's network makes itself a Team first
-		tb.Cleanup(model.Testing_SetTeamX402AgentOnly(func(ctx context.Context, tx server.PgTx, networkId server.Id) bool { return true }))
 		setup := &x402V2TestSetup{facilitator: facilitator, answers: answers, grants: grants}
 
 		transactions := 0

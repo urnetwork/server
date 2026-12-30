@@ -244,15 +244,20 @@ func clientSessionFromToken(ctx context.Context, req *mcpsdk.CallToolRequest) (*
 	return clientSession, nil
 }
 
-// Names the membership by which the person acts in a team, which the token does
-// not carry: a member opens a client there, and the mint refuses a credential
-// that names none, but for the network's own first Owner. It is read at the
-// call, so one that ended opens nothing. A personal network's owner has none.
-func nameMembership(clientSession *session.ClientSession) {
-	byJwt := clientSession.ByJwt
-	if signIn := model.ResolveNetworkSignIn(clientSession.Ctx, byJwt.UserId, byJwt.NetworkId, server.NowUtc()); signIn != nil {
-		byJwt.MemberId = signIn.MemberId
+// client-facing error of nameTokenMembership
+const MsgNoNetworkAccess = "This account has no access to the network now."
+
+// Names the membership that the token's person has in a team, as a sign-in's
+// credential does: every check of a member's credential reads it, and refuses
+// one that names none. To call before a client is opened for the session. An
+// error for a person who has no access to the network now.
+func nameTokenMembership(clientSession *session.ClientSession) error {
+	signIn := model.ResolveNetworkSignIn(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, server.NowUtc())
+	if signIn == nil {
+		return errors.New(MsgNoNetworkAccess)
 	}
+	clientSession.ByJwt.MemberId = signIn.MemberId
+	return nil
 }
 
 // Reports whether the verified token carries a scope.

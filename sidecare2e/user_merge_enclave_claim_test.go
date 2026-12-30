@@ -141,9 +141,9 @@ func merge7State(ctx context.Context, t testing.TB, device *sidecart3.T3Device) 
 // Enrolls a machine under the credential of who starts it; nobody has admitted it.
 func (self *merge7Team) enroll(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, tags ...string) *sidecart3.T3Device {
 	t.Helper()
-	args := &sidecart3.T3EnrollArgs{Name: name, Count: 1, Root: member.Root, Tags: tags}
+	args := &sidecart3.T3EnrollArgs{Name: name, Count: 1, Root: member.Root, Tags: tags, Settings: self.settings.MemberDeviceSettings}
 	if len(tags) == 0 {
-		args.MemberId, args.Settings = member.MemberId, self.settings.MemberDeviceSettings
+		args.MemberId = member.MemberId
 	}
 	devices, err := self.AddSidecarsWith(ctx, args)
 	if err != nil {

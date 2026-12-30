@@ -383,11 +383,11 @@ func (self *userBot13Sam) testLeave(ctx context.Context, t testing.TB, mark int)
 // Also. The agent's question waits under Needs you, and the arrows and Enter answer it. /guide shows the welcome again.
 func (self *userBot13Sam) testQuestion(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const booked = "Saturday it is."
+	const waiting, booked = "I book it once you say.", "Saturday it is."
 	console := self.console
 	question := &userParQuestion{header: "Day", text: "Which day?", choices: []string{"Friday", "Saturday"}}
 	self.desk.script(t, self.agent.prompted(userBot13Day, question.call(t, "ask-day")),
-		self.agent.after("ask-day", &computetest.ScriptedTurn{Text: []string{"I book it once you say."}}),
+		self.agent.after("ask-day", &computetest.ScriptedTurn{Text: []string{waiting}}),
 		self.agent.told(question.answered(1), &computetest.ScriptedTurn{Text: []string{booked}}))
 	asked := func(screen *userPar12Screen) bool {
 		return strings.Contains(screen.rows[1], question.text) && strings.HasPrefix(screen.rows[2], "› Friday") && strings.HasPrefix(screen.rows[3], "  Saturday")
@@ -395,7 +395,10 @@ func (self *userBot13Sam) testQuestion(ctx context.Context, t testing.TB) {
 	self.send(ctx, t, userBot13Day)
 	console.await(ctx, t, "the question", asked)
 	console.press(t, userPar12Escape)
-	console.await(ctx, t, "the question under Needs you", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Needs you 1]") })
+	// an answer that comes before the run's next request goes into that one, and the run never says what it waits for
+	console.await(ctx, t, "the question under Needs you", func(screen *userPar12Screen) bool {
+		return screen.prompt() == "> " && screen.holds("[Needs you 1]") && screen.holds(waiting)
+	})
 	console.open(ctx, t, "Needs you")
 	console.await(ctx, t, "the question again", asked)
 	console.press(t, userPar12Down)

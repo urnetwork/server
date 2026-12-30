@@ -44,9 +44,9 @@ func TestE2eUserDue22Moves(t *testing.T) {
 		}
 		desk := desktop.openDesk(ctx, t, "due22-moves")
 		desk.skipReview(ctx, t)
-		app := newDueHostView(t, "desktop", desk.app)
+		app := newDueDeskView(t, "desktop", desk)
 		app.registerKey(t)
-		app.openSessions(ctx, t, desktop, laptop)
+		app.openSessions(ctx, t, laptop)
 		both := []*dueHostDevice{laptop, desktop}
 		read := func(change func(*sidecar.HarnessHostSample)) {
 			t.Helper()

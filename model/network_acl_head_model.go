@@ -178,14 +178,15 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // marker on the internal route beside it. The grace is network_quota_state's
 // grace_end_time (network_downgrade_grace_model.go), read in the same query, so
 // a network shows here as in a grace only once the grace pass has started it,
-// enforcing its stale policy until then, the closed direction. A network that
-// pays again is here from its payment's commit: the transaction that writes the
+// enforcing its stale policy until then, the closed direction. A Team that pays
+// again is here from its payment's commit: the transaction that writes the
 // balance making it pro or team clears its grace
-// (endPaidNetworkDowngradeGraceInTx). One whose log waits for its hand-back
-// after the person moved it home, while its plan hosts no store, stays out, a
-// grace or none: its log goes on at its own store (NetworkLogLocal), and api's
-// copy is a policy its devices left behind. Any other Community network outside
-// a grace that api holds no log of has no head row at all.
+// (endPaidNetworkDowngradeGraceInTx). Any other network whose log waits for its
+// hand-back after the person moved it home stays out, a grace or none, and on a
+// compute plan too: its log goes on at its own store until it is back
+// (NetworkLogLocal), and api's copy is a policy its devices left behind. Any
+// other Community network outside a grace that api holds no log of has no head
+// row at all.
 // The tick tasks skip a network during grace and while a renewal awaits its hand-back.
 // §19.10's restore reads every head, a grace's included (getNetworkAclHeads).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
@@ -221,7 +222,7 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 				(
 					network_config_handback.network_id IS NULL OR
 					` + networkLogStaysSql("network_acl_head.network_id") + ` OR
-					` + networkStorageHostedSql("network_acl_head.network_id", 1) + `
+					` + networkPlanHoldsLogSql("network_acl_head.network_id", 1) + `
 				)
 		`
 		args = append(args, server.NowUtc())

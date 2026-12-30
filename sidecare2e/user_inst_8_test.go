@@ -59,8 +59,6 @@ func (self *userOffWorld) layOutInst8Computer(t testing.TB, name string) *userOf
 	browser := "#!/bin/sh\nprintf '%s' \"$1\" > " + inst8Browser + ".part && mv " + inst8Browser + ".part " + inst8Browser + "\n"
 	on := self.LayOut(t, name, computetest.FakeInstallByScript, &computer.Args{Lends: []string{recorded},
 		Programs: map[string][]byte{"/usr/bin/xdg-open": []byte(browser)}}, inst1Claude)
-	// she sits at a desktop, where ur opens her browser: with no display it would show a code to type elsewhere
-	on.Env = append(on.Env, "DISPLAY=:0")
 	claude := on.Harness.Programs[inst1Claude][0]
 	program, err := on.Resolve(claude)
 	if err == nil {
@@ -291,7 +289,7 @@ func TestE2eUserInst8(t *testing.T) {
 		untouched := inst8HarnessFiles(t, laptop)
 
 		// 2. ur setup, which signs in first.
-		terminal := laptop.Open(ctx, t, "ur", "setup")
+		terminal := laptop.OpenAtScreen(ctx, t, "ur", "setup")
 		laptop.Expect(ctx, t, terminal, inst8Intro+inst8StepOne)
 		laptop.browserSignIn(ctx, t, terminal)
 
@@ -332,7 +330,7 @@ func TestE2eUserInst8(t *testing.T) {
 
 		// 4. The two commands by themselves, on a second new computer, with the same answers.
 		second, _ := world.newInst8Computer(ctx, t, "second laptop")
-		terminal = second.Open(ctx, t, "ur", "login")
+		terminal = second.OpenAtScreen(ctx, t, "ur", "login")
 		second.browserSignIn(ctx, t, terminal)
 		second.Finish(ctx, t, terminal, 0)
 		second.AwaitStorage(ctx, t, sidecar.StorageModeHosted)

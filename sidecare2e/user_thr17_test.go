@@ -394,7 +394,7 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 		spec.Tools, spec.Test = []string{"bash", sidecar.AgentToolWorkPlan, sidecar.HarnessToolThreadFile}, "test -s /workspace/"+thr17AskFiles[0]
 	}
 	// ur keeps the folder of a closed agent whose branch it could not save
-	kept, err := agentFolders(self.parent)
+	kept, err := userWorkspacesIn(self.parent)
 	if err != nil {
 		return nil, err
 	}
@@ -404,17 +404,9 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 	}
 	run.agent = agent
 	if self.shared == "" {
-		entries, err := agentFolders(self.parent)
-		if err != nil {
-			return nil, err
+		if run.folder, err = userOneWorkspace(self.parent, kept...); err != nil {
+			return nil, fmt.Errorf("opening an agent made %w", err)
 		}
-		entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
-			return slices.ContainsFunc(kept, func(before os.DirEntry) bool { return before.Name() == entry.Name() })
-		})
-		if len(entries) != 1 {
-			return nil, fmt.Errorf("opening an agent made %d folders, not one", len(entries))
-		}
-		run.folder = filepath.Join(self.parent, entries[0].Name())
 	}
 	prepare(run.folder)
 	start := time.Now()

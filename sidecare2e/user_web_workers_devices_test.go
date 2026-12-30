@@ -838,7 +838,7 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 	self.closing.Screens().Showed("phone", "request", item.Text)
 	self.closing.Screens().Says("phone", "request", self.reports)
 	userVariantResult(ctx, t, "approve the agent's listen", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(phone.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(phone.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 	})
 	listening := &userWeb4AgentSocket{}
 	if err := s5Wait(ctx, func() error {

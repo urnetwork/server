@@ -179,6 +179,23 @@ func SidecarLetIn(letIn *model.SidecarLetInArgs, clientSession *session.ClientSe
 	return &SidecarLetInResult{}, nil
 }
 
+// POST /sidecar/storage-holder: which device has the network's own storage from now on, as an Owner's device signed it
+// (model/sidecar_storage_holder_model.go).
+func SidecarStorageHolder(storageHolder *model.SidecarStorageHolderArgs, clientSession *session.ClientSession) (*model.SidecarStorageHolderResult, error) {
+	if !server.SidecarMg1Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, sidecarIdentityUnavailableMessage)
+	}
+	if storageHolder == nil {
+		storageHolder = &model.SidecarStorageHolderArgs{}
+	}
+	result, err := model.PostSidecarStorageHolder(storageHolder, clientSession)
+	if err != nil {
+		glog.Infof("[si]network %s: whether the storage is with its devices did not read: %s\n", clientSession.ByJwt.NetworkId, err)
+		return nil, fmt.Errorf("%d The network's log is unavailable.", http.StatusServiceUnavailable)
+	}
+	return result, nil
+}
+
 // The lookup GET /sidecar/identity takes: a sidecar_id with a page of its
 // bindings, or a client of any generation.
 type GetSidecarIdentityArgs struct {

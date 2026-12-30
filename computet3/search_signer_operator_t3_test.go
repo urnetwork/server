@@ -26,6 +26,7 @@ func TestSearchSignerOperatorOnT3(t *testing.T) {
 		// past the chain's first block, whose number is no other than that of a signer that read none
 		world.base.Mine(1)
 		world.settle()
+		finalized, _, _ := world.base.Heads()
 		operator := searchsigner.NewSearchSignerOperator(t3.db, world.clock)
 		state, err := operator.State(t3.ctx)
 		if err != nil || state.ChainsStopped || state.WatcherStop != "" || len(state.Facilitators) != 0 || !state.FloatTime.IsZero() || !state.ListsStale {
@@ -44,7 +45,7 @@ func TestSearchSignerOperatorOnT3(t *testing.T) {
 		}
 		state, err = operator.State(t3.ctx)
 		if err != nil || state.OpenValue != 10_000 || state.TodayValues[sidecar.WebSearchEngineParallel] != 10_000 || state.TodayValues[sidecar.WebSearchEngineBrave] != 0 ||
-			len(state.Facilitators) != 1 || state.Facilitators[0] != facilitator || state.FinalizedBlock == 0 {
+			len(state.Facilitators) != 1 || state.Facilitators[0] != facilitator || state.FinalizedBlock != finalized || state.FinalizedBlockTime.IsZero() {
 			t.Fatalf("after one sign the operator reads %+v (%v)", state, err)
 		}
 		for _, held := range []bool{true, false} {

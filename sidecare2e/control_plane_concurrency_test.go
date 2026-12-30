@@ -676,10 +676,9 @@ func (self *controlPlaneCase) checkEnrollRefusals(ctx context.Context) {
 	if err != nil {
 		t.Fatalf("the spent key's network: %v", err)
 	}
-	// no_genesis is the answer for a log that our servers hold: a network whose store is its devices' own has none there,
-	// and its enrollments get none (D-TEAM-38)
-	if err := spentNetwork.HoldLog(ctx); err != nil {
-		t.Fatal(err)
+	// on a plan whose log our servers hold: a network whose own devices hold it waits for no base 1 at api
+	if err := sidecart3.GrantComputePlan(ctx, spentNetwork.NetworkId, 24*time.Hour); err != nil {
+		t.Fatalf("the spent key's network's plan: %v", err)
 	}
 	key, err := controlPlaneAuthKey(ctx, world, owner.PersonalRoot, 1, nil, false)
 	if err != nil {

@@ -83,19 +83,6 @@ func userAdmitCoreTold(ctx context.Context, t testing.TB, owner *sidecart3.T3Dev
 	})
 }
 
-// The approval gate that core, an app's own, hosts over its network's config as ur daemon does on a computer, once it
-// stands (DESIGN.md 5.4, 16.6; owner decision 1423). The core puts it in place, reads its answers and takes it down.
-func awaitUserAppGate(ctx context.Context, t testing.TB, core *sidecar.Sidecar) *sidecar.ApprovalGate {
-	t.Helper()
-	var gate *sidecar.ApprovalGate
-	userRecoveryWait(ctx, t, "the approval gate of the app's own core", func() (bool, error) {
-		var err error
-		gate, err = core.ApprovalGate()
-		return err == nil, err
-	})
-	return gate
-}
-
 // Lets core, a device and member's first, in by link, the whole invitation that person made in inviter's app, shown as
 // shownOn's: the device asks to join, and they compare its number on the app that made the link and approve it there. No
 // other device lets a member's first one in (DESIGN.md 7.5, 8.5; owner decision 1126).

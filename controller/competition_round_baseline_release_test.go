@@ -12,8 +12,9 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The actual tracked fixture-corrected producer differs from the historical
-// release. Selection must authenticate those bytes without changing defaults.
+// The explicit release is the actual tracked producer with the helpers that
+// came after the historical release. Selection must authenticate those bytes
+// without changing defaults.
 func TestRoundBaselineExplicitPrivateProbeV2ReleaseMatchesTrackedProducer(t *testing.T) {
 	coverage := model.DefaultCompetitionWorkCoveragePolicy()
 	config := roundBaselinePreparationConfig{ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork, WorkCoveragePolicy: &coverage}
@@ -57,10 +58,18 @@ func TestRoundBaselineExplicitPrivateProbeV2ReleaseMatchesTrackedProducer(t *tes
 	}
 	config.ReleaseKind = ""
 	historical, _, err := roundBaselinePreparationConfiguredDependencies(config)
-	// since main's epoch 2 release the work coverage release pins the tree's producer too (QD-875): the two inventories
-	// name the same bytes of it, each in a map of its own
-	if err != nil || !reflect.DeepEqual(historical, roundBaselineWorkCoverageDependencyDigests()) || historical["evaluator-work-coverage.sh"] != actual {
+	if err != nil || !reflect.DeepEqual(historical, roundBaselineWorkCoverageDependencyDigests()) {
 		t.Fatal("historical release authority changed", err)
+	}
+	// both name the tree's producer (QD-875), and the historical release keeps
+	// its own helpers
+	if historical["evaluator-work-coverage.sh"] != actual {
+		t.Fatal("the historical release does not name the qualified producer")
+	}
+	for _, name := range []string{"docker-id-map.sh", "retain-failure-evidence.sh", "build-submission.sh", "prepare-evaluation-source.sh", "competitionpatch"} {
+		if historical[name] == "" || historical[name] == dependencies[name] {
+			t.Fatal("the explicit release's helper reached the historical one", name)
+		}
 	}
 	dependencies["evaluator-work-coverage.sh"] = "changed"
 	config.ReleaseKind = roundBaselinePrivateProbeV2Release

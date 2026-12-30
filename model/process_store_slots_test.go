@@ -10,7 +10,7 @@ package model
 // write failed as unsigned, the issuer's tick handoffs handed off again, and the worker's removal cleared what api
 // installed. Before QD-1420 the sweep read api's store, and the later of two hold/ writers stood in for both, so the
 // sweep, and the hold pass after api's mount came later than taskworker's start, sent their DELETEs as api's user,
-// which refuses them. No Postgres but for the tick handoffs, which ask it whether the log waits for a hand-back.
+// which refuses them. No Postgres but for the tick handoffs, which ask it whether the log went home.
 
 import (
 	"context"
@@ -670,45 +670,45 @@ func TestWorkerSequencerTakesASlotBesideApis(t *testing.T) {
 // off again; here at a network whose log is empty, so the handoffs append nothing. Before, the worker's sequencer
 // replaced api's, and each handoff handed off again.
 func TestTickHandoffsReadTheirOwnSlots(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(_ testing.TB) {
-		SetConfigLogSequencer(nil)
-		defer SetConfigLogSequencer(nil)
-		cluster := testConfigLogFakeCluster(t)
-		SetConfigLogSequencer(NewConfigLogSequencer(cluster, DefaultConfigLogSettings(), nil))
-		workerSettings := DefaultConfigLogSettings()
-		workerSettings.QueueTicksAtIssuer = true
-		defer InstallWorkerConfigLogSequencer(NewConfigLogSequencer(cluster, workerSettings, nil))()
-		clientSession := session.NewLocalClientSession(context.Background(), "", nil)
-		defer clientSession.Cancel()
-		networkId := server.NewId()
+	// a tick reads there whether the log went home
+	server.DefaultTestEnv().Start(t)
+	SetConfigLogSequencer(nil)
+	defer SetConfigLogSequencer(nil)
+	cluster := testConfigLogFakeCluster(t)
+	SetConfigLogSequencer(NewConfigLogSequencer(cluster, DefaultConfigLogSettings(), nil))
+	workerSettings := DefaultConfigLogSettings()
+	workerSettings.QueueTicksAtIssuer = true
+	defer InstallWorkerConfigLogSequencer(NewConfigLogSequencer(cluster, workerSettings, nil))()
+	clientSession := session.NewLocalClientSession(context.Background(), "", nil)
+	defer clientSession.Cancel()
+	networkId := server.NewId()
 
-		tickArgs := &AppendConfigLogTickArgs{NetworkId: networkId}
-		tick, err := AppendConfigLogTickTask(tickArgs, clientSession)
-		if err != nil || !tick.PublishAtIssuer {
-			t.Fatalf("the worker's tick task: %+v, %v", tick, err)
-		}
-		published, err := PublishConfigLogTickTask(tickArgs, clientSession)
-		if err != nil || published.PublishAtIssuer || published.N != nil || published.More {
-			t.Fatalf("the issuer's tick handoff: %+v, %v", published, err)
-		}
+	tickArgs := &AppendConfigLogTickArgs{NetworkId: networkId}
+	tick, err := AppendConfigLogTickTask(tickArgs, clientSession)
+	if err != nil || !tick.PublishAtIssuer {
+		t.Fatalf("the worker's tick task: %+v, %v", tick, err)
+	}
+	published, err := PublishConfigLogTickTask(tickArgs, clientSession)
+	if err != nil || published.PublishAtIssuer || published.N != nil || published.More {
+		t.Fatalf("the issuer's tick handoff: %+v, %v", published, err)
+	}
 
-		activationArgs := &AppendConfigLogActivationArgs{NetworkId: networkId, ProposalId: make([]byte, 32)}
-		activation, err := AppendConfigLogActivationTask(activationArgs, clientSession)
-		if err != nil || !activation.PublishAtIssuer {
-			t.Fatalf("the worker's activation task: %+v, %v", activation, err)
-		}
-		publishedActivation, err := PublishConfigLogActivationTask(activationArgs, clientSession)
-		if err != nil || publishedActivation.PublishAtIssuer || publishedActivation.N != nil || publishedActivation.RunAt != nil {
-			t.Fatalf("the issuer's activation handoff: %+v, %v", publishedActivation, err)
-		}
+	activationArgs := &AppendConfigLogActivationArgs{NetworkId: networkId, ProposalId: make([]byte, 32)}
+	activation, err := AppendConfigLogActivationTask(activationArgs, clientSession)
+	if err != nil || !activation.PublishAtIssuer {
+		t.Fatalf("the worker's activation task: %+v, %v", activation, err)
+	}
+	publishedActivation, err := PublishConfigLogActivationTask(activationArgs, clientSession)
+	if err != nil || publishedActivation.PublishAtIssuer || publishedActivation.N != nil || publishedActivation.RunAt != nil {
+		t.Fatalf("the issuer's activation handoff: %+v, %v", publishedActivation, err)
+	}
 
-		// with no sequencer of api's, the handoffs wait rather than run on the worker's
-		SetConfigLogSequencer(nil)
-		if result, err := PublishConfigLogTickTask(tickArgs, clientSession); err == nil {
-			t.Fatalf("a tick handoff with no api sequencer: %+v", result)
-		}
-		if result, err := PublishConfigLogActivationTask(activationArgs, clientSession); err == nil {
-			t.Fatalf("an activation handoff with no api sequencer: %+v", result)
-		}
-	})
+	// with no sequencer of api's, the handoffs wait rather than run on the worker's
+	SetConfigLogSequencer(nil)
+	if result, err := PublishConfigLogTickTask(tickArgs, clientSession); err == nil {
+		t.Fatalf("a tick handoff with no api sequencer: %+v", result)
+	}
+	if result, err := PublishConfigLogActivationTask(activationArgs, clientSession); err == nil {
+		t.Fatalf("an activation handoff with no api sequencer: %+v", result)
+	}
 }

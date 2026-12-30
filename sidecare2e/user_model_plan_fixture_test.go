@@ -853,6 +853,7 @@ func (self *userGatewayCli) planConverse(t testing.TB, ctx context.Context, step
 		}
 	}
 	err = cmd.Wait()
+	casePrinted(cmd, transcript.String())
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("wait for ur %v: %v", args, err)
@@ -953,8 +954,8 @@ func (self *userPlanDevice) ask(ctx context.Context, model, text string) (string
 	if err != nil {
 		return "", err
 	}
-	// the person asks it themselves: a plan answers no call that doesn't say whose work it is (DESIGN-COMPUTE 30.7)
-	events, err := router.Infer(ctx, sidecar.InferRequestOfPersonForTest(&sidecar.InferRequest{Model: model, Messages: []*sidecar.InferMessage{{
+	// a plan answers a call only once it says whose work it is
+	events, err := router.Infer(ctx, sidecar.InferPersonsOwnForTest(&sidecar.InferRequest{Model: model, Messages: []*sidecar.InferMessage{{
 		Role: sidecar.InferRoleUser, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: text}},
 	}}}))
 	if err != nil {

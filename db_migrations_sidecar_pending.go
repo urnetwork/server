@@ -113,13 +113,14 @@ func sidecarMg0Migrations() []any {
 		`),
 
 		// §7.4: the key a code descends from, NULL for a code a key had no part in,
-		// and whether a limited sign-in made it (session/limited_sign_in.go), NULL
-		// for no. Bounded as above.
+		// and whether a limited sign-in (session/limited_sign_in.go) or a team's IdP's
+		// (session/team_sign_in.go) made it, NULL for no. Bounded as above.
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE auth_code
 				ADD COLUMN api_key_id uuid NULL,
-				ADD COLUMN limited bool NULL
+				ADD COLUMN limited bool NULL,
+				ADD COLUMN team_sso bool NULL
 		`),
 		// removing a key deletes its codes (§2.8 api-11)
 		newRestartableOnlineSqlMigration(
@@ -162,6 +163,10 @@ func sidecarMg1CoreMigrations() []any {
 		// reaped, deleted only with its network. No foreign key to
 		// network_client, whose rows the reaper removes. status is active or
 		// revoked, a candidate a client verifies against the config (§5.6).
+		// storage_holder_n is set on a device that had the network's own
+		// storage since its first move, and the highest of a network is on the
+		// one that has it; storage_enclave_id beside it names the enclave whose
+		// start it is (model/network_client_remove_signed_storage.go).
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity (
 				sidecar_id uuid NOT NULL,
@@ -171,6 +176,8 @@ func sidecarMg1CoreMigrations() []any {
 				status varchar(16) NOT NULL,
 				create_time timestamp NOT NULL,
 				revoke_time timestamp NULL,
+				storage_holder_n bigint NULL,
+				storage_enclave_id uuid NULL,
 
 				PRIMARY KEY (sidecar_id)
 			)
@@ -220,10 +227,24 @@ func sidecarMg1CoreMigrations() []any {
 				park_time timestamp NULL,
 				confirm_n bigint NOT NULL DEFAULT 0,
 				confirm_signer_sidecar_id uuid NULL,
+				consented boolean NOT NULL DEFAULT false,
+				limited boolean NULL,
+				limited_n bigint NOT NULL DEFAULT 0,
 
 				PRIMARY KEY (sidecar_id)
 			);
 			CREATE INDEX sidecar_let_in_network_id_user_id ON sidecar_let_in (network_id, user_id);
+			CREATE TABLE sidecar_enclave_let_in (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				member_id uuid NOT NULL,
+				signer_sidecar_id uuid NOT NULL,
+				let_in_time timestamp NOT NULL,
+				not_after timestamp NOT NULL,
+
+				PRIMARY KEY (sidecar_id)
+			);
+			CREATE INDEX sidecar_enclave_let_in_network_id ON sidecar_enclave_let_in (network_id);
 			CREATE TABLE sidecar_presence_key (
 				sidecar_id uuid NOT NULL,
 				key_id bytea NOT NULL,
@@ -3001,12 +3022,14 @@ func sidecarWalletDoubleKeyMigrations() []any {
 
 // The SCIM user id the team's IdP was answered for the person an invitation is to (§7.6): the join it admits takes it as
 // its member_id, so that what the IdP says of that id later is said of the member. The queue keeps a provisioning 7 days
-// and an invitation lives up to 30. Null for a person no IdP provisioned, and for every row written before the column.
+// and an invitation lives up to 30. A membership that was there first has a member_id of its own and keeps the IdP's id
+// beside it. Null for a person no IdP provisioned, and for every row written before the column.
 func sidecarInviteScimUserMigrations() []any {
 	return []any{
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
-			ALTER TABLE network_invite ADD COLUMN scim_user_id uuid NULL
+			ALTER TABLE network_invite ADD COLUMN scim_user_id uuid NULL;
+			ALTER TABLE network_member ADD COLUMN scim_user_id uuid NULL
 		`),
 		newCodeMigration(sidecarInviteScimUserMigrationId, func(ctx context.Context) {}),
 	}

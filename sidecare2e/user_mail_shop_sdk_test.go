@@ -501,8 +501,7 @@ func awaitUserMailShopSdkMail(t testing.TB, ctx context.Context, core *sidecar.S
 	}
 }
 
-// Reads the known entries as the phone's own vault opens them, and their files' versions through its authenticated EVS
-// replica, before asking the SDK to list them.
+// Reads the known paths through the app's authenticated EVS replica before asking the SDK to list them.
 func requireUserMailShopSignedEntries(t testing.TB, ctx context.Context, core *sidecar.Sidecar, evs *sidecar.EvsClient, mailbox *worldSmokeMailbox,
 	acl *sidecar.AclState, entries []*protocol.VaultEntry) {
 	t.Helper()
@@ -510,20 +509,25 @@ func requireUserMailShopSignedEntries(t testing.TB, ctx context.Context, core *s
 		t.Fatal("no admitted EVS replica is available to the phone")
 	}
 	repo := evs.Repo(mailbox.MailboxId)
+	mail, err := core.Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := mail.Vault()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, expected := range entries {
 		entryId, err := sidecar.IdFromBytes(expected.GetEntryId())
 		if err != nil {
 			t.Fatal(err)
 		}
 		path := sidecar.MailVaultPath(entryId)
-		actual := &protocol.VaultEntry{}
+		var actual *protocol.VaultEntry
 		// a member's other device wraps the repo's key to the phone a moment after its admission
 		awaitPassiveVaultT3(t, ctx, "the mailbox's key on the phone", func(ctx context.Context) (bool, error) {
-			client, err := core.Mail()
-			if err != nil {
-				return false, err
-			}
-			actual, err = client.VaultEntry(ctx, entryId)
+			var err error
+			actual, err = vault.VaultEntry(ctx, entryId)
 			if errors.Is(err, sidecar.ErrGkmUnavailable) {
 				return false, nil
 			}
@@ -532,13 +536,12 @@ func requireUserMailShopSignedEntries(t testing.TB, ctx context.Context, core *s
 		history, err := repo.History(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
 		if err != nil || history.Path != path || len(history.Versions) == 0 || history.Versions[0].Removed ||
 			!acl.ConsentedFor(history.Versions[0].SignerSidecarId, mailbox.Reader.MemberId) {
-			t.Fatalf("the phone found no verified site record signed by a consented device: %+v, %v", history, err)
+			t.Fatalf("the phone could not verify a site record signed by a consented device: %+v, %v", history, err)
 		}
-		// the vault's own code alone opens a saved login: a read of its file by path is refused on this device too (DESIGN 11.12)
+		// the vault alone opens it: a program that reads the member's files by their paths gets nothing of it
 		var content bytes.Buffer
-		args := &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: int64(sidecar.DefaultMailVaultSettings().EntryMaxByteCount)}
-		if _, err := repo.ReadHead(ctx, args, &content); !errors.Is(err, sidecar.ErrMailVaultClosed) || content.Len() != 0 {
-			t.Fatalf("a read of a saved login's file by its path gave %d bytes: %v", content.Len(), err)
+		if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &content); !errors.Is(err, sidecar.ErrMailVaultClosed) || content.Len() != 0 {
+			t.Fatalf("a read by its path took %d bytes of a saved login: %v", content.Len(), err)
 		}
 		// The order can update sender-use times after the checkout first read the site.
 		want := proto.CloneOf(expected)

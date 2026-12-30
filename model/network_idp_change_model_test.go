@@ -26,9 +26,9 @@ import (
 type idpChangeFixture struct {
 	ctx       context.Context
 	networkId server.Id
-	// the domain the team holds verified, its own: no two teams hold one (§7.6)
+	owner     *session.ClientSession
+	// the domain that this team alone holds verified
 	domain        string
-	owner         *session.ClientSession
 	first, second *NetworkIdp
 }
 
@@ -37,8 +37,9 @@ func newIdpChangeFixture(t testing.TB) *idpChangeFixture {
 	ctx := t.Context()
 	networkId, owner := newTestIdpTeam(t, ctx)
 	t.Cleanup(Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{5}, 32)))
-	self := &idpChangeFixture{ctx: ctx, networkId: networkId, domain: "team-" + networkId.String() + ".example", owner: owner}
-	testWriteTeamDomain(ctx, networkId, self.domain)
+	domain := "team-" + networkId.String() + ".example"
+	testWriteTeamDomain(ctx, networkId, domain)
+	self := &idpChangeFixture{ctx: ctx, networkId: networkId, owner: owner, domain: domain}
 	add := func(issuer string) *NetworkIdp {
 		created, err := CreateNetworkIdp(&CreateNetworkIdpArgs{Issuer: issuer, ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret, ClientSecret: "first-secret"}, owner)
 		if err != nil || created.Error != nil {

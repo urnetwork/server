@@ -241,7 +241,7 @@ func TestListingSafeClientIsToldOfNoWalletByBuy(t *testing.T) {
 		defer oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)()
 		networkId := server.NewId()
 		model.AddNetworkAgent(t.Context(), networkId, false, server.NowUtc())
-		for clientId, want := range map[string]string{listingSafeTestStoreClient: MsgBuyListingSafe, listingSafeTestOpenClient: MsgBuyAgent} {
+		for clientId, want := range map[string]string{listingSafeTestStoreClient: MsgBuyAgentListingSafe, listingSafeTestOpenClient: MsgBuyAgent} {
 			ctx := fetchTestTokenContext(t, t.Context(), &auth.TokenInfo{
 				Scopes: []string{oauth.ScopeMcpRead}, Expiration: time.Now().Add(time.Hour),
 				Extra: map[string]any{"network_id": networkId, "client_id": clientId},

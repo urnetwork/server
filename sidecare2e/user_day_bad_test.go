@@ -157,8 +157,8 @@ func TestE2eUserDay4(t *testing.T) {
 		teamSettings.Name = "rehearsal-day"
 		teamSettings.OwnerDeviceCount = 2
 		teamSettings.OwnerDeviceSettings = providerWorld.configureDirectDevice
-		// two members' agents claim and hand over work, which a device shows the Team only where this is on (§16.11's
-		// "noted" row, owner decision 1487)
+		// the two agents claim files in the Team's directory, which holds every agent's runs until the Team shows them
+		// (owner decision 1487)
 		teamSettings.MemberDeviceSettings = turnOnUserTeamDirectory
 		teamSettings.Tags = nil
 		teamSettings.SidecarLimits["config_bases_per_min"] = settings.ConfigBasesPerMinute

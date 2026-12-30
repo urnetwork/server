@@ -147,7 +147,7 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_log_hosted WHERE network_id = $1`, networkId))
 		})
 
-		// on Pro without a compute plan the store stays the devices' own, and api adopts nothing
+		// Pro with no compute plan: its own devices keep its store still
 		now := server.NowUtc()
 		model.AddTransferBalance(ctx, &model.TransferBalance{
 			NetworkId:             networkId,

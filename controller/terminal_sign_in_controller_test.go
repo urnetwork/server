@@ -166,20 +166,31 @@ func TestATeamsProviderAloneOpensATerminalsSignIn(t *testing.T) {
 		t.Cleanup(restore)
 		person := newLastOwnerRoutePerson(t, t.Context(), "terminal")
 		teamNetworkId, _ := person.createTeam(t, "terminal-sso")
-		// the team has the IdP that it takes alone, and the person signed in through it
 		server.Tx(t.Context(), func(tx server.PgTx) {
-			idpId := server.NewId()
-			server.RaisePgResult(tx.Exec(t.Context(),
-				`INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
-				idpId, teamNetworkId, "https://idp.example", "synthetic-client", model.NetworkIdpClientAuthPrivateKeyJwt,
-			))
-			server.Raise(model.LinkIdpIdentityInTx(t.Context(), tx, idpId, "synthetic-subject", person.userId))
 			server.RaisePgResult(tx.Exec(t.Context(), `UPDATE network_team SET sso_required = true WHERE network_id = $1`, teamNetworkId))
 		})
 		result, err := TerminalSignIn(&TerminalSignInArgs{Minutes: 15}, terminalSignInSession(t, person, teamNetworkId, model.AdminTokenScopeSignIn))
 		if err != nil || result.Error == nil || result.Error.Code != TerminalSignInErrorSsoRequired {
 			t.Errorf("the person's own sign-in answered %v %v", result, err)
 		}
+		// nor one through an IdP that the team doesn't have, or has and doesn't know the person by
+		throughNone := func(what string) {
+			t.Helper()
+			result, err := TerminalSignIn(&TerminalSignInArgs{Minutes: 15}, terminalSignInSession(t, person, teamNetworkId, model.AdminTokenScopeSignInTeam))
+			if err == nil && (result.Error == nil || result.Error.Code != TerminalSignInErrorSsoRequired) || err != nil && !strings.Contains(err.Error(), TerminalSignInErrorSsoRequired) {
+				t.Errorf("a team with %s answered %v %v", what, result, err)
+			}
+		}
+		throughNone("no IdP")
+		idpId := server.NewId()
+		server.Tx(t.Context(), func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(t.Context(), `INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, 'https://idp.example', 'synthetic-client', $3)`,
+				idpId, teamNetworkId, model.NetworkIdpClientAuthPrivateKeyJwt))
+		})
+		throughNone("an IdP that never signed the person in")
+		server.Tx(t.Context(), func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(t.Context(), `INSERT INTO network_idp_identity (idp_id, sub, user_id) VALUES ($1, 'terminal', $2)`, idpId, person.userId))
+		})
 		result, err = TerminalSignIn(&TerminalSignInArgs{Minutes: 15}, terminalSignInSession(t, person, teamNetworkId, model.AdminTokenScopeSignInTeam))
 		if err != nil || result.Error != nil {
 			t.Fatalf("the IdP's sign-in answered %v %v", result, err)

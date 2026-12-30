@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // SCRUB-10 to SCRUB-14 (DESIGN-COMPUTE §37.6 to §37.12): Dana redacts a value no rule finds, and what her devices, her
-// Team and a new release then do with it. What a case asks of a place that has no redaction yet is named where its test
-// skips, and the test beside it holds the rest. SCRUB-12 across her devices is in user_scrub_share_test.go.
+// Team and a new release then do with it. SCRUB-10 with ur.io beside her phone is in user_scrub_redact_page_test.go and
+// user_site_redact_test.go, and SCRUB-12 across her devices in user_scrub_share_test.go.
 package sidecare2e
 
 import (
@@ -35,10 +35,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The phone's half of SCRUB-10; the phone and ur.io together are TestE2eUserScrub10 (user_scrub_redact_page_test.go).
-// Dana selects a key no rule finds, the sheet counts its places before she says yes, the app draws what it holds again
-// with the marker, and a later result reaches the model and the app as the marker. Once her laptop has confirmed,
-// neither device's copy of her record holds the key.
+// SCRUB-10 on the phone alone. The phone and ur.io together are TestE2eUserScrub10 (user_scrub_redact_page_test.go), and a
+// bot of ur.io's own is TestE2eUserScrub10BotAtUrIo (user_site_redact_test.go). Dana selects a key no rule finds, the sheet
+// counts its places before she says yes, the app draws what it holds again with the marker, and a later result reaches the
+// model and the app as the marker. Once her laptop has confirmed, neither device's copy of her record holds the key.
 func TestE2eUserScrub10Phone(t *testing.T) {
 	stock := readUserHumanStock(t, "SCRUB-10")
 	t.Cleanup(func() { stock.report(t) })

@@ -87,7 +87,7 @@ func decideHimp14Raise(ctx context.Context, t testing.TB, devices *userPay4Devic
 		t.Fatalf("Dana's phone does not show %q for her answer: %+v", text, shown)
 	}
 	s12SdkResult(ctx, t, "answer the run's raise on the phone", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, shown, decision, callback)
+		userDecideShown(approvals, shown, decision, callback)
 	})
 	devices.approval.deliver(ctx)
 }

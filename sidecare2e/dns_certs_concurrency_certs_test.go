@@ -845,7 +845,16 @@ func (self *dnsCertsWorkerBlock) Start() error {
 		}
 	}
 	for range settings.WorkerLoopCount {
-		run.loops.Go(worker.Run)
+		// as taskworker's own supervision (taskworker/run.go): a query that raises ends a pass, and not the program
+		run.loops.Go(func() {
+			for ctx.Err() == nil && !worker.Draining() {
+				server.HandleError(worker.Run)
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
+			}
+		})
 	}
 	return nil
 }

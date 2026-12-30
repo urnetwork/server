@@ -379,9 +379,9 @@ func testHimp7(t *testing.T) {
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
-		// Step 1. the preview says the most that the drafts' arms add to a run's cost: two sessions, each of which may write
-		// its draft a second time (DESIGN-COMPUTE 54.5), so four at $0.31, and 180 runs at $0.0465 for the most tasks a draft
-		// is ever measured on. The run's budget stands at Dana's ceiling already
+		// Step 1. the preview says what the drafts' arms add to a run's cost: two sessions of at most two attempts at $0.31
+		// each (DESIGN-COMPUTE 54.5), and 180 runs at $0.0465 for the most tasks a draft is ever measured on. The run's budget
+		// stands at Dana's ceiling already
 		const extra = 4*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
 		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $9.61 per run.")
 		if preview.Drafts.Model != himp7DraftPick || preview.Drafts.ExtraNanoUsd != extra || preview.RunNanoUsd != himp7RunCap {

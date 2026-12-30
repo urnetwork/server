@@ -373,8 +373,8 @@ func TestStrictExpClientExchangesItsTokenThroughTheRoute(t *testing.T) {
 		self := newRouteAccessDbFixture(tb, ctx)
 		defer server.Testing_PushSidecarConfig(self.previewYaml())()
 		bearer := mintStrictExpBearer(t, self)
-		// evs is api's to issue for a network whose log api holds (owner decision 816)
-		testNetworkLogHosted(ctx, self.networkId)
+		// our servers hold the network's log: evs is a service of ours for it
+		server.Raise(model.Testing_HoldNetworkLog(ctx, self.networkId))
 
 		defer oauth.Testing_SetIssuer("https://auth.exchange.example")()
 		signerKeys := []*oauth.SignerKey{}

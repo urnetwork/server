@@ -52,7 +52,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -310,8 +309,8 @@ func (self *controlPlaneCase) joinTeam(ctx context.Context, name string) (*World
 }
 
 // An invite's create under chaos kind at api (the file's header): the inviter, its answer lost, invites again, and the
-// person accepts the invite it holds and joins once. acted leaves api's first invite open beside it, a row nobody holds
-// the bearer of, which that join ends (DESIGN 7.5); lost leaves none but the retry's, which the accept spends.
+// person accepts the invite it holds and joins once. acted leaves api's first invite beside it, a row nobody
+// holds the bearer of, which the accept ends with its own; lost leaves none but the retry's, which the accept spends.
 func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *controlPlaneApiChaos, name string, kind int) {
 	t := self.t
 	team := self.team
@@ -356,10 +355,11 @@ func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *cont
 	if memberIds, err := worldNetworkMembersOfUser(ctx, team.NetworkId, person.UserId); err != nil || len(memberIds) != 1 {
 		t.Errorf("%s holds %d memberships of the team after one accept (%v)", name, len(memberIds), err)
 	}
-	// joining by one invite ends the team's other open invites to that person (DESIGN 7.5), acted's lost one among them
+	// the accept spent its own invite and ended the team's others to the person, acted's lost one among them, whose
+	// bearer nobody holds
 	left, err := worldNetworkInviteIds(ctx, team.NetworkId, person.Email)
 	if err != nil || len(left) != 0 {
-		t.Errorf("api holds invites %v of %s after the accept, not none (%v)", left, name, err)
+		t.Errorf("api holds invites %v of %s after the accept, not none of the %d before it (%v)", left, name, made+1, err)
 	}
 	if _, err := team.AdmitMember(ctx, ownerDevice, member); err != nil {
 		t.Errorf("%s's MemberAdmit after api's restart: %v", name, err)
@@ -575,14 +575,9 @@ func (self *controlPlaneCase) chaosAccept(ctx context.Context, chaos *controlPla
 		t.Errorf("%s holds %d memberships of the team after an accept under chaos and its retry (%v)", name, len(memberIds), retryErr)
 		return
 	}
-	// acted's first accept spent the invite, and api answers its person again with the membership it made; lost's retry
-	// makes it
-	if retryErr != nil {
-		t.Errorf("%s's retried accept (kind %d): %v", name, kind, retryErr)
-		return
-	}
-	if member.MemberId != sidecar.Id(memberIds[0]) {
-		t.Errorf("%s's retried accept (kind %d) answered member %s, and the team holds %s", name, kind, member.MemberId, memberIds[0])
+	// where the first accept spent the invite, the retry is answered with the membership it made
+	if retryErr != nil || member == nil || server.Id(member.MemberId) != memberIds[0] || member.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+		t.Errorf("%s's retried accept (kind %d) answered %+v, not the membership %s: %v", name, kind, member, memberIds[0], retryErr)
 		return
 	}
 	if _, err := team.AdmitMember(ctx, ownerDevice, member); err != nil {
@@ -727,7 +722,7 @@ func (self *controlPlaneCase) chaosSave(ctx context.Context, chaos *controlPlane
 		// may reach the device between that preview and its save, which refuses the save and asks for one more preview.
 		// No other save of the network is under way, so the head moves that way once.
 		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
-		if errors.Is(err, sidecar.ErrAclSaveStale) {
+		if controlPlaneHeadMoved(err) {
 			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
 		}
 		if err != nil {
@@ -804,7 +799,7 @@ func (self *controlPlaneCase) chaosRestartMidSave(ctx context.Context, chaos *co
 	if saveErr != nil {
 		// the held publish, let go, may land between the restarted device's preview and its save, as chaosSave's may
 		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
-		if errors.Is(err, sidecar.ErrAclSaveStale) {
+		if controlPlaneHeadMoved(err) {
 			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
 		}
 		if err != nil {

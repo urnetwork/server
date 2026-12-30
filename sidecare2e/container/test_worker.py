@@ -161,7 +161,11 @@ class DriverTest(unittest.TestCase):
             self.assertIn(name, suite.variables(), "no test asks for it, or the suite sets it itself")
         # set by hand by whoever looks for the cause of a stall, and unset in every pass
         diagnostic = {"UR_E2E_APPROVE_STACKS"}
-        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN, *diagnostic}
+        # set by a script of the suite that a person runs for a half of the case that no container has: BOUNCE-1 beside a real Postfix
+        by_script = {"UR_BOUNCE1_DIR": "bounce1-private.sh"}
+        for name, script in by_script.items():
+            self.assertRegex((worker.CONTAINER.parent / script).read_text(encoding="utf-8"), rf"(?m)^export {name}=")
+        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN, *diagnostic, *by_script}
         built = {"release-ur": "UR_E2E_RELEASE_UR", "model-ur": worker.MODEL_ENVIRONMENT, "site": worker.SITE_ENVIRONMENT,
                  "go-ur": worker.GO_APPS_ENVIRONMENT,
                  "unlock": worker.UNLOCK_ENVIRONMENT,

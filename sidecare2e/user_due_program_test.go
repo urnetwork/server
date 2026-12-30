@@ -99,7 +99,7 @@ func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision st
 	}
 	self.keepsText(due26Phone, due26CardView, shown.Text)
 	s12SdkResult(ctx, t, decision+" on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, shown, decision, callback)
+		userDecideShown(approvals, shown, decision, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -130,8 +130,9 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 	if err := self.world.VerifyNetwork(ctx, self.network, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	// under a policy her phone opens the laptop's runs by a rule of it (DESIGN-COMPUTE 7.10, owner decision 1144)
-	policy := strings.TrimSuffix(worldAclPolicy(append(slices.Clone(settings.AclGrants), userEncAttachRule)...), "}") + `, "evidenceDefault":["device"]}`
+	// a written policy lets people open their runs on their own other devices only by its rule (owner decision 1144)
+	grants := append(slices.Clone(settings.AclGrants), userEncAttachGrant)
+	policy := strings.TrimSuffix(worldAclPolicy(grants...), "}") + `, "evidenceDefault":["device"]}`
 	if _, err := self.world.SaveAclPolicy(ctx, self.network, self.laptop, policy); err != nil {
 		t.Fatal(err)
 	}

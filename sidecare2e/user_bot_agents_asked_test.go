@@ -31,8 +31,7 @@ const (
 	userBot3AskedParser    = "Is the parser retry deterministic now?"
 	userBot3AskedLinter    = "Leave the fuzzyguard warning for tomorrow."
 	userBot3AskedNotice    = "Everyone pause until the review is done."
-	// Dana's word to her bot that asks nothing of it
-	userBot3AskedIdle = "Thanks."
+	userBot3AskedNews      = "Is there an answer by now?"
 	// what the builder's model answers the first two messages it reads
 	userBot3AskedReply     = "What about the 1th?"
 	userBot3AskedNextReply = "What about the 2th?"
@@ -124,8 +123,8 @@ func userBot3Routes(closing *caseClose) map[string]bool {
 
 // Dana asks her bot on the phone. It lists the agents and leaves an untrusted one's words out, messages the one on the
 // parser at once, asks her before it messages one it found by untrusted words, tells them all, and reads and closes the
-// thread. The answers come back into the threads. No message of an agent's starts a turn (owner decision 1477): the
-// builder reads what the bot sent once Dana speaks to it, and the bot the answers in the next turn that Dana's words begin.
+// thread. No agent's message starts a turn of another (owner decision 1477): the builder answers at Dana's word in its own
+// run, and the bot reads the answers as she asks it for them.
 func TestE2eUserBot3Asked(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-3", userVariantHosted)
 	requireUserSdkFixture(t)
@@ -164,20 +163,21 @@ func TestE2eUserBot3Asked(t *testing.T) {
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		// Dana has the builder read the message the bot sent, whose answer waits for the bot's next turn
-		answers := func(heard string) {
+		// has the builder answer what the bot sent, its number'th message, and the bot say that it read the answer
+		answers := func(number int, heard, answer string) {
 			t.Helper()
-			builder.reads(ctx, t, "the builder's turn on what the bot sent", 1)
-			client, err := phone.app.Core().AgentsClient()
-			if err != nil {
-				t.Fatal(err)
-			}
-			awaitPassiveVaultT3(t, ctx, "the builder's answer in the bot's thread", func(ctx context.Context) (bool, error) {
-				waiting, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot3AskedBot})
-				return slices.ContainsFunc(waiting, func(message *sidecar.AgentMessageRead) bool { return message.Message.Body == heard }), err
+			awaitPassiveVaultT3(t, ctx, "what the bot sent in the builder's inbox", func(ctx context.Context) (bool, error) {
+				return len(builder.waiting(ctx, t)) == 1, nil
 			})
+			if builder.agent.Running() || builder.talker.sentCount() != number-1 {
+				t.Fatalf("what the bot sent began a turn of the builder, which sent %d messages", builder.talker.sentCount())
+			}
+			builder.hears(ctx, t, "the builder's turn after Dana's", userBot3AskNext, func() bool { return builder.talker.sentCount() == number })
 			if dana.agent.Running() || dana.model.Saw([]byte(heard)) {
-				t.Fatalf("the builder's answer %q started the bot", heard)
+				t.Fatal("the builder's answer began a turn of the bot")
+			}
+			for !dana.model.Saw([]byte(heard)) {
+				dana.ask(ctx, t, userBot3AskedNews, answer)
 			}
 		}
 		// an external harness's agent, whose words no model of Dana's reads unasked
@@ -232,8 +232,8 @@ func TestE2eUserBot3Asked(t *testing.T) {
 			userBotFileStep{id: "send-parser", name: sidecar.AgentToolSend,
 				args: map[string]any{"to": "builder", "subject": "Parser retry", "body": userBot3AskedParser}, result: "Sent, message 1 of thread "})
 		thread := userBot3SentThread(t, sent["send-parser"])
-		// the answer goes to the bot that asked, in the same thread
-		answers(userBot3AskedReply)
+		// the answer comes to the bot that asked, in the same thread
+		answers(1, userBot3AskedReply, "The builder answered.")
 
 		// 3. A match on another writer's words is shown to Dana, and messaged only once she has said so
 		dana.ask(ctx, t, "Tell the one on the fuzzyguard warning to leave it for tomorrow.", "Do you mean the linter?",
@@ -257,7 +257,7 @@ func TestE2eUserBot3Asked(t *testing.T) {
 			userBot1PlanStep("plan-all", "Tell every agent"),
 			userBotFileStep{id: "broadcast", name: sidecar.AgentToolBroadcast,
 				args: map[string]any{"subject": "Pause", "body": userBot3AskedNotice}, result: ", to *."})
-		answers(userBot3AskedNextReply)
+		answers(2, userBot3AskedNextReply, "The builder answered everyone.")
 		if held := userBot3Unread(ctx, t, linterMcp); len(held) != 1 || held[0].Body != userBot3AskedNotice ||
 			held[0].Thread != userBot3SentThread(t, told["broadcast"]) {
 			t.Fatalf("the linter reads %+v, wanted the broadcast once", held)
@@ -270,24 +270,6 @@ func TestE2eUserBot3Asked(t *testing.T) {
 			userBotFileStep{id: "close", name: sidecar.AgentToolClose, args: map[string]any{"thread": thread}, result: "Closed thread " + thread})
 		if !strings.Contains(read["inbox"], "from builder (") {
 			t.Errorf("the bot's inbox does not name who wrote: %s", read["inbox"])
-		}
-		// both answers came to the bot by themselves too, before a request of a turn that Dana began
-		botClient, err := core.AgentsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for {
-			waiting, err := botClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot3AskedBot})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(waiting) == 0 {
-				break
-			}
-			dana.ask(ctx, t, userBot3AskedIdle, "Glad to help.")
-		}
-		if !dana.model.Saw([]byte(userBot3AskedNextReply)) {
-			t.Errorf("the bot never read %q", userBot3AskedNextReply)
 		}
 		if dana.agent.Run().Tainted() || dana.model.Remaining() != 0 {
 			t.Fatalf("the bot's run is tainted %t with %d turns unused", dana.agent.Run().Tainted(), dana.model.Remaining())

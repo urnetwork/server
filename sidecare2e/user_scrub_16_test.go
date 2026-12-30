@@ -181,14 +181,7 @@ func openUserScrubApp(ctx context.Context, t testing.TB, space *sdk.NetworkSpace
 	const variable = "XDG_RUNTIME_DIR"
 	defer t.Setenv(variable, os.Getenv(variable))
 	t.Setenv(variable, directory)
-	api := ownUserDesktopApi(t, space)
-	api.SetByJwt(jwt)
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's computer", DeviceSpec: "synthetic computer"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign Dana's app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
+	app := openUserSignedInApi(ctx, t, space, jwt, "Dana's computer", "synthetic computer").OpenDesktopSidecar(nil)
 	if app == nil {
 		t.Fatalf("Dana's signed-in app does not open the daemon, whose device is %+v and enrolled as %+v", running.Status(), running.Enrollment())
 	}

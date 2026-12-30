@@ -383,8 +383,8 @@ func (self *t3WorldKeys) verifiedConfig() sidecar.GkmAuthView {
 }
 
 // The device's EvsClient, built at the first call over the key client, judging statements at the follower's newest
-// verified state, with its evs component on the Sidecar's generations, bound to the Sidecar with the prefix rules as the
-// daemon binds it: its writes ask what they set aside, and it applies the drops it reads as executed.
+// verified state, with its evs component on the Sidecar's generations, bound to the device and with the prefix rules as
+// the daemon has them: an approved write runs, a drop is applied and core's answers are followed only on a bound client.
 func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	self.evsLock.Lock()
 	defer self.evsLock.Unlock()
@@ -407,6 +407,7 @@ func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	// before its component is listed, which takes the approval lookups of a client that is bound
 	self.running.BindEvs(client)
 	client.EnablePrefixRules(self.running.EvsPrefixRulesArgs())
 	if _, err := self.running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
@@ -552,6 +553,7 @@ var (
 	_ sidecar.GkmGroupDrafter     = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmConfigJoiner     = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmGenerationReader = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmStatementSealer  = (*t3WorldKeysGkm)(nil)
 )
 
 // The newest verified state given, else the newest unconfirmed one with the config repo it serves; confirmed says
@@ -671,14 +673,22 @@ func (self *t3WorldKeysGkm) EnsureWritable(ctx context.Context, repoId sidecar.I
 	return group.EnsureWritable(ctx, repoId)
 }
 
-// The key a device's statement is sealed with, also where the device writes no head of the config: a member's files its
-// requests with it.
+// The group client's key of a statement's sealed body, which every member's device seals though only a config writer's
+// writes heads (sidecar.GkmStatementSealer), as ur daemon's key client answers it.
 func (self *t3WorldKeysGkm) EnsureSealable(ctx context.Context, configRepoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
 	group, err := self.group()
 	if err != nil {
 		return nil, err
 	}
 	return group.EnsureSealable(ctx, configRepoId)
+}
+
+func (self *t3WorldKeysGkm) EnsureRulesSealable(ctx context.Context, repoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
+	group, err := self.group()
+	if err != nil {
+		return nil, err
+	}
+	return group.EnsureRulesSealable(ctx, repoId)
 }
 
 func (self *t3WorldKeysGkm) DropKey(ctx context.Context, repoId sidecar.Id) (*sidecar.GkmDropKey, error) {

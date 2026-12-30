@@ -165,10 +165,11 @@ func TestE2eUserImp4(t *testing.T) {
 		if review.Reference.Fields.SetupMinutes != 20 {
 			t.Errorf("the review's setup has %d minutes", review.Reference.Fields.SetupMinutes)
 		}
-		// and it names the download of the harness, with its version, host and size
+		// setup's other download is named before she says yes, with its version, its host and its size
 		harness := sidecar.ProgramImportPackagesForTest()[0]
-		if says := "Setup downloads " + harness.Label + "."; !slices.Contains(review.Notices, says) {
-			t.Errorf("the review does not say %q: %q", says, review.Notices)
+		if download := "Setup downloads " + harness.Label + "."; !slices.Contains(review.Notices, download) ||
+			!strings.HasPrefix(harness.Label, "Claude Code ") || !strings.HasSuffix(harness.Label, " from registry.npmjs.org, 1 MB") {
+			t.Errorf("the review does not say %q: %q", download, review.Notices)
 		}
 		// a setup that needs longer gets it on the review, and she signs it with the other values
 		const setupMinutes = 45

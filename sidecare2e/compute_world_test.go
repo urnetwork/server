@@ -7,9 +7,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,8 +54,7 @@ type computeLedgerWorld struct {
 }
 
 // The ledger tells its day by the Redis master's TIME (§16.4), which a case's clock does not move. A case that moves the
-// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command but one (Get) is
-// Redis's own.
+// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command is Redis's own.
 type computeLedgerRedis struct {
 	operator.Redis
 	clock        *sidecartest.FakeClock
@@ -69,16 +71,72 @@ func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.
 	return self.Redis.RunScript(ctx, script, keys, args)
 }
 
-// Says that no broker answers whether a network can spend credit: in these worlds the case's own stand-in says it
-// (computeLedgerStripeBuyer), and api's clock stands still, so a wait for the broker's word would never end.
-func (self *computeLedgerRedis) Get(ctx context.Context, key string) ([]byte, bool, error) {
-	if key == computeservice.ComputeSalesAnsweringRedisKey() {
-		return nil, false, nil
-	}
-	return self.Redis.Get(ctx, key)
+const computeLedgerRedisTime = "redis.call('TIME')"
+
+// The clock of the API, which asks the broker questions and takes its answers from Redis. Its time is the ledger's, which
+// stands until the case moves it; a wait ends once that time has come, or once it has passed on the wall, since the
+// broker answers in the time it takes.
+type computeSellerClock struct {
+	*sidecartest.FakeClock
 }
 
-const computeLedgerRedisTime = "redis.call('TIME')"
+func (self *computeSellerClock) After(timeout time.Duration) <-chan time.Time {
+	fired := make(chan time.Time, 1)
+	fire := sync.OnceFunc(func() { fired <- self.Now() })
+	self.FakeClock.AfterFunc(timeout, fire)
+	sidecar.RealClock{}.AfterFunc(timeout, fire)
+	return fired
+}
+
+// The API's Redis. The broker dates its answers by a clock of its own, the wall's or one that the case moves, and the
+// API's time is the ledger's: the API reads each answer at the ledger's time, as old as it is in Redis, as two computers
+// whose clocks agree do.
+type computeSellerRedis struct {
+	operator.Redis
+	clock *sidecartest.FakeClock
+}
+
+// What is left of a key's time in Redis, in milliseconds.
+var computeSellerLeftScript = &operator.RedisScript{Name: "compute seller fixture's time left", Source: "return redis.call('PTTL', KEYS[1])"}
+
+func (self *computeSellerRedis) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	value, found, err := self.Redis.Get(ctx, key)
+	_, kind, _ := strings.Cut(computeservice.ComputeSalesRedisKey(sidecar.Id{}), "}")
+	// the brokers' mark that one of them answers at all ends as an answer's key does, and holds none
+	if err != nil || !found || !strings.HasSuffix(key, "}"+kind) || key == computeservice.ComputeSalesAnsweringRedisKey() {
+		return value, found, err
+	}
+	answer := struct {
+		AtMs    int64            `json:"at_ms"`
+		UntilMs map[string]int64 `json:"until_ms"`
+	}{}
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&answer); err != nil {
+		return nil, false, fmt.Errorf("the broker's answer on sales: %w", err)
+	}
+	left, err := self.Redis.RunScript(ctx, computeSellerLeftScript, []string{key}, nil)
+	if err != nil || left.Integer <= 0 {
+		// it ended meanwhile
+		return nil, false, err
+	}
+	age := max(computeservice.DefaultComputeSalesSettings().ShowMaxAge.Milliseconds()-left.Integer, 0)
+	ahead := self.clock.Now().UnixMilli() - age - answer.AtMs
+	answer.AtMs += ahead
+	for service := range answer.UntilMs {
+		answer.UntilMs[service] += ahead
+	}
+	value, err = json.Marshal(&answer)
+	return value, err == nil, err
+}
+
+// The process env of the API over host's stores, with a seller's waits.
+func newComputeSellerEnv(host *sidecar.ServiceHost, clock *sidecartest.FakeClock) (*core.Env, error) {
+	sellerHost := *host
+	sellerHost.Clock = &computeSellerClock{FakeClock: clock}
+	sellerHost.Redis = &computeSellerRedis{Redis: host.Redis, clock: clock}
+	return core.NewProcessEnv("api", &sellerHost)
+}
 
 // Starts the broker through RunHost and wires the production API mounts to the
 // same database and authorization log. T3's API fixture installs its own
@@ -145,8 +203,12 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sellerEnv, err := newComputeSellerEnv(apiHost, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	previousEnv := operator.GlobalEnv()
-	operator.SetGlobalEnv(env)
+	operator.SetGlobalEnv(sellerEnv)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previousEnv) })
 
 	// The projection and its signed log must use wall time like T3's clients.

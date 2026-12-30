@@ -54,7 +54,6 @@ func newCache21Desk(ctx context.Context, t testing.TB, world *World, executable 
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(self.workspaces))
-	self.workspaces = harness.WorkspaceParentForTest()
 	// The daemon knows its networks, so it can tell Dana's own act from a harness's.
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: device.Sidecar().Identity().NetworkId, Sidecar: device.Sidecar()}}
@@ -328,7 +327,7 @@ func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 	if err := self.view.Close(agent.Id().String()); err != nil {
 		self.t.Fatalf("close %s: %v", agent.Name(), err)
 	}
-	checkUserBotFileWorkspace(self.t, self.workspaces, false)
+	checkUserBotFileWorkspace(self.t, userWorkspaceParent(self.t, self.device.Sidecar()), false)
 }
 
 // The shared close of a CACHE case (INTEGRATION.md 10.3), made after its scheduled leg is read and before everything

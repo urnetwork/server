@@ -1128,7 +1128,7 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 				select {
 				case <-ctx.Done():
 					timing.finish(DbTimingRetryWait, waitStarted)
-					panic(dbContextDoneCause(ctx, pgErr))
+					panic(dbRerunStopCause(ctx, pgErr))
 				case <-time.After(backoff.NextRetryTimeout()):
 					timing.finish(DbTimingRetryWait, waitStarted)
 					if retryEndTime.Before(NowUtc()) {
@@ -1474,7 +1474,7 @@ func txWithConnection(ctx context.Context, use func(func(PgConn)), callback func
 				select {
 				case <-ctx.Done():
 					timing.finish(DbTimingRetryWait, waitStarted)
-					panic(dbContextDoneCause(ctx, pgErr))
+					panic(dbRerunStopCause(ctx, pgErr))
 				case <-time.After(backoff.NextRetryTimeout()):
 					timing.finish(DbTimingRetryWait, waitStarted)
 				}

@@ -329,15 +329,16 @@ func TestE2eReleaseKitBoundsEveryDownload(t *testing.T) {
 	for _, test := range []struct {
 		fault *computetest.FakeFileFault
 		name  string
-		// what ur update and install.sh say of it, empty for the one that does not read it: each reads its own signature
+		// what ur update and install.sh say of it, empty for a file one does not read: install.sh reads the sums' SSH
+		// signature alone, and ur the other two
 		update  string
 		install string
 	}{
 		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "ur-release.json", update: "ur-release.json passed its limit of 64 KiB " + kept, install: "ur-release.json exceeds its limit of 65536 bytes"},
 		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS", update: "SHA256SUMS passed its limit of 1 MiB " + kept, install: "SHA256SUMS exceeds its limit of 1048576 bytes"},
-		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sig", update: "SHA256SUMS.sig passed its limit of 16 KiB " + kept},
-		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sigs", update: "SHA256SUMS.sigs passed its limit of 16 KiB " + kept},
-		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sshsig", install: "SHA256SUMS.sshsig exceeds its limit of 16384 bytes"},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sig", update: "SHA256SUMS.sig passed its limit of 16 KiB " + kept, install: ""},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sigs", update: "SHA256SUMS.sigs passed its limit of 16 KiB " + kept, install: ""},
+		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: "SHA256SUMS.sshsig", update: "", install: "SHA256SUMS.sshsig exceeds its limit of 16384 bytes"},
 		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFilePadded, ByteCount: 4096}, name: archive, update: archive + " passed its listed size, ", install: archive + " exceeds its limit of "},
 		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileEndless}, name: archive, update: archive + " passed its listed size, ", install: archive + " exceeds its limit of "},
 		{fault: &computetest.FakeFileFault{Kind: computetest.FakeFileShort, At: byteCount - 1}, name: archive, update: archive + " does not match its signed sum", install: archive + " does not match ur " + releaseKitSecond + "'s signed SHA256SUMS"},
@@ -349,22 +350,23 @@ func TestE2eReleaseKitBoundsEveryDownload(t *testing.T) {
 			t.Fatal(err)
 		}
 		what := string(fault.Kind) + " " + test.name
-		steps, acts := on.RootSteps(), 0
+		acted := 0
 		if test.update != "" {
-			acts += 1
+			steps := on.RootSteps()
 			releaseKitRefused(t, on, what, test.update)
-			if fault.Acted() != acts || !slices.Equal(steps, on.RootSteps()) {
+			acted += 1
+			if fault.Acted() != acted || !slices.Equal(steps, on.RootSteps()) {
 				t.Fatalf("%s: acted %d times, and sudo ran %q", what, fault.Acted(), on.RootSteps()[len(steps):])
 			}
 		}
 		if test.install != "" {
-			acts += 1
 			result, err := fresh.Install(t.Context(), second)
 			if !errors.Is(err, computetest.ErrFakeReleaseInstall) || !strings.Contains(result.Stderr, "install.sh: refused: "+test.install) || !strings.Contains(result.Stderr, "install.sh: nothing was installed") {
 				t.Fatalf("%s: install.sh: got %+v and %v, want %q", what, result, err, test.install)
 			}
 			t.Logf("%s: %s", what, strings.TrimSpace(result.Stderr))
-			if fault.Acted() != acts || fresh.Exists("/usr/local/lib/ur") || fresh.Exists("/usr/local/bin/ur") || len(fresh.RootSteps()) != 0 {
+			acted += 1
+			if fault.Acted() != acted || fresh.Exists("/usr/local/lib/ur") || fresh.Exists("/usr/local/bin/ur") || len(fresh.RootSteps()) != 0 {
 				t.Fatalf("%s: acted %d times, and install.sh changed the computer", what, fault.Acted())
 			}
 		}
@@ -521,15 +523,15 @@ func TestE2eReleaseKitGoesThroughAProxy(t *testing.T) {
 				t.Fatalf("ur %v read %s past the proxy, which was asked for %q", arguments, request.Address(), asked)
 			}
 		}
-		return asked
+		return slices.Compact(slices.Sorted(slices.Values(asked)))
 	}
-	// GitHub's name, and that of its object store, where it sends every download
-	want := []string{"github.com:443", "release-assets.example:443"}
-	if asked := through(2, "update", "--check"); !slices.Equal(slices.Compact(slices.Sorted(slices.Values(asked))), want) {
-		t.Fatalf("a check asked the proxy for %q", asked)
+	for exit, arguments := range map[int][]string{2: {"update", "--check"}, 0: {"update", "--dry-run"}} {
+		if asked := through(exit, arguments...); !slices.Equal(asked, releaseKitHosts) {
+			t.Fatalf("ur %v asked the proxy for %q, want %q", arguments, asked, releaseKitHosts)
+		}
 	}
-	if asked := through(0, "update", "--yes"); !slices.Equal(slices.Compact(slices.Sorted(slices.Values(asked))), want) {
-		t.Fatalf("an update asked the proxy for %q", asked)
+	if asked := through(0, "update", "--yes"); !slices.Equal(asked, releaseKitHosts) {
+		t.Fatalf("an update asked the proxy for %q, want %q", asked, releaseKitHosts)
 	}
 	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
 		t.Fatalf("got %q", words)

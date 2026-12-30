@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
@@ -142,8 +141,8 @@ func TestSpecDocumentsTheAgentKeyRefusal(t *testing.T) {
 // What some routes answer the bare request below before they ask who calls: 503
 // or 404 where this process does not hold their part, 400 where a request has to
 // name something. Behind the same gates, whoever asks who calls refuses the key.
-// Testing opens the parts it can (openRouteParts), so 503 is left to a binary
-// that does not link them.
+// The tests open every part that they can (openSwitchedRoutes), so a 503 is
+// taken from a binary alone that does not link the pending groups.
 var agentKeySpecAnswersFirst = map[string]int{
 	"DELETE /mail/direct-mx":           http.StatusServiceUnavailable,
 	"POST /mail/direct-mx":             http.StatusServiceUnavailable,
@@ -169,26 +168,6 @@ var agentKeySpecAnswersFirst = map[string]int{
 	"POST /sidecar/enclave-invite":     http.StatusBadRequest,
 }
 
-// Opens the parts that sidecar.yml and dns.yml keep closed in a test's process,
-// mail, DNS writes, push and wake: their routes answer 503 before they ask who
-// calls, and a sweep over the routes is about whom they serve. Answers what
-// closes them again.
-func openRouteParts(t testing.TB, ctx context.Context) (restore func()) {
-	t.Helper()
-	root := "p" + strings.ReplaceAll(server.NewId().String()[24:], "-", "") + ".example."
-	if server.SidecarMg5Linked() {
-		if err := model.EnsureDnsRoot(ctx, root); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restoreRoot := model.Testing_SetDnsUserRoot(root)
-	popConfig := server.Testing_PushSidecarConfig("sidecar:\n  dns: {enabled: true, writes: true}\n  push: {enabled: true}\n  wake: {enabled: true}\n")
-	return func() {
-		popConfig()
-		restoreRoot()
-	}
-}
-
 // Requires that the real agent key authorization is refused on the route, whose
 // answer to it is w: with the refusal's own message, or, where the route answers
 // what agentKeySpecAnswersFirst says before it asks who calls, by whoever asks
@@ -196,7 +175,11 @@ func openRouteParts(t testing.TB, ctx context.Context) (restore func()) {
 func requireRealAgentKeyRefusal(t testing.TB, route *router.Route, w *httptest.ResponseRecorder, authorization string) {
 	t.Helper()
 	key := routeAccessKey(route)
-	if first, ok := agentKeySpecAnswersFirst[key]; ok && w.Code == first {
+	first, answersFirst := agentKeySpecAnswersFirst[key]
+	if first == http.StatusServiceUnavailable && server.SidecarMg5Linked() {
+		answersFirst = false
+	}
+	if answersFirst && w.Code == first {
 		var authErr error
 		serveStubbedSignIn(route, authorization, &authErr)
 		if !errors.Is(authErr, session.ErrAgentKeyRouteRefused) {
@@ -217,7 +200,7 @@ func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		self := newAgentKeyDbFixture(t, ctx, agentKeyDbTestCaps())
-		defer openRouteParts(t, ctx)()
+		defer openSwitchedRoutes(self.networkId)()
 		routes := map[string]*router.Route{}
 		for _, route := range Routes() {
 			routes[routeAccessKey(route)] = route

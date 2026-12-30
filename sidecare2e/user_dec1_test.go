@@ -51,6 +51,7 @@ func openUserDecPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace
 	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 	phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.keyStore, phone.settings.Instance = keyStore, instance
+		phone.signPersonIn(t, root)
 		return openUserSdkApp(t, phone)
 	}, sdk.SidecarComponentEvs)
 	self := &userDecPhone{
@@ -403,8 +404,8 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal("the app names the device whose keys it lost")
 		}
 		lost := home.startOverFiles(t, false)
-		// the app offers the recovery code first; it opens a keychain whose store item is lost, and hers is itself gone, so
-		// she is told that no code brings it back
+		// the app offers the recovery code first, which opens the keychain that the phone still has: none brings back one
+		// that is gone, and the app says so
 		answers := make(chan *sdk.SidecarResult, 1)
 		home.app.UnlockWithRecoveryCode(words, s12SdkCallback(func(result *sdk.SidecarResult, err error) { answers <- result }))
 		select {

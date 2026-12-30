@@ -723,9 +723,8 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			ApprovalId string `json:"approval_id"`
 			Version    uint64 `json:"version"`
 		}
-		// How often each deletion, by its number, ended with nobody able to say whether it was done, before the one time it
-		// was.
-		unansweredDeletes := map[int]int{}
+		// How often each deletion ended with nobody able to say whether it was done, before the one time it was.
+		unansweredDeletes := []int{}
 		toolCounts := map[string]int{}
 		apply := func(tool string, args map[string]string, expectedValue string, currentVersion uint64, runOffline func(sidecar.Id, func())) (uint64, sidecar.Id) {
 			t.Helper()
@@ -764,6 +763,9 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			var callErr error
 			var onlineUncertain int
 			var approvedActionId, effectKey [sha256.Size]byte
+			if tool == "dns_delete" {
+				unansweredDeletes = append(unansweredDeletes, 0)
+			}
 			if retryDelete {
 				approvedActionId = userWeb6DeleteActionId(t, gate.Inbox(), approvalId, sidecar.ApprovalStatusApproved, 0)
 				effectKey = sidecar.ApprovalEffectKey(approvalId, approvedActionId)
@@ -782,14 +784,14 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 						if !userWeb6DeleteUncertain(reply, err) {
 							t.Fatalf("the approved delete during the owned DNS API outage returned a result=%t, error=%v", reply != nil, err)
 						}
-						unansweredDeletes[toolCounts[tool]]++
+						unansweredDeletes[len(unansweredDeletes)-1]++
 						checkReservation()
 						userWeb6RequireDeleteSpend(t, ctx, network.NetworkId, approvalId, effectKey, 0)
 						t.Log("WEB-6 approved delete returned typed uncertainty during the DNS API outage with one reservation and zero committed uses")
 					})
 				}
 				result, callErr, onlineUncertain = userWeb6ReplayDelete(ctx, mcpSession, call, dnsSettings, checkReservation)
-				unansweredDeletes[toolCounts[tool]] += onlineUncertain
+				unansweredDeletes[len(unansweredDeletes)-1] += onlineUncertain
 			} else {
 				result, callErr = mcpSession.CallTool(ctx, call)
 			}
@@ -949,15 +951,15 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			},
 		}
 		approved := closing.Records().Add("Dana's vault", held.entries)
-		deletes := 0
 		for _, tool := range []string{"dns_set", "dns_delete", "dns_set", "dns_delete"} {
 			approved.Holds(sidecar.RecordKindApproval.String(), tool)
 			approved.Holds(sidecar.RecordKindApprovalDecision.String(), tool)
 			if tool == "dns_delete" {
-				deletes++
-				for range unansweredDeletes[deletes] {
+				// the uses nobody could answer stand before the one that was
+				for range unansweredDeletes[0] {
 					approved.Holds(sidecar.RecordKindApprovalUse.String(), tool+web6Unanswered)
 				}
+				unansweredDeletes = unansweredDeletes[1:]
 			}
 			approved.Holds(sidecar.RecordKindApprovalUse.String(), tool)
 		}
@@ -1045,7 +1047,7 @@ func userWebDnsApprove(t testing.TB, ctx context.Context, approvals *sdk.Sidecar
 		t.Fatalf("Dana's vault does not contain the displayed MCP request: %v", err)
 	}
 	s12SdkResult(ctx, t, "confirm the displayed DNS action", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, request, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, request, sdk.SidecarDecisionApprove, callback)
 	})
 	return request.Text
 }

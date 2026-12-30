@@ -570,6 +570,7 @@ func (self *scimRequest) invitedUser(id server.Id, invites []*model.NetworkScimU
 // What a User id names: a member, a deactivated member's queued revoke, a queued create, the invitations of a person
 // whose create the queue holds no longer, or nothing.
 type scimUserTarget struct {
+	// as the IdP holds it: of a member whose membership was there before their provisioning another than the member_id
 	id     server.Id
 	member *model.NetworkMember
 	// the end of the member's membership waits
@@ -601,16 +602,27 @@ func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id 
 			return &scimUserTarget{id: id, deactivated: change}
 		}
 	}
+	if member := model.GetNetworkMemberOfScimUserInTx(ctx, tx, self.networkId, id); member != nil {
+		target := self.memberTargetInTx(ctx, tx, member)
+		target.id = id
+		return target
+	}
 	if invites := model.GetNetworkScimUserInvitesInTx(ctx, tx, self.networkId, id, self.service.now()); 0 < len(invites) {
 		return &scimUserTarget{id: id, invites: invites}
 	}
 	return nil
 }
 
+// The User under the id the IdP holds, which its answers name whoever the membership is.
+func (self *scimRequest) userNamed(user *scimUser, id server.Id) *scimUser {
+	user.Id, user.Meta.Location = id.String(), self.location("Users", id.String())
+	return user
+}
+
 func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	switch {
 	case target.member != nil:
-		return self.memberUser(target.member, target.removalWaits)
+		return self.userNamed(self.memberUser(target.member, target.removalWaits), target.id)
 	case target.deactivated != nil:
 		return self.deactivatedUser(target.deactivated)
 	case target.created != nil:
@@ -712,7 +724,7 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, tar
 		if err != nil {
 			return nil, err
 		}
-		return self.deactivatedUser(change), nil
+		return self.userNamed(self.deactivatedUser(change), target.id), nil
 	}
 	if !target.removalWaits {
 		member, err := model.SuspendNetworkMemberInTx(ctx, tx, &model.NetworkMemberSuspend{
@@ -727,7 +739,7 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, tar
 		}
 		model.OweNetworkMemberSuspensionNoticeInTx(ctx, tx, self.networkId, member.Access(), true, code, now)
 	}
-	return self.memberUser(target.member, true), nil
+	return self.userNamed(self.memberUser(target.member, true), target.id), nil
 }
 
 // Ends what the provisioning of a person who has not joined under its id left, in tx: the queued create, where the queue
@@ -1141,8 +1153,9 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 		}
 		switch {
 		case active != nil && *active && target.removalWaits:
-			restored, err := model.RestoreNetworkMemberInTx(ctx, tx, self.networkId, id, true,
-				self.adminEvent(model.AdminEventActionMemberRestore, model.AdminEventTargetMember, &id))
+			memberId := target.member.MemberId
+			restored, err := model.RestoreNetworkMemberInTx(ctx, tx, self.networkId, memberId, true,
+				self.adminEvent(model.AdminEventActionMemberRestore, model.AdminEventTargetMember, &memberId))
 			server.Raise(err)
 			if restored {
 				model.OweNetworkMemberSuspensionNoticeInTx(ctx, tx, self.networkId, target.member.Access(), false, "", self.service.now())

@@ -36,7 +36,7 @@ func (self *casePerson) answersUnsent(ctx context.Context, t testing.TB, world *
 		t.Fatal(err)
 	}
 	defer away.Stop()
-	if answered := self.tellsDevice(ctx, t, app, item.ApprovalId, decision); !answered.Ok {
+	if answered := self.tellsDevice(ctx, t, app, item, decision); !answered.Ok {
 		t.Fatalf("the %s took no %s while evs was away: %s %s", device, decision, answered.Code, answered.Message)
 	}
 	select {
@@ -64,7 +64,7 @@ func (self *casePerson) answersUnsent(ctx context.Context, t testing.TB, world *
 		other = sdk.SidecarDecisionDeny
 	}
 	for _, again := range []string{other, decision} {
-		if answered := self.tellsDevice(ctx, t, app, item.ApprovalId, again); answered.Ok || answered.Code != sdk.SidecarCodeApprovalDecided {
+		if answered := self.tellsDevice(ctx, t, app, item, again); answered.Ok || answered.Code != sdk.SidecarCodeApprovalDecided {
 			t.Errorf("the %s took %s as a second answer: %+v", device, again, answered)
 		}
 	}
@@ -83,14 +83,14 @@ func (self *casePerson) answersUnsent(ctx context.Context, t testing.TB, world *
 }
 
 // What app answers one decision.
-func (self *casePerson) tellsDevice(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId *sdk.Id, decision string) *sdk.SidecarResult {
+func (self *casePerson) tellsDevice(ctx context.Context, t testing.TB, app *sdk.Sidecar, item *sdk.SidecarApprovalItem, decision string) *sdk.SidecarResult {
 	t.Helper()
 	type answer struct {
 		result *sdk.SidecarResult
 		err    error
 	}
 	answers := make(chan *answer, 1)
-	decideListedApproval(app.GetApprovals(), approvalId, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	userDecideShown(app.GetApprovals(), item, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		answers <- &answer{result: result, err: err}
 	}))
 	wait, cancel := context.WithTimeout(ctx, self.settings.ShowTimeout)

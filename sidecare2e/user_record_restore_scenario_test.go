@@ -822,7 +822,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 		t.Fatal("the signed restore request did not ask for exactly one use")
 	}
 	s12SdkResult(ctx, t, "approve the exact restore on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, shown, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatalf("publish the decision from the phone's own signer: %v", err)

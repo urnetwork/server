@@ -126,6 +126,13 @@ type proxyTestOptions struct {
 	controlPlaneOnly bool
 	// the manager's ProxyDeviceManagerSettings.FeatureUses; nil notes nothing
 	featureUses *model.ProxyFeatureUses
+	// makes the proxy device's personal network and client what a test needs,
+	// before the proxy's configuration is written and its first device opens;
+	// nil leaves them as they are
+	preparePdNetwork func(ctx context.Context, pdNetworkId server.Id, pdUserId server.Id, pdClientId server.Id)
+	// when true, a removed client's devices close at its removal, as on the
+	// proxy hosts (ProxyDeviceManagerSettings.ClientRemoved)
+	closeRemovedClients bool
 }
 
 func defaultProxyTestOptions() *proxyTestOptions {
@@ -430,12 +437,15 @@ func TestLocalOnlySecurityPolicyDropsFlowsWithoutALoopbackEnd(t *testing.T) {
 // URNETWORK_LIVE_THIRD_PARTY_TESTS=1 loads the live testTargetUrl with the
 // production policies instead.
 func setupProxyTargetTest(t testing.TB) *proxyTestHarness {
+	return setupProxyTargetTestWithOptions(t, defaultProxyTestOptions())
+}
+
+func setupProxyTargetTestWithOptions(t testing.TB, opts *proxyTestOptions) *proxyTestHarness {
 	if liveThirdPartyTests() {
-		h := setupProxyTest(t)
+		h := setupProxyTestWithOptions(t, opts)
 		h.targetUrl = testTargetUrl
 		return h
 	}
-	opts := defaultProxyTestOptions()
 	opts.disableSecurityPolicies = true
 	h := setupProxyTestWithOptions(t, opts)
 	baseUrl, closeTarget := startLocalTarget(t)
@@ -621,6 +631,9 @@ func setupProxyTestWithOptions(t testing.TB, opts *proxyTestOptions) *proxyTestH
 		model.Testing_CreateNetwork(ctx, pdNetworkId, pdNetworkName, pdUserId)
 		model.Testing_CreateDevice(ctx, pdNetworkId, pdDeviceId, pdClientId, "proxydevice", "proxydevice")
 		redeemBalance(t, ctx, pdNetworkId, opts.pdInitialBalance)
+		if opts.preparePdNetwork != nil {
+			opts.preparePdNetwork(ctx, pdNetworkId, pdUserId, pdClientId)
+		}
 
 		// the proxy device connects "by location" pinned directly to the provider
 		// client id, which the real find-providers2 path resolves.
@@ -684,6 +697,9 @@ func setupProxyTestWithOptions(t testing.TB, opts *proxyTestOptions) *proxyTestH
 			pdmSettings.ClientSecurityPolicyGenerator = connect.DisableSecurityPolicyWithStats
 		}
 		pdmSettings.FeatureUses = opts.featureUses
+		if opts.closeRemovedClients {
+			pdmSettings.ClientRemoved = DefaultClientRemovedSettings()
+		}
 		proxyDeviceManager := NewProxyDeviceManager(ctx, pdmSettings)
 		harness.lifecycle.manager = proxyDeviceManager
 		if idleTimeout := opts.proxyDeviceIdleTimeout; 0 < idleTimeout || opts.holdUnusedProxyDevice {

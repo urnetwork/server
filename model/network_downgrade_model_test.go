@@ -626,8 +626,8 @@ func TestApplyNetworkDowngradesCustomHostRoom(t *testing.T) {
 }
 
 // The host a network's custom hosts map to is published, as it must be to serve them, and takes no unit beside theirs:
-// a step down to Community with room for one keeps the oldest custom host and its publish, never none of them. Hosts take
-// DNS entries alone (owner decision 1509), so with an entry for each the one publish serves both.
+// a step down to Community keeps both within its DNS entries (owner decision 1509), and with one entry the oldest
+// custom host and its publish, never none of them. The other comes back once there is an entry for it again.
 func TestApplyNetworkDowngradesKeepsAPublishedCustomHost(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -643,8 +643,12 @@ func TestApplyNetworkDowngradesKeepsAPublishedCustomHost(t *testing.T) {
 		}
 		world.names = []*TlsPublishedName{world.name("shop", 443, time.Time{})}
 		world.teamGrantEnded(t, ctx, now.Add(-20*testDowngradeDay))
-		restore := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 1, "tls_endpoints": 1, "storage": 1 << 30})
 		result := testDowngradePass(t, ctx, now)
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{})
+		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": sidecar.DnsCustomHostStateActive, "s": sidecar.DnsCustomHostStateActive})
+
+		restore := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 1, "tls_endpoints": 1, "storage": 1024 * 1024 * 1024})
+		result = testDowngradePass(t, ctx, now)
 		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsWithheldCount: 1})
 		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": sidecar.DnsCustomHostStateActive, "s": DnsCustomHostStateWithheld})
 		restore()

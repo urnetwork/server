@@ -1462,40 +1462,7 @@ func (self *TestEnv) runWithSetup(
 				return setup()
 			}()
 			fixture := testEnvFixtureRegisteredAt(fixtureDepth)
-			defer func() {
-				// Teardown can block forever when the attempt failed an
-				// assertion while sibling goroutines it spawned still hold
-				// pool connections: FailNow's Goexit runs these defers LIFO,
-				// so teardown's pgxpool Close() waits on connections whose
-				// owner goroutines were never joined, close(done) below never
-				// runs, and the whole package hangs to its timeout instead of
-				// reporting the failure (cost two 1h+ CI runs before it was
-				// found). Bound the wait: a teardown that cannot complete is
-				// abandoned loudly so the failure itself gets reported; the
-				// leaked attempt goroutines die with the test process.
-				teardownDone := make(chan struct{})
-				go func() {
-					defer close(teardownDone)
-					teardownReturned := false
-					defer func() {
-						if !teardownReturned {
-							tb.Error("test environment teardown exited without returning")
-						}
-					}()
-					teardown()
-					teardownReturned = true
-				}()
-				teardownBound := testEnvTeardownBound()
-				select {
-				case <-teardownDone:
-				case <-time.After(teardownBound):
-					glog.Errorf("[test_env]teardown blocked >%s (attempt goroutines still holding env resources); abandoning teardown so the failure can report\n", teardownBound)
-					if failFast {
-						tb.Errorf("release test environment abandoned teardown after %s", teardownBound)
-					}
-					abandonTestEnvFixture(t.Name(), fixture, teardownBound)
-				}
-			}()
+			defer endTestEnvAttempt(tb, teardown, fixture, failFast)
 			defer testTxIoAudit(t.Name())()
 			defer tb.runBeforeTeardown()
 			callback(tb)
@@ -1540,6 +1507,64 @@ func (self *TestEnv) runWithSetup(
 		}
 		t.FailNow()
 	}
+}
+
+// Ends an attempt's environment.
+func endTestEnvAttempt(tb testing.TB, teardown func(), fixture *testEnvFixture, failFast bool) {
+	// Teardown can block forever when the attempt failed an
+	// assertion while sibling goroutines it spawned still hold
+	// pool connections: FailNow's Goexit runs these defers LIFO,
+	// so teardown's pgxpool Close() waits on connections whose
+	// owner goroutines were never joined, the attempt never
+	// ends, and the whole package hangs to its timeout instead of
+	// reporting the failure (cost two 1h+ CI runs before it was
+	// found). Bound the wait: a teardown that cannot complete is
+	// abandoned loudly so the failure itself gets reported; the
+	// leaked attempt goroutines die with the test process.
+	teardownDone := make(chan struct{})
+	go func() {
+		defer close(teardownDone)
+		teardownReturned := false
+		defer func() {
+			if !teardownReturned {
+				tb.Error("test environment teardown exited without returning")
+			}
+		}()
+		teardown()
+		teardownReturned = true
+	}()
+	teardownBound := testEnvTeardownBound()
+	select {
+	case <-teardownDone:
+	case <-time.After(teardownBound):
+		glog.Errorf("[test_env]teardown blocked >%s (attempt goroutines still holding env resources); abandoning teardown so the failure can report\n", teardownBound)
+		if failFast {
+			tb.Errorf("release test environment abandoned teardown after %s", teardownBound)
+		}
+		abandonTestEnvFixture(tb.Name(), fixture, teardownBound)
+	}
+}
+
+// Gives a test its own disposable PostgreSQL and Redis state until the test and every Cleanup it registers from here on
+// are over, in one attempt. For a test that keeps its *testing.T, with subtests or fixtures that take one; every other
+// test calls Run. Call it first, and not inside Run.
+func (self *TestEnv) Start(t *testing.T) {
+	t.Helper()
+	if err := preflightTestEnvironment(probeTestEnvironmentService); err != nil {
+		t.Fatalf("local integration test preflight: %v", err)
+	}
+	fixtureDepth := testEnvFixtureDepth()
+	testName := t.Name()
+	teardown := func() func() {
+		defer testEnvSetupTestName.Store(nil)
+		testEnvSetupTestName.Store(&testName)
+		return self.setup()
+	}()
+	fixture := testEnvFixtureRegisteredAt(fixtureDepth)
+	t.Cleanup(func() {
+		endTestEnvAttempt(t, teardown, fixture, os.Getenv("WARP_TEST_ENV_FAIL_FAST") == "1")
+	})
+	t.Cleanup(testTxIoAudit(testName))
 }
 
 // retryTB wraps a *testing.T (via testing.TB) so a failed assertion in a rerun

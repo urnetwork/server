@@ -55,8 +55,8 @@ func (self *testNetworkLogLocalQuota) Limits(ctx context.Context, networkId conn
 	return self.limits, nil
 }
 
-// Whether a network's log is its own devices' or api's follows its plan, and api's log takes an entry only where it is
-// api's.
+// Whether a network's log is its own devices' or api's follows its plan, once the log is where the plan has it, and api's
+// log takes an entry only where it is api's.
 func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -96,12 +96,12 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 				recordConfigLogHandbackInTx(ctx, tx, networkId)
 			})
 		}
-		// a log that waits for its hand-back is the device's where the plan stores there, and api's, taking no entry, where
-		// the plan hosts it
-		inGraces, waits := map[string]bool{"Pro whose own store took its log over": true}, map[string]bool{"a compute plan whose log is still to come back": true}
-		// a Team never counts as one that keeps its own storage: its roles and seats are judged by a log our servers hold,
-		// so no gate confirms the marker while its log is still with its devices, and api takes no entry of it either
-		judgedHere := map[string]bool{"Pro, then a Team, before the first migration": true}
+		// a log that went home is the device's until its hand-back, whatever plan was bought since, and our stopped copy of it
+		// still answers reads
+		inGraces := map[string]bool{"Pro whose own store took its log over": true, "a compute plan whose log is still to come back": true}
+		// a Team's roles are judged here from its payment on, so nothing takes it for a network that keeps its own storage,
+		// and api still takes no entry of a log that is at home. None is sold to such a network (NetworkPlanSaleCheck)
+		teamPaid := map[string]bool{"Pro, then a Team, before the first migration": true}
 		for _, c := range []struct {
 			name  string
 			setUp func(networkId server.Id)
@@ -116,7 +116,7 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 				testNetworkLogLocalPlan(ctx, networkId, now.Add(-day))
 				testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-day))
 				released(networkId)
-			}, false},
+			}, true},
 			{"Pro, its first device enrolled on Pro", func(networkId server.Id) {
 				testNetworkLogLocalPro(ctx, networkId, now.Add(-2*day), now.Add(30*day))
 				testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-day))
@@ -176,11 +176,11 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 				t.Errorf("%s: its log is local %t, in a grace %t, %v, want local %t", c.name, local, inGrace, err, c.local)
 			}
 			refusal := ConfigLogAppendLocalCheck(ctx, networkId)
-			if refused := refusal != nil; refused != (c.local || waits[c.name]) {
+			if refused := refusal != nil; refused != c.local {
 				t.Errorf("%s: api's log takes an entry with %v", c.name, refusal)
 			}
+			own := c.local && !teamPaid[c.name]
 			// a gate that holds Postgres, and one that reads api's limits, confirm api's marker for the same networks
-			own := c.local && !judgedHere[c.name]
 			if confirmed, err := AclGateCommunityTier(ctx, networkId); err != nil || confirmed != own {
 				t.Errorf("%s: a gate with Postgres confirms the marker %t, %v", c.name, confirmed, err)
 			}

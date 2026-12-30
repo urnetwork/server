@@ -762,7 +762,7 @@ func (self *userParMachine) openSpec(ctx context.Context, t testing.TB, spec *si
 			t.Fatalf("open %s from the app: %v", name, err)
 		}
 		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
-		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
+		agent.workspace = userAgentWorkspace(t, self.core, agent.Id())
 	} else {
 		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
 		// the one that runs by its name
@@ -798,7 +798,7 @@ func (self *userParAgent) finish(t testing.TB) {
 	}
 	self.closeFeed()
 	if self.machine.container == nil {
-		checkUserBotFileWorkspace(t, self.parent, false)
+		userWorkspaceGone(t, self.workspace)
 	}
 }
 

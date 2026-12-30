@@ -25,7 +25,7 @@ var (
 		FROM transfer_contract
 		WHERE contract_id = $1
 	`, "contract_id = $1", 2)
-	relayedContractBoundSql     = boundContractIdEqualities(`SELECT transfer_byte_count, stream_id IS NOT NULL FROM transfer_contract WHERE contract_id = $1`, "contract_id = $1", 1)
+	relayedContractBoundSql     = boundContractIdEqualities(`SELECT transfer_byte_count, stream_id IS NOT NULL, source_id, destination_id FROM transfer_contract WHERE contract_id = $1`, "contract_id = $1", 1)
 	relayedContractReportsSql   = boundContractIdEqualities(`SELECT party, used_transfer_byte_count, checkpoint FROM contract_close WHERE contract_id = $1`, "contract_id = $1", 1)
 	relayedContractPublishedSql = boundContractIdEqualities(`SELECT EXISTS (SELECT 1 FROM transfer_contract WHERE contract_id = $1)`, "contract_id = $1", 1)
 )
@@ -41,8 +41,9 @@ var (
 //	         exactly once, so each free close site settles it: the ordinary no-escrow close, the legacy
 //	         no-escrow close and the deadline close with no escrow
 //	count    the mean of both parties' close reports, or the one report a deadline close has, or the
-//	         side a dispute resolves to (deadlineReportAmounts), at most the contract's grant; a
-//	         contract bound to a stream counts nothing, since P2P bytes never count
+//	         side a dispute resolves to (deadlineReportAmounts), at most the contract's grant; of a
+//	         contract bound to a stream the part that our relay carried, since P2P bytes never count
+//	         (relayed_contract_carried.go)
 //	debit    from the payer's balances in window at the contract's creation, in draw order, each up
 //	         to its room, the rest overdrafting the last as an evs debit does (plan-QUOTA-small-readings
 //	         #5); every such balance gets a row, a zero charge too, because the flush's release of the
@@ -51,7 +52,8 @@ var (
 //	         terminal (recoverRedisReservationWithFenceInTx), so reservations never confuse the contract
 //	         reconciler (20.15)
 //
-// The rows are read in the claim's own transaction, from SQL alone: no Redis inside a transaction.
+// The rows are read in the claim's own transaction, from SQL alone: no Redis inside a transaction,
+// so what the relay carried of a contract bound to a stream is journaled after the claim's commit.
 // So the balances debited are the ones in window at creation in draw order, not those whose token a
 // read would find, and which balance pays may differ from which one reserved, as for evs's debits
 // after use; the total debits once. With Redis lost the debit still lands.
@@ -107,11 +109,12 @@ var errRelayedContractShape = errors.New("contract is not relayed")
 func settleRelayedContractInTx(ctx context.Context, tx server.PgTx, contractId server.Id, payerNetworkId server.Id, createTime time.Time, outcome ContractOutcome) error {
 	var transferByteCount ByteCount
 	var streamBound bool
+	var sourceId, destinationId server.Id
 	server.Raise(tx.QueryRow(
 		ctx,
 		renderContractIdDays(relayedContractBoundSql, contractId),
 		contractId,
-	).Scan(&transferByteCount, &streamBound))
+	).Scan(&transferByteCount, &streamBound, &sourceId, &destinationId))
 	reports := []contractSettlementReport{}
 	rows, err := tx.Query(ctx, renderContractIdDays(relayedContractReportsSql, contractId), contractId)
 	server.WithPgResult(rows, err, func() {
@@ -124,17 +127,27 @@ func settleRelayedContractInTx(ctx context.Context, tx server.PgTx, contractId s
 	settled, _ := deadlineReportAmounts(reports, outcome, nil)
 	settled = min(max(0, settled), transferByteCount)
 	if streamBound {
-		// a contract later bound to a P2P stream returns all of it
+		if settleRelayCarriedPostCommit(ctx, tx, contractId, sourceId, destinationId, payerNetworkId, createTime, settled) {
+			return nil
+		}
+		// what the relay carried can't be told
 		settled = 0
+	} else if 0 < settled {
+		countedRelayCarriedPostCommit(ctx, tx, contractId, sourceId, destinationId, settled)
 	}
+	journalRelayedContractInTx(ctx, tx, contractId, payerNetworkId, createTime, settled)
+	return nil
+}
 
+// Journals a relayed contract's debit, whose bytes are settled, over the payer's balances.
+func journalRelayedContractInTx(ctx context.Context, tx server.PgTx, contractId server.Id, payerNetworkId server.Id, createTime time.Time, settled ByteCount) {
 	balances := LoadDrawOrderBalancesInTx(ctx, tx, payerNetworkId, createTime)
 	if len(balances) == 0 {
 		if 0 < settled {
 			quotaUnbilledByteCounter.WithLabelValues(sidecar.QuotaMeterRelay).Add(float64(settled))
 			glog.Infof("[quota][relayed]contract %s settled %d bytes with no in-window balance at creation; unbilled\n", contractId, settled)
 		}
-		return nil
+		return
 	}
 	debits := relayedContractDebits(balances, settled)
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
@@ -152,7 +165,6 @@ func settleRelayedContractInTx(ctx context.Context, tx server.PgTx, contractId s
 			)
 		}
 	})
-	return nil
 }
 
 // The settled count over the balances in draw order: each up to its room, the rest on the last.
@@ -171,8 +183,8 @@ func relayedContractDebits(balances []*DrawOrderBalance, settled ByteCount) []By
 	return debits
 }
 
-// Returns a relayed contract's whole reservation once it is bound to a stream, since P2P bytes never
-// count: releases the contract's token on each of the payer's balances in window at its creation.
+// Returns a relayed contract's whole reservation once it is bound to a stream, whose bytes may all go
+// direct and then never count: releases the contract's token on each of the payer's balances in window at its creation.
 // Outside any transaction. A release that fails leaves the token to the close's journaled zero rows
 // or its 24 h lease.
 func releaseRelayedContractReservations(ctx context.Context, contractId server.Id, payerNetworkId server.Id, createTime time.Time) {

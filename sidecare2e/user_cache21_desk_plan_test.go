@@ -51,7 +51,7 @@ func newCache21DeskPlan(t testing.TB, world *directComputeWorld) *cache21DeskPla
 		t.Fatal(err)
 	}
 	api, err := computetest.NewFakePlanApi(&computetest.FakePlanApiArgs{Issuer: issuer, Cache: cache, Models: []computetest.FakePlanModel{
-		{Id: cache21DeskPlanModel, Visible: true, ContextWindow: cache21DeskPlanWindow, Efforts: cache21DeskPlanEfforts},
+		{Id: cache21DeskPlanModel, Visible: true, ContextWindow: cache21DeskPlanWindow},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +74,8 @@ func newCache21DeskPlan(t testing.TB, world *directComputeWorld) *cache21DeskPla
 			"models": map[string]string{"method": "GET", "path": "/v1/models"}, "store": false, "stream": true},
 		"errors":         map[string]any{"limit": []string{"plan_limit"}, "not_allowed": []string{"plan_not_allowed"}, "revoked": []string{"refresh_token_reused"}},
 		"model_families": []sidecar.PlanModelFamily{{ModelId: cache21DeskPlanModel, Family: "gpt"}},
-		// the company's own list has no efforts, so the policy says which its models take (DESIGN-COMPUTE 30.7)
-		"model_defaults": map[string]any{"context_window": cache21DeskPlanWindow, "max_output": 4096, "efforts": cache21DeskPlanEfforts},
+		// the company's list names its models alone, so the signed definition says how hard they may think
+		"model_defaults": map[string]any{"context_window": cache21DeskPlanWindow, "max_output": 4096, "efforts": []string{"low", "high"}},
 	}})
 	if err != nil {
 		t.Fatal(err)

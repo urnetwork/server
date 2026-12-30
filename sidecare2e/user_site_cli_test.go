@@ -589,7 +589,7 @@ func TestE2eUserSite7(t *testing.T) {
 
 		// What the box copied, pasted into a shell on a computer with no ur, installs it, signs it in and sets it up.
 		laptop := world.layOutInst8Computer(tb, "laptop")
-		terminal := laptop.Open(ctx, tb, "sh", "-c", copied)
+		terminal := laptop.OpenAtScreen(ctx, tb, "sh", "-c", copied)
 		laptop.Expect(ctx, tb, terminal, inst8Intro+inst8StepOne)
 		// one call of the new device to the vault host is refused, or its answer lost, while ur sets the computer up
 		disturbed := run.DisturbDevice(tb, world.userVariantWorld, 0, 1, userVariantFault{Device: laptop.Name, Service: "evs"})

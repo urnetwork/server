@@ -172,7 +172,7 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, stock *userTeam2StockRun) {
 		scim := newUserTeamScim(t, ctx, world, team)
 		var provisioned userTeamScimResource
 		scim.call(t, ctx, http.MethodPost, "/Users", map[string]any{
-			"schemas": []string{userTeamScimUserSchema}, "userName": dee.Email,
+			"schemas": []string{userTeamScimUserSchema}, "userName": "dee@" + userTeamIdpStaffDomain,
 			"externalId": "synthetic-dee-directory-id", "active": true,
 		}, http.StatusCreated, &provisioned)
 		queued := scim.changes(t, ctx)
@@ -1001,8 +1001,8 @@ func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *
 }
 
 // The Owner's own first sign-in through the provider, which links her subject to
-// the membership she has. The provider knows her by her address at the company:
-// an identity of an address outside the team's verified domains begins nothing.
+// the membership she has. As anybody's, it counts by the address that the
+// provider gives her in the team's own domain, whatever her account's is.
 func (self *userTeamIdp) signInOwner(t testing.TB, ctx context.Context, team *WorldTeam) {
 	t.Helper()
 	owner := team.Owner

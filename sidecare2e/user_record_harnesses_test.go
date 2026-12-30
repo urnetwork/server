@@ -50,7 +50,7 @@ type rec6Settings struct {
 
 // Long enough for all six harnesses on a loaded machine.
 func defaultRec6Settings() *rec6Settings {
-	return &rec6Settings{CaseTimeout: 9 * time.Minute, ListenDuration: 20 * time.Minute, ApprovalInterval: time.Second, Release: "0.4.2-1", Update: "0.4.3-1"}
+	return &rec6Settings{CaseTimeout: 9 * time.Minute, ListenDuration: 20 * time.Minute, ApprovalInterval: time.Second, Release: "2026.4.2-1", Update: "2026.4.3-1"}
 }
 
 // Dana's laptop and phone, and the policy a listen needs her approval under.

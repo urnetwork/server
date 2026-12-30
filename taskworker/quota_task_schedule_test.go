@@ -45,9 +45,10 @@ func TestInitTasksArmsTheQuotaChains(t *testing.T) {
 }
 
 // QD-1549's downgrade grace detector runs in the spent pass, on the first page of each run: a network that fell from
-// Pro a minute ago and whose person moved its log home has its grace started by the spent pass alone, the lapse's end and
-// the kind unknown, with no hourly pass run; a run from a cursor starts nothing (storage-grace-pass), nor does any run
-// before the move (owner decision 1188) or before the network's own store has proven every repo (owner decision 1585).
+// Pro a minute ago and whose person moved its log and its storage home has its grace started by the spent pass alone,
+// the lapse's end and the kind unknown, with no hourly pass run; a run from a cursor starts nothing
+// (storage-grace-pass), nor does any run before the move (owner decision 1188) or before the network's own store has
+// proven every repo (owner decision 1585).
 func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -73,6 +74,9 @@ func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
 		connect.AssertEqual(t, ok, true)
 
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
+		// its storage is home with its log
+		home := true
+		defer model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) { return time.Time{}, home, nil })()
 		// our servers still hold the log: no days run
 		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, clientSession)
 		connect.AssertEqual(t, err, nil)
@@ -83,10 +87,7 @@ func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
 			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now.Add(-time.Hour))
 		})
 		// nor do they while a repo is still here that the network's own store has not proven (owner decision 1585)
-		home := false
-		defer model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
-			return time.Time{}, home, nil
-		})()
+		home = false
 		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		grace, err = model.GetNetworkDowngradeGrace(ctx, networkId)

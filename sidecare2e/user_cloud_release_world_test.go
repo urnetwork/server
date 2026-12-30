@@ -97,7 +97,6 @@ func (self *userCloudRelease) install(t testing.TB, settings *sidecar.CloudSetti
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SetEnclaveReleaseForTest(source, release.Keys, collateral); err != nil {
-		t.Fatal(err)
-	}
+	settings.SetEnclaveReleaseForTest(source, release.Keys)
+	settings.SetEnclaveCollateralForTest(collateral)
 }

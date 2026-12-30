@@ -166,7 +166,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		answer := &protocol.ComputeSearchAuthorizeResponse{}
 		ask := &protocol.ComputeSearchAuthorizeRequest{
 			CatalogVersion: 1, RequestId: requestId.Bytes(), AgentId: claimed.Bytes(), Attempt: 1, SealedPayee: sealed,
-			Amount: amount, Asset: search.line.Asset[:], Network: search.line.Network, Engine: sidecar.WebSearchEngineParallel,
+			Engine: sidecar.WebSearchEngineParallel, Amount: amount, Asset: search.line.Asset[:], Network: search.line.Network,
 		}
 		// a client that says it never heard the first answer gets the same payment, not one more
 		heard := qualification.losesAuthorization(t, search)

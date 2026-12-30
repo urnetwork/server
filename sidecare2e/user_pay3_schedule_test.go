@@ -107,7 +107,7 @@ func scheduleUserPay3Hourly(ctx context.Context, t testing.TB, world *userToolWo
 	approvals := world.phone.app.GetApprovals()
 	item := awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := world.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

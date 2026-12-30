@@ -255,7 +255,7 @@ func TestE2eUserUpd8(t *testing.T) {
 			}
 		}
 
-		// 1. three days with nothing new, and two in which each learns of 0.4.3
+		// 1. three days with nothing new, and two in which each learns of 2026.4.3
 		start, began := on.Now(), len(kit.Site.Requests())
 		daemons := [][]int{dana.daemons(tb, on), sam.daemons(tb, on)}
 		upd8Through(ctx, tb, on, clock, people, start.Add(upd8OutDay*upd8Day))
@@ -336,7 +336,7 @@ func TestE2eUserUpd8(t *testing.T) {
 			if request.Proxied {
 				person = sam
 			}
-			if losing <= index && index < updated || request.Address() != computetest.FakeReleaseStatementUrl {
+			if losing <= index && index < updated || !updChecks(request) {
 				if request.Proxied && losing <= index && index < updated {
 					tb.Errorf("Dana's update went through sam's proxy: %s", request.Address())
 				}
@@ -347,7 +347,7 @@ func TestE2eUserUpd8(t *testing.T) {
 			if began <= index && !slices.ContainsFunc(person.due, func(due time.Time) bool {
 				return !at.Before(due.Add(-upd8ClockSkew)) && at.Before(due.Add(time.Minute))
 			}) {
-				tb.Errorf("%s's daemon asked for the statement at %s, which is no minute it drew", person, at)
+				tb.Errorf("%s's daemon asked for the newest release at %s, which is no minute it drew", person, at)
 			}
 		}
 		for _, person := range people {
@@ -371,8 +371,8 @@ func TestE2eUserUpd8(t *testing.T) {
 			tb.Logf("%s: checks on %d days, at %d different minutes, by the processes %v", person, len(checked), len(minutes), person.made)
 		}
 		// GitHub, and the host it sends every download to
-		if hosts, want := slices.Compact(slices.Sorted(slices.Values(kit.Site.Connects()))), []string{"github.com:443", "release-assets.example:443"}; !slices.Equal(hosts, want) {
-			tb.Errorf("sam's proxy was asked for %q, want %q", hosts, want)
+		if hosts := slices.Compact(slices.Sorted(slices.Values(kit.Site.Connects()))); !slices.Equal(hosts, releaseKitHosts) {
+			tb.Errorf("sam's proxy was asked for %q, want %q", hosts, releaseKitHosts)
 		}
 
 		// each request names a public file and no one: not the asker's person, computer, network or release
@@ -383,12 +383,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		if err := kit.Site.CheckAnonymous(asked, "dana", "sam", "debian", name, on.Binding.SidecarId.String(), on.Binding.ClientId.String(), world.Network.NetworkId.String()); err != nil {
 			tb.Error(err)
 		}
-		public := []string{computetest.FakeReleaseStatementUrl}
-		for _, release := range []*computetest.FakeRelease{old, next} {
-			for _, file := range updReads(release.Version)[:4] {
-				public = append(public, computetest.FakeReleaseArtifactUrl+"/v"+release.Version+"/"+file, computetest.FakeReleaseObjectUrl+"/v"+release.Version+"/"+file)
-			}
-		}
+		public := updCheckAddresses(old, next)
 		for i, request := range requests[asked:] {
 			index := asked + i
 			// the archive is for her own ur update alone, the one that lost a file among them
@@ -405,7 +400,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		// URnetwork's services heard of no check, no statement and no download, by the requests they got and in what they
 		// keep, and nobody else was asked anything, but whether they are there by each ur status
 		digest := sha256.Sum256(next.Statement)
-		traces := map[string]string{"the statement's name": computetest.FakeReleaseStatementName, "the sums' name": "SHA256SUMS", "the update's archive": archive,
+		traces := map[string]string{"the statement's name": "ur-release.json", "the sums' name": "SHA256SUMS", "the update's archive": archive,
 			"the first archive": releaseKitArchive(updRelease2), "the statement's digest": hex.EncodeToString(digest[:]), "the statement's digest as it is": string(digest[:])}
 		sent.require(tb, "over the thirty days", slices.Collect(maps.Values(traces))...)
 		for kind, trace := range traces {

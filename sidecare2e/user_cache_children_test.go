@@ -77,8 +77,27 @@ func requireUserCache7Read(t testing.TB, name string, call *computetest.FakeTeeC
 	}
 }
 
-// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again on her Retry, two failed checks take
-// a fresh attempt, and that attempt launches two children and asks its mentor three times.
+// The answer to the prompt whose events follow the first after of them is lost on its way: her app says that it may have
+// been charged and asks her, and she has it asked for again.
+func (self *userTeeAgent) retryLostAnswer(ctx context.Context, after int) {
+	t := self.person.world.t
+	t.Helper()
+	events := self.person.events.until(ctx, self.id, after, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled)
+	question := events[len(events)-1].UiRequest()
+	if question == nil {
+		t.Fatalf("%s settled with no question about its lost answer: %q", self.agent.Name(), self.await(ctx, after).failure)
+	}
+	if question.Method != sidecar.HarnessUiSelect || question.Facts == nil || !question.Facts.MaybeCharged ||
+		!strings.HasSuffix(question.Message, sidecar.HarnessUiMaybeChargedText) || !slices.Contains(question.Options, sidecar.HarnessFailureRetry) {
+		t.Fatalf("the app asked %q: %q with %q, not whether to pay for the lost answer again", question.Title, question.Message, question.Options)
+	}
+	if err := self.person.view.RespondUi(question.Id, fmt.Sprintf(`{"value":%q}`, sidecar.HarnessFailureRetry)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again on her word, two failed
+// checks take a fresh attempt, and that attempt launches two children and asks its mentor three times.
 func TestE2eUserCache7(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-7")
@@ -161,20 +180,7 @@ func TestE2eUserCache7(t *testing.T) {
 
 		stock.at(0, 2, func() { world.cut(ctx, dana) })
 		after := agent.send(userCache7Task)
-		// a call that may have been paid is never made again by itself (decision 1246): Dana is told so, and says Retry
-		cut := dana.events.until(ctx, agent.id, after, sidecar.HarnessEventUiRequest)
-		asked := cut[len(cut)-1].UiRequest()
-		if asked == nil || asked.Facts == nil || !asked.Facts.MaybeCharged || !strings.Contains(asked.Message, sidecar.HarnessUiMaybeChargedText) ||
-			!slices.Contains(asked.Options, sidecar.HarnessFailureRetry) || losing.Load() {
-			t.Fatalf("the app asks Dana about the lost answer with %+v", asked)
-		}
-		again, err := json.Marshal(map[string]string{"value": sidecar.HarnessFailureRetry})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := dana.view.RespondUi(asked.Id, string(again)); err != nil {
-			t.Fatalf("Dana's Retry from the app: %v", err)
-		}
+		agent.retryLostAnswer(ctx, after)
 		turn := agent.await(ctx, after)
 		if turn.failure != "" || turn.answer != "The two piers hold five boats." || world.seller.service.Remaining() != 0 {
 			calls := world.seller.service.Calls()
@@ -189,7 +195,7 @@ func TestE2eUserCache7(t *testing.T) {
 				asks++
 			}
 		}
-		if asks != 1 {
+		if asks != 1 || losing.Load() {
 			t.Fatalf("the app asked Dana %d times about one lost answer", asks)
 		}
 
@@ -284,9 +290,9 @@ func TestE2eUserCache7(t *testing.T) {
 		// what the calls held and paid stands on the broker's stores alone
 		stock.at(1, 2, func() { world.cut(ctx, dana) })
 		dana.events.settled(ctx, agent.agent.Id().String(), 0)
-		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", sidecar.HarnessUiMaybeChargedText, "Two boats at the right pier.")
-		// each answered turn of the agent's and its children's, the lost one not among them, and each consult; the reviewer's
-		// call is in its verdict
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventUiRequest), sidecar.HarnessUiMaybeChargedText, "Two boats at the right pier.")
+		// each answered turn of the agent's and its children's, and each consult; the lost answer is none of them, and the
+		// reviewer's call is in its verdict
 		world.finish(ctx, closing, dana, len(workers)-1+len(consults), map[string]string{"the task": userCache7Task,
 			"a brief": userCache7Left, "a question": questions[0], "a file": "three boats at the left pier", "advice": "Look at pier 1 again."}, nil)
 		stock.finish(t)

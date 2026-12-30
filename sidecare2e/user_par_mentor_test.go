@@ -225,6 +225,12 @@ func par17Meter(t testing.TB, events *parDeskEvents) (int, uint64) {
 	return 0, 0
 }
 
+// Waits until the run shows that it waits for its held delivery consult. An answer that is there at once is no wait.
+func par17DeliveryWait(t testing.TB, events *parDeskEvents) {
+	t.Helper()
+	events.until(t, "the delivery consult's wait", par17WaitStart("K-92"))
+}
+
 // The steers that carry advice, each between markers naming the mentor.
 func par17Steers(events *parDeskEvents, advice string) int {
 	count := 0
@@ -388,7 +394,7 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 	if len(asked) != 5 || !strings.Contains(par17Text(asked[4]), par17Checks) {
 		t.Fatalf("the delivery consult was consult %d or lacked the checks' results", len(asked))
 	}
-	events.until(t, "the delivery consult's wait", par17WaitStart("K-92"))
+	par17DeliveryWait(t, events)
 	if slices.ContainsFunc(events.seen, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentEnd }) {
 		t.Fatal("the run ended before its delivery consult")
 	}
@@ -538,8 +544,7 @@ func runPar17Stuck(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	consult.Release()
 	parDeskAwait(t, ctx, "the stuck consult's advice", laptop.findings)
 	beside.Release()
-	parDeskAwait(t, ctx, "the delivery consult", delivery.Reached())
-	events.until(t, "the delivery consult's wait", par17WaitStart("K-92"))
+	par17DeliveryWait(t, events)
 	delivery.Release()
 	if reason, message := events.settled(t); reason != sidecar.HarnessStopEnded {
 		t.Fatalf("the stuck run ended as %q: %s", reason, message)

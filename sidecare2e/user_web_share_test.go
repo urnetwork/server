@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -122,36 +123,31 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 		if err := os.WriteFile(path, content, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// a share takes the person's own yes, and a call without it shares nothing (DESIGN 5.8, owner decision 1171)
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		hash := sha256.Sum256(content)
+		token, secret := sidecar.NewShareCredentials()
+		var refused *sidecar.DaemonRpcError
+		if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, &sidecar.DaemonShareAddParams{
+			Path: path, Size: info.Size(), MtimeNanos: info.ModTime().UnixNano(), Sha256: hash[:],
+			Uses: 1, ExpiresMillis: (24 * time.Hour).Milliseconds(), Token: token, Secret: secret,
+		}, false, &sidecar.DaemonShareAddReply{}); !errors.As(err, &refused) || refused.Code != sidecar.DaemonRpcConfirmationRequired {
+			t.Fatalf("a share without the person's yes: %v", err)
+		}
+		clear(secret)
+		// her yes to a share is ur share add in her own terminal
 		add := func(uses uint32) *sidecar.ShareLink {
 			t.Helper()
-			token, secret := sidecar.NewShareCredentials()
-			defer clear(secret)
-			params := &sidecar.DaemonShareAddParams{
-				Path: path, Size: info.Size(), MtimeNanos: info.ModTime().UnixNano(), Sha256: hash[:],
-				Uses: uses, ExpiresMillis: (24 * time.Hour).Milliseconds(), Token: token, Secret: secret,
-			}
-			reply := &sidecar.DaemonShareAddReply{}
-			// a share takes the person's own yes, and a call without it shares nothing (DESIGN 5.8, owner decision 1171)
-			var refused *sidecar.DaemonRpcError
-			if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, params, false, reply); !errors.As(err, &refused) ||
-				refused.Code != sidecar.DaemonRpcConfirmationRequired {
-				t.Fatalf("a share without the person's yes: %v", err)
-			}
-			if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, params, true, reply); err != nil {
-				t.Fatalf("share the report: %v", err)
-			}
-			if reply.Token != token || reply.SidecarId != network.Owner().Sidecar().Identity().SidecarId ||
-				reply.Uses != uses || reply.ExpireMillis != clock.Now().Add(24*time.Hour).UnixMilli() {
-				t.Fatal("the publisher returned a different link, count or expiry")
-			}
-			link, err := sidecar.ParseShareLink(sidecar.FormatShareLink(reply.NetworkLabel, reply.Token, reply.SidecarId, secret))
-			if err != nil {
-				t.Fatal(err)
+			said := publisher.runCli(ctx, t, binary, nil, "add", "--count="+strconv.FormatUint(uint64(uses), 10), path)
+			defer clear(said)
+			line, rest, printed := bytes.Cut(said, []byte{'\n'})
+			want := fmt.Sprintf("uses: %d; expires %s\n", uses, clock.Now().Add(24*time.Hour).UTC().Format(time.RFC3339))
+			link, err := sidecar.ParseShareLink(string(line))
+			if !printed || err != nil || link.SidecarId != network.Owner().Sidecar().Identity().SidecarId || !bytes.HasPrefix(rest, []byte(want)) {
+				t.Fatal("ur share add printed a different link, count or expiry")
 			}
 			t.Cleanup(func() { clear(link.Secret) })
 			return link
@@ -688,7 +684,7 @@ func (self *userShareDaemon) runCli(ctx context.Context, t testing.TB, binary st
 		"XDG_STATE_HOME=" + self.dir, "XDG_CONFIG_HOME=" + filepath.Join(self.dir, "config"), "UR_INSTANCE=" + userShareDaemonInstance,
 	}
 	process.Stdin = bytes.NewReader(input)
-	output, err := process.Output()
+	output, err := caseTyped(process).Output()
 	if err != nil {
 		clear(output)
 		t.Fatalf("ur share %s failed against the fixture daemon: %v", command, err)

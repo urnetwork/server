@@ -37,6 +37,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -265,13 +266,10 @@ sending_addresses:
 	if err != nil {
 		return err
 	}
-	// random octets, as the vault's are: the privacy row looks for this key in all the edge read, and FakeSmtpProver's
-	// proofs are one octet repeated
-	xUrRefKey := make([]byte, 32)
-	if _, err := rand.Read(xUrRefKey); err != nil {
-		return err
-	}
-	keyFile := "issue_key_id: 1\nkeys:\n  - {id: 1, key: " + base64.StdEncoding.EncodeToString(xUrRefKey) + "}\n"
+	// a key that nothing else on the stream looks like: the stand-in prover's proofs are one byte repeated, and the
+	// canary row looks for this key in all that the edge reads
+	key := sha256.Sum256([]byte("the send block's X-UR-Ref key"))
+	keyFile := "issue_key_id: 1\nkeys:\n  - {id: 1, key: " + base64.StdEncoding.EncodeToString(key[:]) + "}\n"
 	if err := model.ApplySmtpXUrRefKeyFile(config.Settings, []byte(keyFile)); err != nil {
 		return err
 	}

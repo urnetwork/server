@@ -341,7 +341,7 @@ func TestE2eUserTeam3(t *testing.T) {
 		}
 		statements := []string{
 			"repo_create(directory) by Ana's laptop",
-			// Ben's laptop is his first device, which joins by his invite before Ana gives him the Admin role (7.5)
+			// Ben's first device is in before the role (userTeam3Admin), and his phone after it
 			"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "admin_set by Ana's laptop",
 			"sidecar_admit by Ana's laptop", "owner_confirm by Ben's laptop",
 			// the phone he scanned and his guest's
@@ -401,7 +401,7 @@ func (self *userTeam3Qualification) verifyApproverRestart(ctx context.Context, t
 		t.Fatal("the stopped SDK app still exposed working approvals")
 	}
 	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-	decideShownApproval(approvals, pending, sdk.SidecarDecisionApprove, callback)
+	userDecideShown(approvals, pending, sdk.SidecarDecisionApprove, callback)
 	select {
 	case answer := <-result:
 		if answer.Error != nil || answer.Result == nil || answer.Result.Ok || answer.Result.Code != sdk.SidecarCodeUnavailable {
@@ -686,7 +686,7 @@ func userTeam3ApproveMember(ctx context.Context, t testing.TB, approvals *sdk.Si
 		t.Fatalf("Ben's consented phone could not approve %s", name)
 	}
 	s12SdkResult(ctx, t, "approve "+name, func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 }
 

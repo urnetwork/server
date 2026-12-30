@@ -343,8 +343,8 @@ func TestE2eUserEnc6Refused(t *testing.T) {
 	})
 }
 
-// Sam's network's store is on an enclave. He stops and deletes one after the store moved home, which ends its device
-// first. The other keeps the store while it is stopped, and is deleted only with "delete the store too".
+// Sam's network's store is on an enclave. He stops and deletes one after the store moved home, and the other only with
+// "delete the store too". Each of these ends the machine's device first; a stop of the one that has the store ends nothing.
 func TestE2eUserEnc6Store(t *testing.T) {
 	runUserEnc6(t, "ENC-6 store", fault.Fs145AppStore, &userEnc6End{
 		admitted: []string{"indexer 1", "second 1"}, made: []string{"indexer 1", "second 1"}, deleted: []string{"indexer 1", "second 1"},
@@ -352,11 +352,10 @@ func TestE2eUserEnc6Store(t *testing.T) {
 			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop",
 			// the desktop takes the store from the indexer, whose device the stop then ends
 			"indexer_set by desktop", "indexer_set by desktop", "indexer_set by desktop", "sidecar_revoke by laptop",
-			// deleting the enclave ends its designation
+			// and its delete ends the network's mail computer, whose place the second takes, given up with the store on it
 			"indexer_set by laptop",
-			// the second indexer takes the first one's place, and is given up with the store on it
 			"sidecar_admit by laptop", "indexer_set by laptop", "indexer_set by desktop", "indexer_set by desktop",
-			"sidecar_revoke by laptop",
+			"sidecar_revoke by laptop", "indexer_set by laptop",
 		},
 		says: map[string][]string{"a delete": {sidecar.CloudCodeHoldsStore, "holds the network's store", "move it first"}},
 	})

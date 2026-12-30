@@ -148,9 +148,9 @@ func (self *himp9Dana) testRepair(ctx context.Context, t testing.TB) *userBot12R
 	if told := userBot10Told(t, script, 3); !strings.Contains(told, failure) || himp9Notes(t, script.request(t, 3)) != "" {
 		t.Errorf("the first failure came to the model as %q, want %q and no note", told, failure)
 	}
-	agent.finish(t)
-
+	// what the run learned may still be on its way to a slow store, and it goes on only while the agent is open
 	note := self.checkEntry(ctx, t, run, himp9Repair, failure, himp9Lesson)
+	agent.finish(t)
 	if note.Why != failure || note.PassedCheck != himp9Checked || note.Ambiguous {
 		t.Fatalf("the note keeps the evidence %q and %q, ambiguous %t", note.Why, note.PassedCheck, note.Ambiguous)
 	}
@@ -174,9 +174,9 @@ func (self *himp9Dana) testAtOnce(ctx context.Context, t testing.TB) {
 	userBot10Terminal(ctx, t, self.desk.laptop.cli, agent.Name(), prompt, want)
 	checkUserBot10End(t, agent.settled(t, 0), 0, want)
 	run := &userBot12Run{id: agent.Run().Id(), prompt: prompt}
-	agent.finish(t)
 
 	entry := self.checkEntry(ctx, t, run, himp9Success, want.Detail, "Verified 1 workspace files.\n"+path)
+	agent.finish(t)
 	if entry.PassedCheck != "" || len(entry.RepairSources) != 0 || entry.Ambiguous {
 		t.Fatalf("a check that passed at once left the evidence of a repair: %+v", entry)
 	}
@@ -241,13 +241,13 @@ func (self *himp9Dana) testAgain(ctx context.Context, t testing.TB, first *userB
 		agent.told("Check failed. Repair", userBot12Does(himp9Mend(t, "pears-mend"))),
 		agent.after("pears-mend", userBot12Said("The import path is mended.")))...)
 	run := self.ask(t, agent, prompt, himp9Checked)
-	agent.finish(t)
 	want := strings.Join([]string{first.prompt, failure, himp9Lesson, "Passing check: " + himp9Checked + " (seen once)"}, " ")
 	if notes := himp9Notes(t, script.request(t, 3)); notes != want {
 		t.Errorf("with the same failure the model got the notes %q, want %q", notes, want)
 	}
 
 	note := self.checkEntry(ctx, t, run, himp9Repair, failure, himp9Lesson)
+	agent.finish(t)
 	if note.PassedCheck != himp9Checked || note.Ambiguous {
 		t.Fatalf("the note seen again reads %+v", note)
 	}

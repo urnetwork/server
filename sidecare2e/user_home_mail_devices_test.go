@@ -76,7 +76,8 @@ func (self *userHome9) ur(t testing.TB, device *bwApp, args ...string) string {
 		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + instance, "TERM=dumb",
 	}
-	output, err := command.CombinedOutput()
+	output, err := caseTyped(command).CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("ur %v on the %s: %v\n%s", args, device.Name, err, output)
 	}

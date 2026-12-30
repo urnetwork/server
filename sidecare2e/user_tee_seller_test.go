@@ -48,8 +48,13 @@ func (self *userTeeWorld) addSeller(slug string, percent int64, weights string, 
 	model.OutputMicroUsdPerMillion = model.OutputMicroUsdPerMillion * percent / 100
 	model.CachedInputMicroUsdPerMillion = model.CachedInputMicroUsdPerMillion * percent / 100
 	seller := &userTeeOtherSeller{model: &model}
-	if seller.service, err = provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.seller.evidence, Slug: slug, ApiHost: "api." + slug + ".example", Models: []*computetest.FakeTeeModel{{
-		Model: &model, Weights: weights, BenchTasks: userTeeBenchTasks, BenchScore: &score, Instances: userTeeMachines(2),
+	machines := userTeeMachines(2)
+	if self.args.GpuModel != "" {
+		// as the picked seller's have
+		machines = userTeeOnGpus(slug, machines)
+	}
+	if seller.service, err = provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.seller.evidence, Slug: slug, ApiHost: "api." + slug + ".example", GpuModel: self.args.GpuModel, Models: []*computetest.FakeTeeModel{{
+		Model: &model, Weights: weights, BenchTasks: userTeeBenchTasks, BenchScore: &score, Instances: machines,
 	}}}); err != nil {
 		self.t.Fatal(err)
 	}

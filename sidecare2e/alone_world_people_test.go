@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -190,7 +191,7 @@ team_prices:
 			http.NotFound(w, r)
 			return
 		}
-		write(w, plan.subscription())
+		write(w, plan.subscription(r.URL.Query()))
 	})
 	mux.HandleFunc("GET /v1/invoices/{id}", func(w http.ResponseWriter, r *http.Request) {
 		plan := of(r.PathValue("id"))
@@ -219,7 +220,9 @@ func (self *aloneTeamPlan) invoiceId() string {
 	return "in" + strings.TrimPrefix(self.id, "sub")
 }
 
-func (self *aloneTeamPlan) subscription() map[string]any {
+// As a request with form asks for it. Once it is paid it names the Owner's card, from which our server knows the Team's country
+// (stripeSetBilledRegion): without one the Team counts as one of the EEA, where its agents get no model.
+func (self *aloneTeamPlan) subscription(form url.Values) map[string]any {
 	item := func(id string, priceId string, quantity int) any {
 		return map[string]any{"id": id + self.id, "object": "subscription_item", "quantity": quantity, "current_period_start": self.start.Unix(),
 			"current_period_end": self.end.Unix(), "price": map[string]any{"id": priceId, "object": "price", "unit_amount": aloneTeamCents, "currency": "usd"}}
@@ -228,8 +231,17 @@ func (self *aloneTeamPlan) subscription() map[string]any {
 	if 0 < self.seats {
 		items = append(items, item("si_further_", aloneTeamSeatPrice, self.seats))
 	}
-	return map[string]any{"id": self.id, "object": "subscription", "status": self.status, "customer": self.customerId, "metadata": self.metadata,
-		"current_period_start": self.start.Unix(), "current_period_end": self.end.Unix(), "latest_invoice": self.invoiceId(), "items": aloneList(items)}
+	shown := map[string]any{"id": self.id, "object": "subscription", "status": self.status, "customer": self.customerId, "metadata": self.metadata,
+		"current_period_start": self.start.Unix(), "current_period_end": self.end.Unix(), "latest_invoice": self.invoiceId(), "items": aloneList(items),
+		"default_payment_method": nil}
+	if self.status != "incomplete" {
+		shown["default_payment_method"] = "pm_" + self.id
+		if aloneExpands(form, "default_payment_method") {
+			shown["default_payment_method"] = map[string]any{"id": "pm_" + self.id, "object": "payment_method", "type": "card",
+				"card": map[string]any{"brand": "visa", "last4": "4242", "country": "US"}}
+		}
+	}
+	return shown
 }
 
 // The first invoice, for the short first period at its share of a month's price.
@@ -247,7 +259,7 @@ func (self *aloneTeamPlan) invoice() map[string]any {
 	}
 	return map[string]any{"id": self.invoiceId(), "object": "invoice", "status": "paid", "paid": true, "billing_reason": "subscription_create", "currency": "usd",
 		"amount_paid": cents, "total": cents, "created": self.start.Unix(), "customer": map[string]any{"id": self.customerId, "object": "customer"},
-		"subscription": self.subscription(), "lines": aloneList(lines)}
+		"subscription": self.subscription(nil), "lines": aloneList(lines)}
 }
 
 // The payment on the page that a Team's Owner opened has arrived: the company tells our server of it, signed, as it tells of

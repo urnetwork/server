@@ -188,6 +188,7 @@ func (self *maildns17Terminal) run(ctx context.Context, t testing.TB, args ...st
 	if command.ProcessState == nil {
 		t.Fatalf("ur %v did not run: %v", args, err)
 	}
+	casePrinted(command, string(output))
 	self.fix.closing.Screens().Showed(maildns17Laptop, "ur "+strings.Join(args, " "), string(output))
 	return string(output), command.ProcessState.ExitCode()
 }

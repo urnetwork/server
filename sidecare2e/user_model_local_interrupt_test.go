@@ -212,16 +212,15 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 
 		workspace := t.TempDir()
 		chat := openUserModelPhoneChatIn(ctx, t, phone, workspace, "sam-interrupted", userLocalModel)
-		workspace = agentFoldersParent(t, phone.Core())
 		closing.hearChat(t, "phone", chat.view)
 		runId := userModelRunId(t, phone.Core(), chat.agent)
 		closing.plant(userModelAsked, notePrompt, crashPrompt)
 		closing.plant("a note", note)
-		entries, err := agentFolders(workspace)
-		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		opened, err := userOneWorkspace(userWorkspaceParent(t, phone.Core()))
+		if err != nil {
 			t.Fatalf("the chat did not open one workspace: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(workspace, entries[0].Name(), "note.txt"), []byte(note), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(opened, "note.txt"), []byte(note), 0600); err != nil {
 			t.Fatal(err)
 		}
 		landed := stock.Disturb(t, world, 1, 2, userLostPush(1, vaultId))

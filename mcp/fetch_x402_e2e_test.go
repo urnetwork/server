@@ -478,6 +478,7 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connectAgent := func(networkId server.Id, userId server.Id) (*mcpsdk.ClientSession, func()) {
 			return connectFetchTestClient(t, ctx, stack, fetchTestClientOptions{
 				connect: func(serverUrl string, cleanupServer func()) *mcpsdk.ClientSession {
+					// minted here, by the signer that connectFetchTestClient installs
 					accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
 						UserId:    userId,
 						NetworkId: networkId,

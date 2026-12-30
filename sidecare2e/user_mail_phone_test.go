@@ -55,6 +55,8 @@ func TestE2eUserMail1Phone(t *testing.T) {
 			sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		// a receiver opens only behind the approval gate its app hosts
+		awaitAppGate(ctx, t, "Sam's phone", phone.app.Core())
 		awaitUserMailReceiver(ctx, t, phone.app)
 		coverage := awaitUserMailApp(ctx, t, phone.app).GetReceiverCoverage()
 		if coverage != sdk.SidecarReceiverCoverageForegroundOnly {
@@ -130,6 +132,8 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		phone.app = openPhone(t, phone)
 		s12SdkResult(ctx, t, "open Sam's app after the wake", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		// online comes before the app has read its configuration again, which the gate stands on
+		awaitAppGate(ctx, t, "Sam's reopened phone", phone.app.Core())
 		if err := <-attempt; err != nil {
 			if !offlineMailStartTlsRefused(err) {
 				t.Fatalf("the held session failed past STARTTLS: %v", err)

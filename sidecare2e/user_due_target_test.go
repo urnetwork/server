@@ -89,9 +89,9 @@ func TestE2eUserDue22Target(t *testing.T) {
 		closing.Plant(world.privacy, "DUE-22 plan goal", dueScoutGoal)
 		desk := laptop.openDesk(ctx, t, "due22-target")
 		desk.skipReview(ctx, t)
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
-		app.openSessions(ctx, t, laptop, desktop)
+		app.openSessions(ctx, t, desktop)
 		app.forgetTasks(t)
 		both := []*dueHostDevice{laptop, desktop}
 

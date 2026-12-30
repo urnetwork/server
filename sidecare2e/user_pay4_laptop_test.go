@@ -109,7 +109,7 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 			t.Fatalf("Dana's phone does not show %q for her answer: %+v", raise, shown)
 		}
 		s12SdkResult(ctx, t, "approve the raise on the phone", func(callback sdk.SidecarResultCallback) {
-			decideShownApproval(phoneApprovals, shown, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(phoneApprovals, shown, sdk.SidecarDecisionApprove, callback)
 		})
 		if err := phoneRecord.Flush(ctx); err != nil {
 			t.Fatal(err)

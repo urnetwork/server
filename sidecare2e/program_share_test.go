@@ -45,6 +45,8 @@ const (
 	programShareName         = "Shelf check"
 	programShareDescription  = "Counts the synthetic shelf and drafts a note."
 	programShareInstructions = "Count the synthetic shelf, canary-6f0b2d, and hand the count to the checker."
+	// what the phone's card says of a share for any account
+	programShareAnyoneLine = "Anyone signed in with a URnetwork account, in any network, sees the graph and the file"
 )
 
 // One of the member's desktops, which serves their shares while server is set.
@@ -53,45 +55,6 @@ type programShareDesktop struct {
 	// The SHA-256 of its own TLS key, which tells a visitor's connection which desktop answered.
 	spkiSha256 []byte
 	server     *sidecar.ProgramShareServer
-}
-
-// What ur daemon's method answers to the params that ur sends for the person at desktop. Whose program it is a computer
-// with no app reads over its daemon's own follower, which only the daemon's methods take (sidecar's member_team_scope.go):
-// the component asked beside them is refused as "program vault unavailable".
-func (self *programShareDesktop) asks(ctx context.Context, name string, params any) (any, error) {
-	encoded, err := json.Marshal(params)
-	if err != nil {
-		return nil, err
-	}
-	methods := sidecar.NewDaemonProgramShareMethods(&sidecar.DaemonProgramShareArgs{
-		Shares: func(ctx context.Context, call *sidecar.DaemonCall, network string) (*sidecar.ProgramShares, error) {
-			return self.device.Sidecar().ProgramShares()
-		},
-		HarnessAncestor: func(ctx context.Context, call *sidecar.DaemonCall) bool { return false },
-	})
-	index := slices.IndexFunc(methods, func(method *sidecar.DaemonMethod) bool { return method.Name == name })
-	if index < 0 {
-		return nil, fmt.Errorf("ur daemon has no method %s", name)
-	}
-	return methods[index].Handler(ctx, &sidecar.DaemonCall{Hello: &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl}, Params: encoded, Confirmed: true})
-}
-
-// The share sheet of a program for audience, "" for the one that its person picks nothing for.
-func (self *programShareDesktop) review(ctx context.Context, programId sidecar.Id, audience string) (*sidecar.ProgramShareReview, error) {
-	answer, err := self.asks(ctx, sidecar.DaemonMethodProgramShareReview, &sidecar.DaemonProgramShareReviewParams{Program: programId.String(), Audience: audience})
-	if err != nil {
-		return nil, err
-	}
-	return answer.(*sidecar.ProgramShareReview), nil
-}
-
-// Shares what the sheet reviewId showed, or asks the person's phone for it.
-func (self *programShareDesktop) share(ctx context.Context, reviewId string) (*sidecar.ProgramShareResult, error) {
-	answer, err := self.asks(ctx, sidecar.DaemonMethodProgramShare, &sidecar.DaemonProgramShareParams{Review: reviewId})
-	if err != nil {
-		return nil, err
-	}
-	return answer.(*sidecar.ProgramShareResult), nil
 }
 
 // The member's two desktops and their phone, on a verified network whose names the edge serves.
@@ -108,6 +71,25 @@ type programShareWorld struct {
 	// The one share's page: https://<host> and /<share id>.
 	origin string
 	page   string
+	// The person's app on the first desktop, nil before the first use: see app.
+	programs *sdk.SidecarPrograms
+}
+
+// The person's app on the first desktop, open on that computer's ur daemon, where they share a program and export one: the
+// computer's own core holds no replica of its member's, whose place in the network the daemon tells for it.
+func (self *programShareWorld) app(ctx context.Context, t testing.TB) *sdk.SidecarPrograms {
+	t.Helper()
+	if self.programs == nil {
+		self.open(t, newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "share", self.desktops[0].device.Sidecar()))
+	}
+	return self.programs
+}
+
+// app's, over a desktop that is open already.
+func (self *programShareWorld) open(t testing.TB, desktop *userReviewTerminal) {
+	t.Helper()
+	desktop.serve(t, sidecar.ProgramShareDaemonMethods(desktop.daemon), sidecar.ProgramExportDaemonMethods(desktop.daemon))
+	self.programs = desktop.app.Programs()
 }
 
 // Runs body on a share world of its own, whose desktops know one model.
@@ -361,8 +343,7 @@ func (self *programShareWorld) orderCertificates(ctx context.Context, t testing.
 // Saves the program on the first desktop and shares it: the person's review there, and their approval on the phone.
 func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sidecar.Program, *sidecar.ProgramShareReview) {
 	t.Helper()
-	desktop := self.desktops[0]
-	core := desktop.device.Sidecar()
+	core := self.desktops[0].device.Sidecar()
 	agent := func(name, role string) sidecar.ProgramAgent {
 		return sidecar.ProgramAgent{Role: role, Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: irevWorker,
 			Instructions: programShareInstructions, Tools: []string{"read"}, SingleAttempt: true}}
@@ -384,18 +365,19 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := desktop.review(ctx, program.Id, sidecar.ProgramShareAudienceNameAnyone)
-	if err != nil {
-		t.Fatalf("review the share: %v", err)
-	}
+	app := self.app(ctx, t)
+	// its visitors are of other networks, so the person picks any account, where a share is for the network's members alone
+	raw, err := app.ReviewShare(program.Id.String(), `{"audience":"anyone"}`)
+	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	link, err := url.Parse(review.Link)
 	if err != nil || link.Scheme != "https" || !strings.HasPrefix(link.Host, "programs-") || !strings.HasSuffix(link.Host, "."+userStoreLabelRoot) ||
 		link.Path != "/"+review.ShareId || review.Audience != sidecar.ProgramShareAudienceNameAnyone || review.History || len(review.Agents) != len(program.Agents) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
-	pending, err := desktop.share(ctx, review.ReviewId)
-	if err != nil || pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
-		t.Fatalf("the share did not wait for the person: %+v, %v", pending, err)
+	raw, err = app.Share(review.ReviewId)
+	pending := userReviewJson[sidecar.ProgramShareResult](t, raw, err)
+	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
+		t.Fatalf("the share did not wait for the person: %+v", pending)
 	}
 	if active, err := shares.Shares(ctx, program.Id); err != nil || len(active) != 0 {
 		t.Fatalf("%d active shares before the approval, %v", len(active), err)
@@ -407,16 +389,15 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 		t.Fatal(err)
 	}
 	shown := self.desk.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	audience := "Anyone signed in with a URnetwork account, in any network, sees the graph and the file"
-	for _, want := range []string{review.Link, audience} {
+	for _, want := range []string{review.Link, programShareAnyoneLine} {
 		if !strings.Contains(shown.Text, want) {
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
-	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, audience)
-	shared, err := desktop.share(ctx, review.ReviewId)
-	if err != nil || shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
-		t.Fatalf("the approved share: %+v, %v", shared, err)
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, programShareAnyoneLine)
+	raw, err = app.Share(review.ReviewId)
+	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
+		t.Fatalf("the approved share: %+v", shared)
 	}
 	if err := self.desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -32,10 +33,17 @@ func TestPurgeLoadDeletesEachObjectItsAllowanceAfterItsPut(t *testing.T) {
 	settings := testPurgeLoadSettings()
 	prefix := "filecluster-bench/0123456789abcdef/"
 	var counts *PurgeLoadCounts
-	runOnClock(t, clock, 50*time.Millisecond, func() {
+	var left, after []*sidecar.BlobInfo
+	var err error
+	advanceUntil(t, clock, 50*time.Millisecond, func() {
 		counts = runPurgeLoad(context.Background(), queuedClock{FakeClock: clock}, segment, true, settings, 10*time.Second, func(n int64) string {
 			return fmt.Sprintf("%su%012d", prefix, n)
 		}, nil, &benchNotes{})
+		left, _, err = segment.List(context.Background(), prefix, "", 1000)
+		// the window ended: a later clock deletes nothing more
+		clock.Advance(time.Minute)
+		time.Sleep(time.Minute)
+		after, _, _ = segment.List(context.Background(), prefix, "", 1000)
 	})
 	if counts.Puts != 100 || counts.Failed != 0 || counts.OfferedPutsPerSecond != 10 {
 		t.Fatalf("counts %+v", counts)
@@ -45,13 +53,10 @@ func TestPurgeLoadDeletesEachObjectItsAllowanceAfterItsPut(t *testing.T) {
 	if counts.Deletes < 70 || counts.Puts < counts.Deletes || counts.Heads != 2*counts.Deletes {
 		t.Fatalf("counts %+v", counts)
 	}
-	left, _, err := segment.List(context.Background(), prefix, "", 1000)
 	if err != nil || int64(len(left)) != counts.Puts-counts.Deletes {
 		t.Fatalf("%d objects left after %d puts and %d deletes: %v", len(left), counts.Puts, counts.Deletes, err)
 	}
-	// the window ended: a later clock deletes nothing more
-	clock.Advance(time.Minute)
-	if after, _, _ := segment.List(context.Background(), prefix, "", 1000); len(after) != len(left) {
+	if len(after) != len(left) {
 		t.Fatalf("%d objects after the window, %d at its end", len(after), len(left))
 	}
 	// its rates' shares: 4 chunks of 2 KiB and 6 shards of 512 B a second, by each arrival's place in its second
@@ -96,7 +101,7 @@ func TestHddM10RunsTheMixWithPurgesBesideIt(t *testing.T) {
 	admission := &fakeHddAdmission{}
 	measurement := &HddMeasurement{RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}, Bucket: "sidecar-m10-scratch"}
 	var runErr error
-	runOnClock(t, clock, 50*time.Millisecond, func() {
+	advanceUntil(t, clock, 50*time.Millisecond, func() {
 		runErr = RunHddM10(context.Background(), target, settings, "filecluster-bench/0123456789abcdef/", 1000000,
 			func(ctx context.Context, capacityOps int64) (hddAdmitter, error) { return admission, nil }, measurement)
 	})
@@ -175,7 +180,7 @@ func TestTrashM10RunsSlotPurgesBesideTheOverwrites(t *testing.T) {
 	settings.Purges.Allowance = time.Second
 	measurement := &TrashMeasurement{SweepInterval: 30 * time.Second, RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
 	var runErr error
-	runOnClock(t, clock, 100*time.Millisecond, func() {
+	advanceUntil(t, clock, 100*time.Millisecond, func() {
 		runErr = RunTrash(context.Background(), target, trash, settings, "filecluster-bench/0123456789abcdef/", measurement)
 	})
 	if runErr != nil {

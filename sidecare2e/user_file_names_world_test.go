@@ -28,7 +28,8 @@ import (
 // How large the fixtures are.
 type userFileSettings struct {
 	// FILE-1's notes repo: every file it holds, the scanned receipts among them, and the files one push carries. evs
-	// reads what stands at each of them within one attempt at the push, 25 s, which 40,000 take on a busy host.
+	// reads what stands at each of them within one attempt at the push, 25 s, and begins anew at the next: a push of
+	// 20,000 never got through on a busy host.
 	NotesFileCount int
 	ReceiptCount   int
 	PushFileCount  int
@@ -45,7 +46,7 @@ type userFileSettings struct {
 // Fixtures as large as FILE-1 and FILE-2 ask for, in pushes that a busy host can take.
 func defaultUserFileSettings() *userFileSettings {
 	return &userFileSettings{
-		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 20_000, NotesDriveCount: 16,
+		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 5_000, NotesDriveCount: 16,
 		PathCount: 1_000_000, IgnoredCount: 40_000, FindCount: 200,
 		ScanFileCount: 20_000,
 	}

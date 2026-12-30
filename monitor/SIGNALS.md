@@ -55402,7 +55402,7 @@ Classes:
   partial refund or a dispute won with an adjustment, review a flagged store
   purchase or a refused payer, and find what made a payment no checkout of ours
   made. A detached card, a closed network's refund or a pay as you go setup that
-  came too late needs nothing more.
+  could not be used, whose page says why, needs nothing more.
 - `compute-broker-route-fault` **WARN** (`refusal_code`, `hijack_route`,
   `stream_route`, `stream_deadline`): a broker route answered in a way its row
   does not allow. The request was refused whole. It is a fault of the release,

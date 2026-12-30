@@ -335,11 +335,10 @@ func (self *userPickBench) run(ctx context.Context, fixture harnessbench.TagFixt
 		return none, err
 	}
 	defer agent.Close()
-	entries, err := agentFolders(host.parent)
-	if err != nil || len(entries) != 1 {
-		return none, fmt.Errorf("the run has %d workspaces: %v", len(entries), err)
+	workspace, err := userOneWorkspace(host.parent)
+	if err != nil {
+		return none, fmt.Errorf("the run has %w", err)
 	}
-	workspace := filepath.Join(host.parent, entries[0].Name())
 	for path, text := range task.Files {
 		if err := os.WriteFile(filepath.Join(workspace, path), []byte(text), 0o600); err != nil {
 			return none, err

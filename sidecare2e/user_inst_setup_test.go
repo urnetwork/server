@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -157,6 +158,27 @@ func inst9Admin(t testing.TB, team *WorldTeam) *WorldTeamMember {
 	return nil
 }
 
+// The names of the Team's devices in its record, less those of the person who joins in the case.
+func inst9DeviceNames(team *WorldTeam, ben *userSdkPhone) map[sidecar.Id]string {
+	names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone"}
+	for _, member := range team.Members() {
+		for _, device := range member.Devices() {
+			names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
+		}
+	}
+	return names
+}
+
+// What the Team's devices signed where Sam accepted the invitation that Ben's phone made, and Ben's phone then let his
+// first device in (inst9Acme).
+func inst9Statements() []string {
+	return []string{
+		"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
+		"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone",
+		"member_admit by acme's first device", "sidecar_admit by Ben's phone",
+	}
+}
+
 // A person's own side of the world: their session, which root signs in, in the Team's network.
 func inst9Side(world *inst7World, team *WorldTeam, root string) *userVariantWorld {
 	side := *world.userVariantWorld
@@ -250,20 +272,12 @@ func TestE2eUserInst9(t *testing.T) {
 		if after := desktop.script(ctx, t, "install", userFlCodex, "--dry-run"); after.code != 0 || strings.Contains(after.stdout+after.stderr, "is not known here") {
 			t.Fatalf("an admitted desktop still can't read acme's rule: %+v", after)
 		}
-		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", desktop.Binding.SidecarId: "Sam's desktop"}
-		for _, member := range team.Members() {
-			for _, device := range member.Devices() {
-				names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
-			}
-		}
+		names := inst9DeviceNames(team, ben)
+		names[desktop.Binding.SidecarId] = "Sam's desktop"
 		world.others = append(world.others, &caseNetwork{
 			network: side.Network, client: ben.app.Core().ConfigFollower().Client(), deviceNames: names,
-			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements: []string{
-				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
-				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone",
-				"member_admit by acme's first device", "sidecar_admit by Ben's phone",
-			},
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: inst9Statements(),
 		})
 
 		// Also: ur install's options are ur install's.
@@ -287,8 +301,13 @@ func acceptInst9Invitation(ctx context.Context, t testing.TB, desktop *inst7Lapt
 	t.Helper()
 	address := desktop.openedAddress(ctx, t)
 	bearer, secret, found := strings.Cut(link, "#")
-	if !found || strings.Contains(address, bearer) || strings.Contains(address, secret) {
-		t.Fatal("the address that ur opens the browser on holds a part of the invitation's link")
+	if !found {
+		t.Fatal("the invitation's link has no half after the #")
+	}
+	for _, half := range []string{bearer, secret} {
+		if half == "" || strings.Contains(address, half) || strings.Contains(address, url.QueryEscape(half)) {
+			t.Fatal("the address that ur opens the browser on holds a part of the invitation's link")
+		}
 	}
 	var asked oauth.ConsentResult
 	site1LoginCall(t, ctx, desktop.world.World.T3().Api(), http.MethodPost, "/oauth/consent", "Bearer "+credential, userCommandConsentRequest(t, address), &asked)
@@ -421,6 +440,9 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		if request.SafetyNumber != number {
 			t.Fatalf("Ben's phone shows the number %s and Sam's desktop %s", request.SafetyNumber, number)
 		}
+		if request.MemberId == nil || !bytes.Equal(request.MemberId.Bytes(), memberId.Bytes()) {
+			t.Fatalf("the request of Sam's desktop names the member %v, not the one the invitation made him, %s", request.MemberId, memberId)
+		}
 		world.closing.Screens().Showed("Ben's phone", "the request of Sam's desktop", request.SafetyNumber)
 		world.closing.Screens().Says("Ben's phone", "the request of Sam's desktop", number)
 		client := ben.app.Core().ConfigFollower().Client()
@@ -459,12 +481,8 @@ func TestE2eUserInst9Invite(t *testing.T) {
 			}
 		}
 
-		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", desktop.Binding.SidecarId: "Sam's desktop"}
-		for _, member := range team.Members() {
-			for _, device := range member.Devices() {
-				names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
-			}
-		}
+		names := inst9DeviceNames(team, ben)
+		names[desktop.Binding.SidecarId] = "Sam's desktop"
 		world.others = append(world.others, &caseNetwork{
 			network: side.Network, client: client, deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{

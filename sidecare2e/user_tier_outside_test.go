@@ -50,6 +50,11 @@ type userTierSearch struct {
 func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	t := self.t
 	t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	passUserSearchGate(t, ctx, db, self.broker.clock.Now())
 	base, err := computetest.NewFakeBase(&computetest.FakeBaseArgs{Clock: self.broker.clock, Seed: t.Name()})
 	if err != nil {
 		t.Fatal(err)
@@ -83,19 +88,6 @@ func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 			Payer: sidecar.WebSearchAddress(computetest.NewFakeEvmKey(t.Name(), "search payer").Address()), SignerKey: signer.PublicKey(),
 		},
 		section: &protocol.InferCatalogSection{Name: computeservice.ComputeSearchCatalogSectionName, Body: body},
-	}
-	// its gate's pass, as an operator records it: until then the broker takes no search for it (decision 1498)
-	db, err := self.env.Db()
-	if err != nil {
-		t.Fatal(err)
-	}
-	gate, known := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdParallel)
-	if !known {
-		t.Fatal("the search engine has no gate")
-	}
-	if _, err := computeservice.NewComputeProviderStore(db, self.broker.settings.Providers).RecordGate(ctx, computeservice.ComputeProviderIdParallel,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator"}, self.broker.clock.Now()); err != nil {
-		t.Fatalf("open the search engine: %v", err)
 	}
 	t.Cleanup(installWorldSearchTerms(self.settings, "Synthetic web search terms."))
 	self.sections = append(self.sections, search.section)

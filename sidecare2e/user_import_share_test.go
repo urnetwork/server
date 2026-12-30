@@ -76,9 +76,10 @@ func (self *userImportShareHost) EnclaveOffer(ctx context.Context, size string) 
 }
 
 // Dana shares her import of a link, kind 28, from her desktop's app, with a line of her own on it. Its page says the
-// import's name and that line to anyone with the link, and no more, a credential she typed there gone from it; the file is
-// a signed-in receiver's, holds the reference alone, without her line, and reviews to the values Dana chose. The import is
-// stored by the owner's own writer, since no desktop can Get one yet. A featured one is never shared (QD-2209).
+// import's name and that line to anyone with the link, and no more, a credential she typed there gone from it; a
+// signed-in receiver sees the source and the commit, and the file is theirs. It holds the reference alone, without her
+// line, and reviews to the values Dana chose. The import is stored by the owner's own writer, since no desktop can Get
+// one yet. A featured one is never shared (QD-2209).
 func TestE2eImp3Share(t *testing.T) {
 	pack, err := computetest.NewFakePack(computetest.FakePackDocs, &computetest.FakePackArgs{Markers: t.TempDir()})
 	if err != nil {
@@ -139,13 +140,18 @@ func TestE2eImp3Share(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import's page: status %d", response.StatusCode)
 		}
-		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "Sign in with URnetwork"} {
+		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "Sign in with URnetwork</a> to see where it comes from and to import it."} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import's page lacks %q:\n%s", want, page)
 			}
 		}
-		// an import is its reference alone, which has no agents of its own to count
-		private := map[string]string{"its enclave": enclave.String(), "its snapshot": snapshot.String(), "a count of agents": "<dt>Agents</dt>"}
+		// an import has no agents of its own to count, and where it comes from is a signed-in visitor's
+		for _, more := range []string{"<dt>Agents</dt>", fields.Source, fields.Commit} {
+			if strings.Contains(string(page), more) {
+				t.Fatalf("the shared import's page says %q to anyone with the link", more)
+			}
+		}
+		private := map[string]string{"its enclave": enclave.String(), "its snapshot": snapshot.String()}
 		for name, value := range private {
 			if strings.Contains(string(page), value) {
 				t.Fatalf("the page shows %s", name)
@@ -161,8 +167,7 @@ func TestE2eImp3Share(t *testing.T) {
 		if response, page = sam.open(ctx, t, shares.page+"/graph"); response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import, signed in: status %d", response.StatusCode)
 		}
-		// where an import comes from; the harness and the model it was got with are in its review
-		for _, want := range []string{program.Name, fields.Source, fields.Commit, "Import", "Download"} {
+		for _, want := range []string{program.Name, "Where it comes from", fields.Source, fields.Commit, "Import", "Download"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import, signed in, lacks %q", want)
 			}

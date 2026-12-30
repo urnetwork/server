@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -268,7 +267,8 @@ func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) 
 	if left := self.page.Remote(ctx, t, "chat", "unmanage", view, map[string]any{}); left == nil {
 		t.Errorf("the page does not let the laptop go: %s", self.page.diagnosis())
 	}
-	revoking := laptop.Revoke(ctx, t, self.pageId.String(), time.Time{})
+	revoking := laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+	revoking.AnswerOrdinaryRemoval()
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()

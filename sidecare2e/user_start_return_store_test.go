@@ -301,7 +301,7 @@ func (self *userOffComputer) joinNas(ctx context.Context, t testing.TB) {
 	self.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
-// Switches the NAS on again.
+// Switches the NAS on again, whose key file opens its keychain whatever the laptop's pass became.
 func (self *userOffWorld) startNas(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.Nas.EndSpawned(ctx, t)

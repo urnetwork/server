@@ -263,7 +263,7 @@ func checkUserTeeAgentWrites(ctx context.Context, world *userTeeWorld, dana *use
 	if err := command.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if userPersonOnlyRefusals(output.String()) == 0 || strings.Contains(output.String(), "ur ended with 0") {
+	if !strings.Contains(output.String(), sidecar.ErrDaemonMethodPersonOnly.Error()) || strings.Contains(output.String(), "ur ended with 0") {
 		t.Fatalf("an agent's ur models set was not refused:\n%s", output.String())
 	}
 

@@ -45,7 +45,7 @@ full stack - sidecare2e TestE2eHostsVerifyServiceTokensUnderTheirInjectedKeys
 full stack - sidecare2e TestE2eEvsConcurrency
 full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2eGkmConcurrencySecondDevice TestE2eGkmConcurrencyExactRaceHoldsEachRotatorToWhatItRacedFor
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
-full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
+full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeNeverDirect TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
 full stack - sidecare2e TestE2eOutsidePartiesMailReports tags=sidecar_testhooks
 full stack - sidecare2e TestE2eDnsCertsConcurrency
@@ -75,7 +75,7 @@ full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture T
 # Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 full stack - sidecare2e TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime TestUserBot3TalkerAnswersEachMessageOnce TestUserFindOwnPassIsToldFromASearch tags=sidecar_testhooks
 # What the programs of the sdk's one-app journeys (cgo/alone) are built with is what their server signs with.
-full stack - sidecare2e TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
+full stack - sidecare2e TestAloneHomeOfACaller TestAloneDoorNamesSupportAsTheExchangeDoes TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
 # Not scheduled: TestAloneWorld, for it is the server that the sdk's one-app journeys (cgo/alone) start for themselves.
 # Not scheduled: TestAloneReleasePolicy, for it writes the policy that the journeys' programs are built with, and checks nothing.
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantLogQuestionIsToldByItsKind TestUserVariantPathNamesNoId tags=sidecar_testhooks
@@ -124,7 +124,7 @@ nightly stack - sidecare2e TestE2eTerminalMailInsideTheNetworkOnCommunity TestE2
 nightly stack - sidecare2e TestE2eTerminalMailWithTheInternetOnCommunity TestE2eTerminalMailWithTheInternetOnPro TestE2eTerminalMailWithTheInternetAndANameOnCommunity tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
-full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitTakesASpareKey TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
+full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
 full stack - sidecare2e TestE2eReleaseKitChecksRootsCopyAgain TestE2eReleaseKitCopiesNoFileALinkNames TestE2eReleaseKitGoesBack TestE2eReleaseKitBoundsEveryDownload TestE2eReleaseKitAsksAtATerminal TestE2eReleaseKitLeavesOthersAlone TestE2eReleaseKitGoesThroughAProxy
 full stack - sidecare2e TestE2eCaseAuthKeysAreHeldWithNoSharedClose
 full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHeaders TestSitePageModelManifest TestUserOpenEditor tags=sidecar_testhooks
@@ -399,8 +399,7 @@ user stack default sidecare2e TestE2eUserEnc3Held
 user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc3MailboxKeys
 user stack default sidecare2e TestE2eUserEnc3Unconsented
-# Not scheduled: TestE2eUserEnc4, for the broker takes one enclave provider, no offer has a volume that outlives a restart, and no app has a balance countdown. The test below holds the rest.
-user stack default sidecare2e TestE2eUserEnc4Indexer
+user stack default sidecare2e TestE2eUserEnc4
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
@@ -585,7 +584,7 @@ user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserSite2, for ur.io's page runs no model of its own yet (DESIGN-COMPUTE.md 6.5, CO-47, CO-49).
+# Not scheduled: TestE2eUserSite2, for a model in the browser comes after version 1 (CO-145; DESIGN-COMPUTE.md 6.5).
 user stack node sidecare2e TestE2eUserSite2Download
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
@@ -621,6 +620,8 @@ user stack store sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome11 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHome12 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome13 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome13LostHolder tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserLife2
 user stack hosted sidecare2e TestE2eUserLife1RepeatOffence
 user stack hosted sidecare2e TestE2eUserLife1RoleMailbox
@@ -792,8 +793,7 @@ user stack default sidecare2e TestE2eUserTier11
 # Not scheduled: TestE2eUserTier12, for its bounds are an optimized build's: TestE2eTier12 above runs the same workload, and e2e run --optimized this one.
 user stack default sidecare2e TestE2eUserTier12Setup
 user stack default sidecare2e TestE2eUserTier13
-user stack default sidecare2e TestE2eUserTier14Open
-# Not scheduled: TestE2eUserTier14, for no push or wake carries compute_needed to a closed app; the design has to add one first (DESIGN.md 18.7).
+user stack default sidecare2e TestE2eUserTier14
 user stack default sidecare2e TestE2eUserTier15
 user stack default sidecare2e TestE2eUserCache7
 user stack default sidecare2e TestE2eUserCache7Messages
@@ -929,8 +929,7 @@ user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
 user stack default sidecare2e TestE2eUserImp5
 user stack default sidecare2e TestE2eUserImp5StartsAgain
-# Not scheduled: TestE2eUserImp6, for no release has a gateway installer for Grok Build, GitHub Copilot CLI or Antigravity.
-user stack default sidecare2e TestE2eUserImp6Gateway
+user stack default sidecare2e TestE2eUserImp6
 user stack default sidecare2e TestE2eUserImp7
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9
@@ -962,9 +961,9 @@ user stack default sidecare2e TestE2eUserTee4
 user stack default sidecare2e TestE2eUserTee5
 # Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for no build has an approved reader of a seller's prices, without which no run starts at another verified seller (QD-2130, CO-145).
 user stack default sidecare2e TestE2eUserTee11
-# Not scheduled: TestE2eUserTee11VbiosFloor, for no machine with GPUs passes in any build (QD-2142). TestE2eUserTee11 holds the uncovered machines.
-# Not scheduled: TestE2eUserTee11GpuBehindTwoHosts, for no machine with GPUs passes in any build (QD-2142).
-# Not scheduled: TestE2eUserTee11Ppcie, for no machine with GPUs passes in any build (QD-2142), and nothing measures a machine's topology.
+user stack default sidecare2e TestE2eUserTee11VbiosFloor
+user stack default sidecare2e TestE2eUserTee11GpuBehindTwoHosts
+# Not scheduled: TestE2eUserTee11Ppcie, for a machine with eight GPUs passes in no build, since nothing measures their mode (QD-2142). TestE2eUserTee11 holds the refusal and what the picker says.
 user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee12Custodian
 user stack default sidecare2e TestE2eUserTee13
@@ -1084,9 +1083,9 @@ user stack default sidecare2e TestE2eUserInst22Team tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst24 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst25 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserInst26Repair, for only a prefix write rule makes a mirror ignore a path, and those rules come after launch (owner decision 586, QD-1032).
 user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst26Repair tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23Gateway
 user stack node sidecare2e TestE2eUserInst20
@@ -1218,6 +1217,7 @@ user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserScrub10 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScrub10BotAtUrIo tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
@@ -1239,18 +1239,14 @@ user stack default sidecare2e TestE2eUserHuman3
 user stack default sidecare2e TestE2eUserHuman4
 user stack default sidecare2e TestE2eUserHuman5
 user stack default sidecare2e TestE2eUserHuman5EnclaveExec
-# Not scheduled: TestE2eUserHuman6, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman6
 user stack default sidecare2e TestE2eUserHuman6OwnShell
-user stack default sidecare2e TestE2eUserHuman6UrBash
-# Not scheduled: TestE2eUserHuman7, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman7
 user stack default sidecare2e TestE2eUserHuman7Presence
-user stack default sidecare2e TestE2eUserHuman7Console
 user stack default sidecare2e TestE2eUserHuman8
-# Not scheduled: TestE2eUserHuman9, for an enclave's run cannot ask on the person's phone for a stand-in yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman9
 user stack default sidecare2e TestE2eUserHuman9Unattended
-user stack default sidecare2e TestE2eUserHuman9Schedule
-# Not scheduled: TestE2eUserHuman10, for an enclave's bash has no dialog yet (QD-2000). The tests below hold the rest.
-user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserHuman10
 user stack default sidecare2e TestE2eUserHuman10Lures
 user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserHuman10AttachedRecord

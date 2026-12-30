@@ -472,21 +472,21 @@ func TestE2eUserDec4(t *testing.T) {
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
 			t.Errorf("a refused Unsubscribe left %d requests for Ana", pending.Len())
 		}
-		// the call of an app that would come back for its approval asks Ana as any act does, and her no ends it
+		// the call that comes back for its approval asks her too, and sends nothing once she declined
 		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		plain := readUserDecInbox(t, "an Unsubscribe that comes back for its approval", answer, err)
-		if !plain.Ok || plain.Unsubscribe == nil || plain.Unsubscribe.State != "pending" || plain.Unsubscribe.ApprovalId == "" {
-			t.Fatalf("an Unsubscribe that comes back for its approval answered %s", answer)
+		asked := readUserDecInbox(t, "an Unsubscribe that waits for nobody", answer, err)
+		if !asked.Ok || asked.Unsubscribe == nil || asked.Unsubscribe.State != "pending" || asked.Unsubscribe.ApprovalId == "" {
+			t.Fatalf("an Unsubscribe that waits for nobody answered %s", answer)
 		}
-		declined := ana.decline(ctx, t, "phone", phone.app, &casePersonCard{
+		// a yes would send nothing by itself, as the app comes back for it, so her card does not say that approving sends it
+		if declined := ana.decline(ctx, t, "phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest"},
-		})
-		if declined.ApprovalId.String() != plain.Unsubscribe.ApprovalId || strings.Contains(declined.Text, "Approving sends this request.") {
-			t.Errorf("for the request %s of an app that comes back Ana read the card %s: %s", plain.Unsubscribe.ApprovalId, declined.ApprovalId, declined.Text)
+		}); declined.ApprovalId.String() != asked.Unsubscribe.ApprovalId || strings.Contains(declined.Text, "Approving sends this request.") {
+			t.Errorf("for the request %s of an app that comes back Ana read the card %s: %s", asked.Unsubscribe.ApprovalId, declined.ApprovalId, declined.Text)
 		}
 		tapped := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id)
 		approvalId := tapped.request(ctx, t, "the signed list's Unsubscribe")
-		if approvalId == plain.Unsubscribe.ApprovalId {
+		if approvalId == asked.Unsubscribe.ApprovalId {
 			t.Errorf("the tap asks Ana again by the request %s that she declined", approvalId)
 		}
 		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
@@ -901,7 +901,7 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		userVariantCleanup(t, func() { phone.close(t) })
 		userFindAdmitPhone(ctx, t, ana.Owner(), phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
-		gate := awaitUserAppGate(ctx, t, phone.app.Core())
+		gate := awaitAppGate(ctx, t, "Ana's phone", phone.app.Core())
 		(&userHumanWorld{phone: phone, owner: ana.Owner(), person: face}).registerPresence(ctx, t)
 		person := newCasePerson(closing, "ana", nil)
 		inbox := phone.app.GetMail().Inbox()

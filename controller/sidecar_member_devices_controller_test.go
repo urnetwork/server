@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,11 +78,8 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "waiting-device", session.ByJwt{})
+		holdTestNetworkLog(t, ctx, networkId)
 		userId := root.ByJwt.UserId
-		// a free network keeps its own log (owner decision 1493), but one whose log api holds already
-		if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
-			t.Fatal(err)
-		}
 		phoneKeys, phoneSession := newBoundAppSidecarForTest(t, ctx, root, "phone")
 
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(phoneKeys.sidecarId))
@@ -132,6 +130,21 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 		if core, _ := readSidecarCoreForTest(t, phoneSession); len(core.MemberDevices) != 1 {
 			t.Errorf("a device enrolled with an auth key is not named: %+v", core.MemberDevices)
 		}
+
+		// a person may have only a browser, which came in long ago: it is prompted as the phone was
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET source_client_id = NULL WHERE client_id = $1`, *phoneSession.ByJwt.ClientId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE sidecar_identity SET create_time = create_time - interval '60 days' WHERE sidecar_id = $1`, phoneKeys.sidecarId))
+		})
+		before = uint64(server.NowUtc().UnixMicro())
+		tabletKeys, _ := newBoundAppSidecarForTest(t, ctx, root, "tablet")
+		core, version = readSidecarCoreForTest(t, phoneSession)
+		if !slices.ContainsFunc(core.MemberDevices, func(device *SidecarSyncCoreDeviceResult) bool { return device.SidecarId == tabletKeys.sidecarId }) {
+			t.Errorf("a browser is named %+v, not the tablet", core.MemberDevices)
+		}
+		if _, again := readSidecarCoreForTest(t, phoneSession); version < before || again != version {
+			t.Errorf("the tablet's binding prompted no browser: %d then %d, bound after %d", version, again, before)
+		}
 	})
 }
 
@@ -149,9 +162,7 @@ func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
 			`,
 		} {
 			networkId, root := newAdminRefusedClaimNetwork(t, ctx, strings.ReplaceAll(name, " ", "-"), session.ByJwt{})
-			if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
-				t.Fatal(err)
-			}
+			holdTestNetworkLog(t, ctx, networkId)
 			keys, deviceSession := newBoundAppSidecarForTest(t, ctx, root, "device")
 			world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(root.ByJwt.UserId), sidecar.Id(keys.sidecarId))
 			installTestConfigLogSequencer(t, world.Clock())
@@ -215,12 +226,12 @@ func TestAPromptReachesThePhoneBeforeTheBrowsers(t *testing.T) {
 		}
 		settings := model.DefaultSidecarMemberDevicesSettings()
 		settings.ReadDeviceCount = 2
-		devices, err := model.GetSidecarMemberDevices(ctx, settings, networkId, &model.SidecarMemberDevicesOf{MemberId: root.ByJwt.UserId, Told: true}, server.NowUtc())
+		devices, err := model.GetSidecarMemberDevices(ctx, settings, networkId, &model.SidecarMemberDevicesOf{MemberId: root.ByJwt.UserId, Prompted: true}, server.NowUtc())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(devices) != 2 || devices[0].SidecarId != phoneKeys.sidecarId || devices[1].SidecarId != newest {
-			t.Errorf("told are %d devices, not the phone %s and the newest browser %s: %+v", len(devices), phoneKeys.sidecarId, newest, devices)
+			t.Errorf("prompted are %d devices, not the phone %s and the newest browser %s: %+v", len(devices), phoneKeys.sidecarId, newest, devices)
 		}
 	})
 }
@@ -257,13 +268,8 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 		}
 		teamId := *created.NetworkId
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", teamId))()
-		// a team takes its first device once it is paid
-		defer model.Testing_SetSkuPrices(5, 10*model.Tib, nil)()
-		server.Tx(ctx, func(tx server.PgTx) {
-			_, err := model.AddTeamGrantInTx(ctx, tx, teamId, server.NowUtc().Add(-time.Hour), server.NowUtc().Add(30*24*time.Hour), 0)
-			server.Raise(err)
-		})
-		model.UpdateProNetwork(ctx, teamId)
+		payTestTeam(t, ctx, teamId, server.NowUtc())
+		holdTestNetworkLog(t, ctx, teamId)
 		phoneKeys, phoneSession := newBoundAppSidecarForTest(t, ctx, testTeamSession(t, ctx, ownerPersonal, teamId), "phone")
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(teamId), sidecar.Id(*created.MemberId), sidecar.Id(phoneKeys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())

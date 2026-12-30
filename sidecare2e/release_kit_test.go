@@ -12,9 +12,9 @@ import (
 	"maps"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +34,9 @@ const (
 	releaseKitSecond = "2026.12.8-100000002"
 	releaseKitThird  = "2026.12.15-100000003"
 )
+
+// The hosts ur update asks, as a proxy hears of them: GitHub, and the one it keeps a release's files on.
+var releaseKitHosts = []string{"github.com:443", "release-assets.example:443"}
 
 // The hosts a release is read from, and the real ur to put in one.
 type releaseKit struct {
@@ -95,22 +98,15 @@ func (self *releaseKit) pair(t *testing.T, number int) *computetest.FakeReleaseP
 	return pair
 }
 
-// What the ur of version is built with: today's two release keys, the first pair, and a spare of each, the second
-// (DESIGN-COMPUTE 45.7, D-UPD-5).
-func (self *releaseKit) built(t *testing.T, version string) *computetest.FakeReleaseUrArgs {
-	t.Helper()
-	return &computetest.FakeReleaseUrArgs{Version: version, Pair: self.pair(t, 1), Spare: self.pair(t, 2)}
-}
-
 // A release of the real ur for this machine in every form Linux takes, signed by the first pair an hour ago. change may
 // alter what it is made from.
 func (self *releaseKit) release(t *testing.T, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
 	t.Helper()
-	return self.releaseBy(t, self.pair(t, 1), version, change)
+	return self.releaseBy(t, self.pair(t, 1), nil, version, change)
 }
 
-// The same, signed by pair and holding a ur built with the keys every ur of the kit is.
-func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePair, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
+// The same, signed by pair and holding a ur built with it and with spare, nil for a build that pins no other.
+func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePair, spare *computetest.FakeReleasePair, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
 	t.Helper()
 	args := &computetest.FakeReleaseArgs{Version: version, Pair: pair, Signed: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), Files: map[string][]byte{}}
 	// which a promotion publishes, as it does no install.sh
@@ -128,18 +124,24 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 		// the bundle install.sh puts on a Mac, with this machine's ur in it
 		{goos: "darwin", form: computetest.FakeReleaseTarGz},
 	} {
-		name := computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, runtime.GOARCH)
-		if self.artifacts[name] == nil {
+		goarch := runtime.GOARCH
+		if artifact.goos == "darwin" {
+			// what install.sh asks for there
+			goarch = computer.MacosGoarch
+		}
+		name := computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, goarch)
+		key := fmt.Sprintf("%s %s", name, releaseKitPins(pair, spare))
+		if self.artifacts[key] == nil {
 			if program == nil {
-				if program, err = self.Ur.Program(self.built(t, version)); err != nil {
+				if program, err = self.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, Spare: spare}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if self.artifacts[name], err = computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{Form: artifact.form, Version: version, Goos: artifact.goos, Goarch: runtime.GOARCH, Program: program}); err != nil {
+			if self.artifacts[key], err = computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{Form: artifact.form, Version: version, Goos: artifact.goos, Goarch: goarch, Program: program}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		args.Files[name] = self.artifacts[name]
+		args.Files[name] = self.artifacts[key]
 	}
 	if change != nil {
 		change(args)
@@ -151,7 +153,15 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 	return release
 }
 
-// Publishes release as the one that GitHub's stand-in calls the Latest.
+// The numbers of the pairs a ur is built with.
+func releaseKitPins(pair *computetest.FakeReleasePair, spare *computetest.FakeReleasePair) string {
+	if spare == nil {
+		return strconv.Itoa(pair.Number)
+	}
+	return fmt.Sprintf("%d and %d", pair.Number, spare.Number)
+}
+
+// Makes release the one that GitHub's stand-in names as the latest.
 func (self *releaseKit) promote(t *testing.T, release *computetest.FakeRelease) *computetest.FakeRelease {
 	t.Helper()
 	if err := self.Site.Promote(release); err != nil {
@@ -187,7 +197,7 @@ func (self *releaseKit) cutInstall(t *testing.T, run *userVariantRun, on *comput
 	if !run.Chaos {
 		return
 	}
-	name := []string{computetest.FakeReleaseStatementName, "SHA256SUMS", computetest.FakeReleaseInstallSignatureName}[run.Seed%3]
+	name := []string{"ur-release.json", "SHA256SUMS", "SHA256SUMS.sshsig"}[run.Seed%3]
 	cut, err := self.Site.AddFault(&computetest.FakeFileFault{Kind: computetest.FakeFileCut, Address: self.Site.Address(name), At: 9, Count: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -230,25 +240,6 @@ func releaseKitUr(t *testing.T, on *computetest.FakeReleaseComputer, exit int, a
 // and programs, and the page that a sign-in to a person's own cloud comes back to.
 var releaseKitPageFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm", "sidecar-store.wasm", "sidecar-proof.wasm",
 	"sidecar-tuning.wasm", "sidecar-cloud.wasm", "cloud-return.html", "cloud-return.js"}
-
-// Runs the site's own step that copies ur's newest release into what ur.io and the key origin serve (promoted.py of
-// frontend's sidecar.ur.io), on the computer that builds the site and with its ur, and holds how it ended.
-func releaseKitSite(t *testing.T, on *computetest.FakeReleaseComputer, frontend string, exit int, arguments ...string) string {
-	t.Helper()
-	recipe, err := os.ReadFile(filepath.Join(frontend, "sidecar.ur.io", "promoted.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := on.WriteFile(on.Home()+"/promoted.py", recipe, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	argv := append([]string{"python3", "-I", on.Home() + "/promoted.py", on.UrPath(), on.Home() + "/releases"}, arguments...)
-	result, err := on.Run(t.Context(), &computer.Command{Argv: argv, Env: on.UrEnviron()})
-	if err != nil || result.Exit != exit {
-		t.Fatalf("promoted.py %v: %v, want exit %d\n%+v", arguments, err, exit, result)
-	}
-	return result.Stdout + result.Stderr
-}
 
 // What is installed on a computer, each path with what it holds.
 func releaseKitInstalled(t *testing.T, on *computetest.FakeReleaseComputer) map[string]string {
@@ -344,23 +335,26 @@ func releaseKitInstallsAndUpdates(t *testing.T, kit *releaseKit, methods []compu
 	}
 }
 
+// What ur says of sums that both of a pair it pins have not signed, with what became of each signature.
+func releaseKitUnsigned(ed25519 string, mldsa string) string {
+	return "refused: SHA256SUMS is not signed by both release keys: both signatures are demanded: ed25519 " + ed25519 + ", ml-dsa-87 " + mldsa
+}
+
 // The words the real ur names each broken release's failed check with. The break of install.sh's own signature is not one:
 // ur never reads it.
 var releaseKitRefusals = map[computetest.FakeReleaseBreak]string{
-	computetest.FakeReleaseNoEd25519Signature:    "refused: the release has no SHA256SUMS.sig; its sums and both signature files are required",
-	computetest.FakeReleaseNoMldsaSignature:      releaseKitUnsigned + "ed25519 good, ml-dsa-87 missing",
-	computetest.FakeReleaseOtherEd25519Key:       releaseKitUnsigned + "ed25519 bad, ml-dsa-87 good",
-	computetest.FakeReleaseOtherMldsaKey:         releaseKitUnsigned + "ed25519 good, ml-dsa-87 missing",
-	computetest.FakeReleaseOtherMldsaContext:     releaseKitUnsigned + "ed25519 good, ml-dsa-87 bad",
-	computetest.FakeReleaseEd25519OverOtherBytes: releaseKitUnsigned + "ed25519 bad, ml-dsa-87 good",
-	computetest.FakeReleaseMldsaOverOtherBytes:   releaseKitUnsigned + "ed25519 good, ml-dsa-87 bad",
+	computetest.FakeReleaseNoSig:                 "refused: the release has no SHA256SUMS.sig; its sums and both signature files are required",
+	computetest.FakeReleaseNoSigs:                "refused: the release has no SHA256SUMS.sigs; its sums and both signature files are required",
+	computetest.FakeReleaseNoMldsaSignature:      releaseKitUnsigned("good", "missing"),
+	computetest.FakeReleaseOtherEd25519Key:       releaseKitUnsigned("bad", "good"),
+	computetest.FakeReleaseOtherMldsaKey:         releaseKitUnsigned("good", "missing"),
+	computetest.FakeReleaseOtherMldsaContext:     releaseKitUnsigned("good", "bad"),
+	computetest.FakeReleaseEd25519OverOtherBytes: releaseKitUnsigned("bad", "good"),
+	computetest.FakeReleaseMldsaOverOtherBytes:   releaseKitUnsigned("good", "bad"),
 	computetest.FakeReleaseOtherStatement:        "refused: ur-release.json is not the one the release's signed SHA256SUMS lists",
 	computetest.FakeReleaseUnlistedStatement:     "refused: ur-release.json is not the one the release's signed SHA256SUMS lists",
 	computetest.FakeReleaseOtherArtifacts:        "refused: ur-" + releaseKitSecond + "-linux-" + runtime.GOARCH + ".tar.gz does not match its signed sum",
 }
-
-// What ur says of sums that both kinds of its keys did not sign, before how each kind's signature is.
-const releaseKitUnsigned = "refused: SHA256SUMS is not signed by both release keys: both signatures are demanded: "
 
 // A release broken in any one way is refused by the real ur before anything runs as root, naming the check that failed,
 // and nothing changes. An attacker's key on ur.io's page beside their own release changes nothing: ur never reads it.
@@ -404,8 +398,8 @@ func TestE2eReleaseKitRefusesABrokenRelease(t *testing.T) {
 	if err := kit.Site.PublishKey(attacker); err != nil {
 		t.Fatal(err)
 	}
-	kit.promote(t, kit.releaseBy(t, attacker, releaseKitSecond, nil))
-	refused("an attacker's release and published key", releaseKitUnsigned+"ed25519 bad, ml-dsa-87 missing")
+	kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Pair = attacker }))
+	refused("an attacker's release and published key", releaseKitUnsigned("bad", "missing"))
 	// the same release, whole, is taken: only the break was refused
 	kit.promote(t, kit.release(t, releaseKitSecond, nil))
 	releaseKitUr(t, on, 0, "update", "--yes")
@@ -499,49 +493,51 @@ func releaseKitCut(t *testing.T, on *computetest.FakeReleaseComputer, cut int, t
 	return len(left)
 }
 
-// The real ur takes a release that one of its keys of each kind signed, today's or the spare, and no other: one kind's key
-// beside a key it was not built with signs nothing for it. install.sh pins today's Ed25519 key alone.
-func TestE2eReleaseKitTakesASpareKey(t *testing.T) {
+// The real ur takes a release of either pair it pins, today's or the spare, by both of that pair's signatures, and of no
+// other pair; and the next ur, which pins the spare as its own beside a new one, has left the first pair behind.
+func TestE2eReleaseKitChangesItsKeys(t *testing.T) {
 	kit := newReleaseKit(t, 47)
-	today, spare, other := kit.pair(t, 1), kit.pair(t, 2), kit.pair(t, 3)
-	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	today, spare, later := kit.pair(t, 1), kit.pair(t, 2), kit.pair(t, 3)
+	first := kit.promote(t, kit.releaseBy(t, today, spare, releaseKitFirst, nil))
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
 	if _, err := on.Install(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	for _, refused := range []struct {
-		what  string
-		by    *computetest.FakeReleasePair
-		words string
-	}{
-		{what: "a new Ed25519 key beside today's ML-DSA-87 key", by: other.Mixed(today), words: "ed25519 bad, ml-dsa-87 good"},
-		{what: "today's Ed25519 key beside a new ML-DSA-87 key", by: today.Mixed(other), words: "ed25519 good, ml-dsa-87 missing"},
-		{what: "two new keys", by: other, words: "ed25519 bad, ml-dsa-87 missing"},
-	} {
-		kit.promote(t, kit.releaseBy(t, refused.by, releaseKitSecond, nil))
-		before := releaseKitInstalled(t, on)
+	refused := func(what string, words string) {
+		t.Helper()
+		before, steps := releaseKitInstalled(t, on), len(on.RootSteps())
 		result, err := on.Ur(t.Context(), "update", "--yes")
-		if err != nil || result.Exit != 1 || !strings.Contains(result.Stderr, releaseKitUnsigned+refused.words) {
-			t.Fatalf("%s: got %+v and %v, want a refusal with %q", refused.what, result, err, refused.words)
+		if err != nil || result.Exit != 1 || !strings.Contains(result.Stderr, words) {
+			t.Fatalf("%s: got %+v and %v, want a refusal with %q", what, result, err, words)
 		}
-		if !maps.Equal(before, releaseKitInstalled(t, on)) {
-			t.Fatalf("%s: a refused release changed the computer", refused.what)
+		t.Logf("%s: %s", what, strings.TrimSpace(result.Stderr))
+		if !maps.Equal(before, releaseKitInstalled(t, on)) || len(on.RootSteps()) != steps {
+			t.Fatalf("%s: a refused release changed the computer", what)
 		}
 	}
-	for _, taken := range []struct {
-		version string
-		by      *computetest.FakeReleasePair
-	}{{version: releaseKitSecond, by: spare.Mixed(today)}, {version: releaseKitThird, by: spare}} {
-		release := kit.promote(t, kit.releaseBy(t, taken.by, taken.version, nil))
-		fresh := kit.computer(t, computetest.FakeInstallByScript, nil)
-		if result, err := fresh.Install(t.Context(), release); !errors.Is(err, computetest.ErrFakeReleaseInstall) || !strings.Contains(result.Stderr, "SHA256SUMS.sshsig does not verify against the pinned release key") || fresh.Exists("/usr/local/bin/ur") {
-			t.Fatalf("install.sh, which pins today's key alone, with %s: %+v and %v", taken.version, result, err)
+	// a pair this ur doesn't pin, whatever the next one's would be
+	kit.promote(t, kit.releaseBy(t, later, nil, releaseKitSecond, nil))
+	refused("a pair no ur pins yet", releaseKitUnsigned("bad", "missing"))
+	// the spare's signatures count each by itself too
+	for _, broken := range computetest.FakeReleaseBreaks() {
+		if broken == computetest.FakeReleaseOtherInstallNamespace {
+			continue
 		}
-		releaseKitDiscard(t, fresh)
-		releaseKitUr(t, on, 0, "update", "--yes")
-		if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(taken.version)) {
-			t.Fatalf("got %q, want %s", words, taken.version)
-		}
+		kit.promote(t, kit.releaseBy(t, spare, later, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Break = broken }))
+		refused("the spare's release: "+string(broken), releaseKitRefusals[broken])
+	}
+	kit.promote(t, kit.releaseBy(t, spare, later, releaseKitSecond, nil))
+	releaseKitUr(t, on, 0, "update", "--yes")
+	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+		t.Fatalf("got %q", words)
+	}
+	// the new ur was built with pairs 2 and 3, and pair 1 signs nothing for it any more
+	kit.promote(t, kit.releaseBy(t, today, spare, releaseKitThird, nil))
+	refused("the first pair again", releaseKitUnsigned("bad", "missing"))
+	kit.promote(t, kit.releaseBy(t, later, nil, releaseKitThird, nil))
+	releaseKitUr(t, on, 0, "update", "--yes")
+	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitThird)) {
+		t.Fatalf("got %q", words)
 	}
 }
 
@@ -574,13 +570,13 @@ func TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd(t *testing.T) {
 	// sam never saw the newer one
 	says(on, "sam", 0, releaseKitFirst)
 	kit.promote(t, kit.release(t, releaseKitThird, nil))
-	fault, err := kit.Site.Fault(computetest.FakeReleaseStatementName, computetest.FakeFileEndless)
+	fault, err := kit.Site.Fault("ur-release.json", computetest.FakeFileEndless)
 	if err != nil {
 		t.Fatal(err)
 	}
-	says(on, "sam", 1, "refused: ur-release.json passed its limit of 64 KiB before it was verified, and ur stopped reading there")
+	says(on, "sam", 1, "ur-release.json passed its limit")
 	if fault.Acted() != 1 {
-		t.Fatalf("the statement was sent without end %d times", fault.Acted())
+		t.Fatalf("ur-release.json was sent without end %d times", fault.Acted())
 	}
 	kit.Site.ClearFaults()
 	// sam updates the ur both run, and dana's next check knows it
@@ -721,6 +717,7 @@ func TestE2eReleaseKitUninstallsWhatItInstalled(t *testing.T) {
 	}{
 		{method: computetest.FakeInstallByScript, family: "", left: []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur"}, step: "rm "},
 		{method: computetest.FakeInstallByApt, family: "", left: packaged, step: "apt-get remove"},
+		{method: computetest.FakeInstallByDpkg, family: "", left: packaged, step: "dpkg -r"},
 		{method: computetest.FakeInstallByDnf, family: "", left: packaged, step: "dnf remove"},
 		{method: computetest.FakeInstallByRpm, family: "", left: packaged, step: "rpm -e"},
 		{method: computetest.FakeInstallByPacman, family: "", left: packaged, step: "pacman -R"},

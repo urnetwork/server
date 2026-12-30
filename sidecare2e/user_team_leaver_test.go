@@ -244,8 +244,8 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 	userTeamIdpDesignateSigner(t, ctx, self.team, self.ana)
 }
 
-// A person of the company the provider knows, by a subject that is not their email. Their email is the one the company
-// gave them, in the domain the team verified, and not the one of their own account.
+// A person of the company the provider knows, by a subject that is not their email, and by the address the company gave
+// them, which is another than their own account's: the invitation goes to that one.
 func (self *userTeam2Leaver) newPerson(ctx context.Context, t testing.TB, name string) *WorldPerson {
 	t.Helper()
 	person, err := self.world.NewPerson(ctx, name)

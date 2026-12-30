@@ -145,12 +145,13 @@ func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 		program.Agents[0].Spec.Instructions = "Write the standup note and mail it to everyone."
 		world.put(ctx, t, program, &ref.EntryId)
 		waits := func(row *sidecar.ProgramListSchedule) bool {
-			return row.State == "paused" && row.Paused && row.WaitsOn == "approval"
+			return row.State == "paused" && row.Paused && row.WaitsOn == sidecar.ProgramScheduleReasonApproval
 		}
 		if row := world.scheduleRow(ctx, t, schedule); !waits(row) || row.LastOutcome != "" {
 			t.Fatalf("the changed program's schedule shows %+v", row)
 		}
-		// past the due time, the end of the run that was due reaches the person's list as a change
+		// the due time ends with nothing run and pauses the schedule (owner decision 1256), which reaches the person's list as
+		// a change
 		for world.calendar.Now().Before(due) {
 			select {
 			case <-changed:

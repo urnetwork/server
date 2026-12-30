@@ -68,7 +68,7 @@ type userDecTeamAnswer struct {
 	Ok      bool   `json:"ok"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// An invitation's link: its bearer, with the half after the # that no server sees.
+	// the whole link, with its half after the #
 	Invite      string `json:"invite"`
 	AuthKeyId   string `json:"auth_key_id"`
 	AuthKey     string `json:"auth_key"`

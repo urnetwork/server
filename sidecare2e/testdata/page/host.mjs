@@ -262,7 +262,6 @@ class FileOutlet {
       },
     };
   }
-
 }
 
 // ur.io's file screen on a tab (mmm's areas/bot/files), over the page's own client. The Worker's controller fileEditor has the file,
@@ -370,6 +369,12 @@ class FileScreen {
     const {away_count: away, can_search_more: can} = this.snapshot.view;
     if (!(away > 0 && can)) throw new Error(`the screen has no Search more to tap: ${away} repos away`);
     await this.act("searchMore", {});
+    await this.rest();
+  }
+
+  // Every file's name, as a person sees them who clears the words.
+  async showAll() {
+    await this.act("search", {words: "", names_only: true});
     await this.rest();
   }
 

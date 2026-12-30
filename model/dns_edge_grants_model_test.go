@@ -188,14 +188,18 @@ func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 		settings.Clock = world.Clock()
 		sequencer := NewConfigLogSequencer(cluster, settings, nil)
 
-		SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
-		if state := testDnsEdgeState(ctx, root, networkId); state != nil {
-			t.Fatalf("a network with no log holds a zone %+v", state)
+		// also once api takes the log, which it does before the first base
+		for _, held := range []bool{false, true} {
+			if held {
+				testDnsHoldLog(t, ctx, networkId)
+			}
+			SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
+			if state := testDnsEdgeState(ctx, root, networkId); state != nil {
+				t.Fatalf("a network with no log, held by api %t, holds a zone %+v", held, state)
+			}
+			requireDnsSerial(t, ctx, root, 0)
 		}
-		requireDnsSerial(t, ctx, root, 0)
 
-		// api takes the log before its first base
-		testDnsHoldLog(t, ctx, networkId)
 		// the * records of a sync whose state a crash lost
 		if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true}); err != nil {
 			t.Fatal(err)

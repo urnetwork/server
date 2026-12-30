@@ -552,16 +552,20 @@ type userMail3ReplyApprovals struct {
 	approverRecord *sidecar.SidecarRecord
 }
 
-// What Sam's yes to a reply binds beside its From and recipients: the subject and the text, and the message that it goes to
-// (DESIGN-UI B12), each after its length in eight bytes, with the count of the thread before it. The first byte sets a
-// reply apart from a message of no thread.
-func userMail3ReplySha256(args *sidecar.MailReplyArgs) []byte {
-	framed := []byte{0xfe}
-	for _, value := range []string{args.Subject, args.Text, args.InReplyTo, string(binary.BigEndian.AppendUint64(nil, uint64(len(args.References))))} {
-		framed = append(binary.BigEndian.AppendUint64(framed, uint64(len(value))), value...)
+// What a reply's request binds beside its sender and recipients: its subject, its text and the message that it answers. A
+// reply's sum begins with 0xfe, and each value goes after its length in eight bytes.
+func userMail3ReplySha256(t testing.TB, args *sidecar.MailReplyArgs) []byte {
+	t.Helper()
+	if args.InReplyTo == "" || len(args.References) != 0 || len(args.Files) != 0 {
+		t.Fatalf("the case answers one message with text alone: %+v", args)
 	}
-	sum := sha256.Sum256(framed)
-	return sum[:]
+	sum := sha256.New()
+	sum.Write([]byte{0xfe})
+	for _, value := range [][]byte{[]byte(args.Subject), []byte(args.Text), []byte(args.InReplyTo), binary.BigEndian.AppendUint64(nil, 0)} {
+		sum.Write(binary.BigEndian.AppendUint64(nil, uint64(len(value))))
+		sum.Write(value)
+	}
+	return sum.Sum(nil)
 }
 
 // The ordinary reply waits for a signed decision on Sam's other device.
@@ -605,8 +609,8 @@ func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, s
 	request := filed[index].Request
 	action := request.Action.Action
 	if action.GetKind() != uint32(sidecar.SidecarActionMail) || action.GetAlias() != args.From ||
-		!slices.Equal(action.GetRecipients(), args.To) || !bytes.Equal(action.GetBodySha256(), userMail3ReplySha256(args)) {
-		t.Fatal("the filed action did not bind the exact burner, recipient, draft and thread")
+		!slices.Equal(action.GetRecipients(), args.To) || !bytes.Equal(action.GetBodySha256(), userMail3ReplySha256(t, args)) {
+		t.Fatal("the filed action did not bind the exact burner, recipient, draft and the message it answers")
 	}
 	if requesterId == approverId {
 		t.Fatal("the signer must be Sam's independent enrolled device")
@@ -884,8 +888,8 @@ func checkBurnerDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 	}
 }
 
-// A burned label's zone holds its null MX and nothing else, once its last selector is gone, but the copy that every name
-// of the zone holds beside records without an address: all but its MX stays the wildcard's (sections 12.7, 15.9).
+// A burned label's zone holds its null MX and nothing of its own beside it once its last selector is gone. As any
+// name with a row of its own it keeps a copy row, by which the zone's wildcard still answers its other types (QD-1190).
 func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, network *WorldNetwork, domain string) {
 	t.Helper()
 	zone, err := model.GetDnsZoneView(ctx, root, network.NetworkId)
@@ -985,8 +989,8 @@ func checkBurnerDkimRetirement(ctx context.Context, t testing.TB, world *World, 
 	if result.FailedCount != 0 || result.RemovedFromDnsCount != 1 {
 		t.Fatalf("expiring the burned label's final selector: %+v", result)
 	}
-	// the burned label stays in the zone for its null MX, so no wildcard covers a name below it (RFC 4592 §2.2), and the
-	// expired selector is no name at all (sections 12.7, 15.9)
+	// The burned label keeps its null MX, so the zone's wildcard says nothing below it (RFC 4592): the key's name is none,
+	// which the zone denies under its signature.
 	if _, err := world.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
 		return answer.Authoritative && dnsAnswerDeniesName(answer, owner)
 	}, nil); err != nil {

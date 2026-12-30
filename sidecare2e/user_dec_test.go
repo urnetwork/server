@@ -49,7 +49,8 @@ func (self *userDec6StoreClock) advance(by time.Duration) {
 	self.ahead.Add(int64(by))
 }
 
-// Puts a device's Harness on clock. It renews what it holds renewAfter into each term.
+// Puts a device's Harness on clock. It renews what it holds renewAfter into each term, and keeps it for the whole case, as while
+// something works in the session: one that nothing works in is given up long before its term ends (DESIGN-COMPUTE 24.7).
 func userDec6Harness(clock sidecar.Clock, renewAfter time.Duration) func(core *sidecar.SidecarSettings) {
 	return func(core *sidecar.SidecarSettings) {
 		if core.Harness == nil {
@@ -58,8 +59,6 @@ func userDec6Harness(clock sidecar.Clock, renewAfter time.Duration) func(core *s
 		core.Harness.SetClockForTest(clock)
 		core.Harness.RetryCount = 1
 		core.Harness.SessionClaimRenewAfter = renewAfter
-		// a conversation that nothing works in gives its hold up a minute after its last step (DESIGN-COMPUTE 7.10): here it
-		// is kept, since the case follows one hold through its renewal and its lapse
 		core.Harness.SessionClaimRestAfter = 24 * time.Hour
 	}
 }

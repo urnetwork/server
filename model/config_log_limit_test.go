@@ -152,50 +152,49 @@ func (self *testRefusingConfigLogLimiter) ChargeBase(ctx context.Context, networ
 // The sequencer charges a statement and a base once before its append and appends nothing past a limit;
 // a retry of an entry already in the log is answered without a charge.
 func TestConfigLogSequencerChargesItsLimits(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		cluster := testConfigLogFakeCluster(t)
-		world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
-		settings := DefaultConfigLogSettings()
-		settings.Clock = world.Clock()
-		limiter := &testRefusingConfigLogLimiter{}
-		settings.Limiter = limiter
-		sequencer := NewConfigLogSequencer(cluster, settings, nil)
-		networkId := server.Id(world.NetworkId())
+	server.DefaultTestEnv().Start(t)
+	cluster := testConfigLogFakeCluster(t)
+	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
+	settings := DefaultConfigLogSettings()
+	settings.Clock = world.Clock()
+	limiter := &testRefusingConfigLogLimiter{}
+	settings.Limiter = limiter
+	sequencer := NewConfigLogSequencer(cluster, settings, nil)
+	networkId := server.Id(world.NetworkId())
 
-		signedHeader, rows, genesis, configPushes := world.BaseOne()
-		_, err := sequencer.AppendBase(t.Context(), networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
-		requireConfigLogLimited(t, err, 60000, 60000)
-		connect.AssertEqual(t, limiter.baseCount, 1)
-		tip, err := sequencer.Tip(t.Context(), networkId)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, tip == nil, true)
+	signedHeader, rows, genesis, configPushes := world.BaseOne()
+	_, err := sequencer.AppendBase(t.Context(), networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
+	requireConfigLogLimited(t, err, 60000, 60000)
+	connect.AssertEqual(t, limiter.baseCount, 1)
+	tip, err := sequencer.Tip(t.Context(), networkId)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, tip == nil, true)
 
-		settings.Limiter = nil
-		pin, err := sequencer.AppendBase(t.Context(), networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
-		if err != nil {
-			t.Fatal(err)
-		}
-		world.SetTip(pin)
-		settings.Limiter = limiter
-		// the same base again is its retry: answered, never charged
-		again, err := sequencer.AppendBase(t.Context(), networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, again.GetVersion(), pin.GetVersion())
-		connect.AssertEqual(t, limiter.baseCount, 1)
+	settings.Limiter = nil
+	pin, err := sequencer.AppendBase(t.Context(), networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.SetTip(pin)
+	settings.Limiter = limiter
+	// the same base again is its retry: answered, never charged
+	again, err := sequencer.AppendBase(t.Context(), networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, again.GetVersion(), pin.GetVersion())
+	connect.AssertEqual(t, limiter.baseCount, 1)
 
-		statement := world.MemberAdmit()
-		_, limitErr := sequencer.AppendStatement(t.Context(), networkId, statement)
-		requireConfigLogLimited(t, limitErr, 1000, 1000)
-		connect.AssertEqual(t, limiter.statementCount, 1)
-		tip, err = sequencer.Tip(t.Context(), networkId)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, tip.GetVersion(), pin.GetVersion())
+	statement := world.MemberAdmit()
+	_, limitErr := sequencer.AppendStatement(t.Context(), networkId, statement)
+	requireConfigLogLimited(t, limitErr, 1000, 1000)
+	connect.AssertEqual(t, limiter.statementCount, 1)
+	tip, err = sequencer.Tip(t.Context(), networkId)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, tip.GetVersion(), pin.GetVersion())
 
-		// a 429 is no ConfigLogError: the router answers its own status and body
-		configLogError := &ConfigLogError{}
-		connect.AssertEqual(t, errors.As(limitErr, &configLogError), false)
-		connect.AssertEqual(t, limitErr.Error()[:3], "429")
-	})
+	// a 429 is no ConfigLogError: the router answers its own status and body
+	configLogError := &ConfigLogError{}
+	connect.AssertEqual(t, errors.As(limitErr, &configLogError), false)
+	connect.AssertEqual(t, limitErr.Error()[:3], "429")
 }
 
 // The exempt types and the repeat rule's order: revocations of every kind, Suspend, BridgeWithdraw and

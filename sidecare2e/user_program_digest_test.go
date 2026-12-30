@@ -386,6 +386,23 @@ func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sideca
 	}
 }
 
+// Waits until the time of program that came due without Sam's approval ended with nothing run, which pauses its schedule
+// until he gives it (owner decision 1256).
+func (self *prog2Sam) pauses(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		if row := self.schedule(t, program); row.LastOutcome != sidecar.ProgramScheduleStopped || row.LastReason != sidecar.ProgramScheduleReasonApproval ||
+			row.State != "paused" || row.WaitsOn != sidecar.ProgramScheduleReasonApproval {
+			return fmt.Errorf("%s is %s, waits on %q and came to %q for %q", program.Name, row.State, row.WaitsOn, row.LastOutcome, row.LastReason)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%v; %s", err, self.standing())
+	}
+}
+
 // One morning's digest: the plan, the list of the mail, the message, the summary in the vault and the plan done.
 func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 	t.Helper()
@@ -539,35 +556,15 @@ func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 	}
 }
 
-// Waits until the desktop tells Sam that program reached its goal, and shows him that once.
-func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.Program) {
-	t.Helper()
-	self.told(ctx, t, program, sidecar.ProgramFinishReasonGoalDone)
-}
-
-// Waits until the desktop tells Sam that a scheduled run of program failed, the first since one that did not, and shows
-// him that once.
-func (self *prog2Sam) tellsFailed(ctx context.Context, t testing.TB, program *sidecar.Program) {
-	t.Helper()
-	self.told(ctx, t, program, sidecar.ProgramFinishReasonScheduleFailed)
-}
-
-// Waits until the desktop tells Sam that program's schedule stopped until he changes something, which its page says, and
-// shows him that once.
-func (self *prog2Sam) tellsPaused(ctx context.Context, t testing.TB, program *sidecar.Program) {
-	t.Helper()
-	self.told(ctx, t, program, sidecar.ProgramFinishReasonSchedulePaused)
-}
-
-// Waits until the desktop tells Sam of program for reason and of nothing before it, and shows him that once.
-func (self *prog2Sam) told(ctx context.Context, t testing.TB, program *sidecar.Program, reason sidecar.ProgramFinishReason) {
+// Waits until the desktop tells Sam reason of program, whose notice he then settles, with no other left to tell.
+func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.Program, reason sidecar.ProgramFinishReason) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	select {
 	case notice := <-self.finished:
 		if notice.ProgramId != program.Id || notice.Reason != reason {
-			t.Fatalf("the desktop told Sam of %+v, not of %s for %s", notice, program.Name, reason)
+			t.Fatalf("the desktop told Sam of %+v, want %s of %s", notice, reason, program.Name)
 		}
 		notifier, err := self.core.ProgramFinishNotifier()
 		if err != nil {
@@ -581,7 +578,7 @@ func (self *prog2Sam) told(ctx context.Context, t testing.TB, program *sidecar.P
 		}
 	case <-ctx.Done():
 		page := self.page(t, program.Id)
-		t.Fatalf("the desktop never told Sam of %s for %s: %v\nits plan stands at %+v and it at %+v\n%s", program.Name, reason, ctx.Err(), page.Work,
+		t.Fatalf("the desktop never told Sam %s of %s: %v\nits plan stands at %+v and it at %+v\n%s", reason, program.Name, ctx.Err(), page.Work,
 			page.Status, dueModelTrail(self.engine))
 	}
 }

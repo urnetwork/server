@@ -863,11 +863,9 @@ func (self *himpHost) try(ctx context.Context, task *himpTask, round int) (*himp
 	}
 	defer agent.Close()
 	if workspace == "" {
-		entries, err := agentFolders(self.parent)
-		if err != nil || len(entries) != 1 {
-			return nil, fmt.Errorf("the run has %d workspaces: %v", len(entries), err)
+		if workspace, err = userOneWorkspace(self.parent); err != nil {
+			return nil, fmt.Errorf("the run has %w", err)
 		}
-		workspace = filepath.Join(self.parent, entries[0].Name())
 	}
 	for path, text := range task.files {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(workspace, path)), 0o700), os.WriteFile(filepath.Join(workspace, path), []byte(text), 0o600)); err != nil {
@@ -1076,15 +1074,7 @@ func (self *himpBench) Draft(ctx context.Context, input search.Session) (search.
 		return search.Proposal{}, err
 	}
 	files, err := himpFiles(host.parent)
-	// the lock file beside an agent's folder is the Harness's own, for as long as the folder stands (DESIGN-COMPUTE 7.5)
-	maps.DeleteFunc(files, func(name string, _ string) bool {
-		folder, locks := strings.CutSuffix(name, ".lock")
-		if !locks || strings.Contains(folder, "/") {
-			return false
-		}
-		stands, err := os.Stat(filepath.Join(host.parent, folder))
-		return err == nil && stands.IsDir()
-	})
+	maps.DeleteFunc(files, func(name, _ string) bool { return userWorkspaceLocks(name) })
 	if err != nil || len(files) != 0 {
 		return search.Proposal{}, fmt.Errorf("the session %s left the files %v: %v", input.Id, slices.Sorted(maps.Keys(files)), err)
 	}

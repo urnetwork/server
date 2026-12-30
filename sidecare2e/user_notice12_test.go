@@ -632,7 +632,7 @@ func TestE2eUserNotice12(t *testing.T) {
 		dana.checkSends(ctx, t, "after a send that failed")
 
 		// 2. An older app: a press leaves the message waiting, and a yes changes nothing until she presses Send again.
-		gate := awaitUserAppGate(ctx, t, home.phone.app.Core())
+		gate := awaitAppGate(ctx, t, "Dana's phone", home.phone.app.Core())
 		asked := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2)))
 		outbox.press(plans, false)
 		if answer := outbox.awaitAnswer(ctx, t, plans); plans.stage != notice12Waiting {

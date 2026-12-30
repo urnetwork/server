@@ -407,6 +407,7 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 			// a vCPU and its four GiB of memory; a plain machine pays no confidential fee
 			shape := size.vcpuCount * (sidecartest.FakeGcpCoreNanoUsd + 4*sidecartest.FakeGcpRamNanoUsd) * 730 / 1000
 			storage := sidecartest.FakeGcpDiskNanoUsd * (picked.Spec.DiskByteCount >> 30) * 730 / 1000
+			// the machine's own disk and its address cost too
 			boot, address := sidecartest.FakeGcpDiskNanoUsd*gcp.BootDiskGiB*730/1000, gcp.PriceAddressNanoUsdPerHour*730/1000
 			if picked.MachineType != size.machine || picked.Currency != "USD" || picked.ShapeMicros != shape || picked.DiskMicros != storage ||
 				picked.BootDiskMicros != boot || picked.AddressMicros != address || boot == 0 || address == 0 ||

@@ -45,7 +45,9 @@ func TestDowngradeGracePassQueuesTheDeletionJob(t *testing.T) {
 			return
 		}
 
-		// a network whose Pro ended an hour ago, with a hosted log and hosted bytes
+		// a network whose Pro ended an hour ago, its log and its storage moved home, with a hosted log and hosted bytes
+		// left with us
+		t.Cleanup(model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) { return time.Time{}, true, nil }))
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "gracequeue", server.NewId())
 		fell := server.NowUtc().Add(-time.Hour)
@@ -58,14 +60,9 @@ func TestDowngradeGracePassQueuesTheDeletionJob(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, advanced, true)
 		connect.AssertEqual(t, model.SetNetworkStoredByteCount(ctx, networkId, 4096), nil)
-		// whose person moved the log home before the fall (owner decision 1188) and whose own store has proven that it holds
-		// everything (owner decision 1585): what is left here is what the pass takes
 		server.Tx(ctx, func(tx server.PgTx) {
-			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, fell.Add(-time.Hour))
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, fell)
 		})
-		t.Cleanup(model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
-			return time.Time{}, true, nil
-		}))
 
 		// a lapse: its three warnings go out on time, and nothing is queued before the end
 		day := 24 * time.Hour

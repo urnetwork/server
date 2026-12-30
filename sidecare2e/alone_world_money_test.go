@@ -14,6 +14,8 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,8 @@ import (
 
 	"github.com/stripe/stripe-go/v85"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -40,6 +44,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 )
 
 const (
@@ -81,6 +86,13 @@ type aloneMoney struct {
 	paygoCustomer string
 }
 
+// A key of this run alone, as compute-ledger.yml holds it.
+func aloneLedgerKey() string {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return base64.StdEncoding.EncodeToString(key)
+}
+
 // Opens the companies. Before the first request, which reads their keys and prices; people sells the Teams.
 func newAloneMoney(t testing.TB, world *World, compute *aloneCompute, internet *aloneServices, people *alonePeople) *aloneMoney {
 	t.Helper()
@@ -97,6 +109,8 @@ func newAloneMoney(t testing.TB, world *World, compute *aloneCompute, internet *
 	people.secret = stores.Stripe.WebhookSecret()
 	t.Cleanup(server.Vault.PushSimpleResource("stripe.yml", fmt.Appendf(nil, "api:\n  token: %s\n  publishable_key: pk_test_alone\nwebhook:\n  signing_secret: %s\n",
 		stores.Stripe.ApiKey(), stores.Stripe.WebhookSecret())))
+	// the keys of the ledger's keyed hashes, without which nobody buys credit
+	t.Cleanup(server.Vault.PushSimpleResource(controller.ComputeLedgerSecretsResourceName, fmt.Appendf(nil, "payer_hash_key: %s\npromo_hash_key: %s\n", aloneLedgerKey(), aloneLedgerKey())))
 	t.Cleanup(server.Config.PushSimpleResource("stripe.yml", fmt.Appendf(nil, `checkout:
   success_url: https://billing.example/complete
   cancel_url: https://billing.example/cancel
@@ -122,6 +136,8 @@ compute:
     meter_id: mtr_test_compute_blocks
     event_name: compute_blocks
 `, aloneTeamSeatsPrice, aloneTeamSeatPrice, aloneProMonthPrice, aloneProYearPrice, aloneProProduct)))
+	// what ur says that Pro costs: a server without prices sells none
+	t.Cleanup(model.Testing_SetProPriceTiers(model.Testing_ProPriceTier(model.PriceTierStandard, aloneProMonthCents/100, 40)))
 	company := httptest.NewServer(self)
 	t.Cleanup(company.Close)
 	previous := stripe.GetBackend(stripe.APIBackend)
@@ -166,6 +182,7 @@ compute:
 	ctx, cancel := context.WithCancel(world.T3().Context())
 	var sending sync.WaitGroup
 	sending.Go(func() { self.send(ctx) })
+	sending.Go(func() { self.book(ctx) })
 	t.Cleanup(func() {
 		cancel()
 		sending.Wait()
@@ -226,6 +243,22 @@ func (self *aloneMoney) notices() []*aloneNotice {
 		}
 	}
 	return notices
+}
+
+// taskworker's compute_settle: every two seconds what was settled comes among the network's charges.
+func (self *aloneMoney) book(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(self.compute.ledger.SettleInterval):
+		}
+		for shard := range self.compute.ledger.SettleShardCount {
+			if _, err := computeledger.ComputeBook(self.compute.env, ctx, self.compute.ledger, int16(shard)); err != nil && ctx.Err() == nil {
+				glog.Warningf("[world]the charges of shard %d aren't booked: %v", shard, err)
+			}
+		}
+	}
 }
 
 // Sends every notice that doesn't wait, until our server took it aloneNoticeCount times.
@@ -550,22 +583,44 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 		if err != nil {
 			return "", err
 		}
-		provider := computeservice.ComputeProviderIdChutes
-		if value("of") == "computers" {
-			provider = computeservice.ComputeProviderIdCathedral
+		// credit is sold while any of the first three can take it, and the plans while the last can
+		providers, known := map[string][]computeservice.ComputeProviderId{
+			"":          {computeservice.ComputeProviderIdChutes},
+			"models":    {aloneDirectProvider},
+			"search":    {computeservice.ComputeProviderId(sidecar.WebSearchEngineBrave), computeservice.ComputeProviderId(sidecar.WebSearchEngineParallel)},
+			"computers": {computeservice.ComputeProviderIdCathedral},
+		}[value("of")]
+		if !known {
+			return "", fmt.Errorf("nobody sells %q", value("of"))
 		}
-		gate, _ := computeservice.ComputeProviderGateOf(provider)
-		_, err = computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, provider,
-			&computeservice.ComputeProviderGateResult{Gate: gate, Passed: value("on") == "yes", By: "journeys"}, time.Now().UTC().Truncate(time.Millisecond))
-		return "", err
+		for _, provider := range providers {
+			gate, _ := computeservice.ComputeProviderGateOf(provider)
+			if _, err := computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, provider,
+				&computeservice.ComputeProviderGateResult{Gate: gate, Passed: value("on") == "yes", By: "journeys"}, time.Now().UTC().Truncate(time.Millisecond)); err != nil {
+				return "", err
+			}
+		}
+		return "", nil
 	})
 }
 
 // A call as the broker books it, by a device that is none of the journey's apps.
 func (self *aloneMoney) spend(ctx context.Context, networkId sidecar.Id, nanoUsd int64) error {
 	env, ledger := self.compute.env, self.compute.ledger
+	// what a network's calls are counted again by where the balance isn't at hand, as the broker does it (computeCountedBudgets)
+	budgets := func(_ context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
+		lines, err := computemodel.ComputeDefaultCountedLines(ledger, &computemodel.ComputeBudgetCaller{SidecarId: subjects.SidecarId, AgentId: subjects.AgentId}, subjects.MemberId)
+		if err != nil {
+			return nil, err
+		}
+		var untaggedId *sidecar.Id
+		if subjects.MemberId != nil {
+			untaggedId = &subjects.SidecarId
+		}
+		return append(lines, computemodel.ComputePolicyCountedLines(subjects.NetworkId, untaggedId, subjects.MemberId)...), nil
+	}
 	hold, err := computeledger.ComputeHold(env, ctx, ledger, &computeledger.ComputeHoldRequest{NetworkId: networkId, Kind: computemodel.ComputeChargeKindInference,
-		Path: computemodel.ComputeHoldPathTee, SubjectRef: sidecar.NewId(), SidecarId: sidecar.NewId(), Provider: 1, HoldNanoUsd: nanoUsd, ReserveNanoUsd: nanoUsd})
+		Path: computemodel.ComputeHoldPathTee, SubjectRef: sidecar.NewId(), SidecarId: sidecar.NewId(), Provider: 1, HoldNanoUsd: nanoUsd, ReserveNanoUsd: nanoUsd, Budgets: budgets})
 	if err != nil {
 		return err
 	}
@@ -574,7 +629,7 @@ func (self *aloneMoney) spend(ctx context.Context, networkId sidecar.Id, nanoUsd
 	}
 	settled, err := computeledger.ComputeSettle(env, ctx, ledger, &computeledger.ComputeSettleRequest{NetworkId: networkId, OpKey: hold.OpKey, Path: computemodel.ComputeHoldPathTee,
 		Outcome: &computeledger.ComputeOutcome{Units: computemodel.ComputeUnits{InputTokens: 100, OutputTokens: 20}, AmountNanoUsd: nanoUsd, CostNanoUsd: nanoUsd / 2,
-			EndTime: hold.StartTime, SettleTime: hold.StartTime}})
+			EndTime: hold.StartTime, SettleTime: hold.StartTime}, Budgets: budgets})
 	if err == nil && settled.State != computeledger.ComputeSettleSettled {
 		err = fmt.Errorf("the call wasn't charged: %s", settled.State)
 	}

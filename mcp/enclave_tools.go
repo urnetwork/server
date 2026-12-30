@@ -324,8 +324,7 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 			NextStep: "Buy a Team month by x402, then call enclave_create again.",
 		}
 		if listingSafeContext(ctx) {
-			// a store's client is told of no price and no payment (listing_safe.go)
-			result.NextStep = "The network's owner adds a Team plan at https://ur.io. Then call enclave_create again."
+			result.NextStep = "Ask the network's owner to add a Team plan for it at https://ur.io, then call enclave_create again."
 		} else if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
 			result.Team = &TeamOfferOut{Sku: offer.Sku, PriceUsd: offer.PriceUsd, X402Path: offer.X402Path}
 		}

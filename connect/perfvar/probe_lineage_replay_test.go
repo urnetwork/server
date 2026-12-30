@@ -298,13 +298,13 @@ func probeLineageLegacy256Scenario(t testing.TB) perfvarScenario {
 	if err != nil || len(scenarios) != 1 {
 		t.Fatalf("scenario count=%d err=%v", len(scenarios), err)
 	}
-	scenario := scenarios[0]
+	scenario := recordedReplayScenario(scenarios[0])
 	scenarioHash, err := scenario.hash()
 	if err != nil || scenarioHash != "52fce633b81726285bf5a53897f28562a65689900a69b9ec44bbbae9188fb4b0" {
 		t.Fatalf("probe scenario changed: %s %v", scenarioHash, err)
 	}
 	profileHash, err := scenario.profilesHash()
-	if err != nil || profileHash != "c99c85d26dbff8130d621cdd9d62efbf3b73f96429c6698efa75977d17e7f000" {
+	if err != nil || profileHash != "35220b11cec7fe2d1b6f508ccd0c346d1289e306f70fc08063d3eddede84bf61" {
 		t.Fatalf("probe profile changed: %s %v", profileHash, err)
 	}
 	trace, err := perfvarTraceForRun(scenario, 1)

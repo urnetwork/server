@@ -298,7 +298,12 @@ class UserQualificationTest(unittest.TestCase):
         """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run."""
         shared = [path for path in USER_TESTS.parent.glob("*_test.go")
                   if "sidecar_testhooks" not in re.search(r"^//go:build .*", path.read_text(encoding="utf-8"), re.M)[0]]
-        self.assertEqual([], [path.name for path in shared if re.search(r"\w+ForTest\(", path.read_text(encoding="utf-8"))])
+        # server's own package has one file of such helpers that every build holds, as long as it has no build line
+        support = (USER_TESTS.parent.parent / "ip_test_support.go").read_text(encoding="utf-8")
+        self.assertNotRegex(support, r"(?m)^//go:build ")
+        held = {"server." + name for name in re.findall(r"(?m)^func (\w+ForTest)\(", support)}
+        self.assertEqual([], [(path.name, name) for path in shared
+                              for name in re.findall(r"(?:\w+\.)?\w+ForTest(?=\()", path.read_text(encoding="utf-8")) if name not in held])
 
     def test_every_scheduled_case_can_print_the_receipt_its_row_needs(self):
         """A case that passes without its receipt, or with one that names no planned case, fails in every scheduled run."""

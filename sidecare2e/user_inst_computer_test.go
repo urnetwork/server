@@ -42,6 +42,9 @@ const userOffNoQuestion = " [y/N] "
 // it, a first code's 12 words (DESIGN 5.6), and a presence key where the computer has an authenticator.
 var userOffLoginOffers = []string{"bind your existing recovery code?", "get your 12 words now?", "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
 
+// What ur opens a page in the person's browser with. Where a case brings none of its own, it opens and shows nothing.
+const userOffBrowser = "/usr/bin/xdg-open"
+
 // uninstall.sh's two questions.
 const (
 	userOffRemoveQuestion = "Remove ur from this computer? [y/N] "
@@ -141,6 +144,14 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 		t.Fatal(err)
 	}
 	args.RootPem, args.Units = append(args.RootPem, rootPem...), args.Family != computer.Macos && args.Family != computer.Windows
+	if args.Family != computer.Windows {
+		if args.Programs == nil {
+			args.Programs = map[string][]byte{}
+		}
+		if args.Programs[userOffBrowser] == nil {
+			args.Programs[userOffBrowser] = []byte("#!/bin/sh\nexit 0\n")
+		}
+	}
 	on := &userOffComputer{Name: name, World: self, FakeReleaseComputer: self.kit.computer(self.t, method, args), Own: map[string]string{}}
 	layout, folders := computetest.FakeHomeLinux, []string{"/usr/local/bin", "/usr/bin", "/bin"}
 	switch args.Family {
@@ -285,6 +296,15 @@ func (self *userOffComputer) Open(ctx context.Context, t testing.TB, argv ...str
 	}
 	t.Cleanup(func() { terminal.Close() })
 	return terminal
+}
+
+// Open in a terminal on the computer's own screen, where ur signs the person in through a browser. In any other, as over
+// ssh, it shows a code for another device.
+func (self *userOffComputer) OpenAtScreen(ctx context.Context, t testing.TB, argv ...string) *computer.Terminal {
+	t.Helper()
+	at := *self
+	at.Env = append(slices.Clone(self.Env), "DISPLAY=:0")
+	return at.Open(ctx, t, argv...)
 }
 
 // Waits until the terminal shows words.

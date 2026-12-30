@@ -24,7 +24,7 @@ import (
 //
 //	when     the pair has no joinable stream at the read the contract's stream binding makes before
 //	         the transaction (contract_stream_binding.go); a pair on a stream reserves nothing, since
-//	         P2P bytes never count
+//	         P2P bytes never count, and pays what our relay carried of it (relayed_contract_carried.go)
 //	reserve  before the transaction, from the network's balances in draw order (escrowDrawLess),
 //	         through escrow's per-balance Redis reservations under the contract's own id: the first
 //	         balance with room takes reserve-pending-share, whose grant is
@@ -172,10 +172,33 @@ func Testing_RelayedDrawOrderCacheLoads() int {
 	return relayedDrawOrderBalances.loads
 }
 
+var ErrRelayedBalanceUnread = errors.New("The network's balances weren't read.")
+
+// Whether a balance of the network has room that relayed bytes can draw on, a Team's credit line
+// included: what a relayed contract needs to be reserved (reserveRelayedBalances), for the bytes of a
+// contract that reserves nothing (relayed_contract_carried.go). From the draw-order cache. Outside any
+// transaction.
+func RelayedBalanceHasRoom(ctx context.Context, networkId server.Id) (bool, error) {
+	if !RelayedReservationEnabled() {
+		return true, nil
+	}
+	hasRoom, isRead := false, false
+	server.HandleError(func() {
+		for _, balance := range relayedDrawOrderBalances.get(ctx, networkId, server.NowUtc()) {
+			hasRoom = hasRoom || 0 < balance.RoomByteCount()
+		}
+		isRead = ctx.Err() == nil
+	})
+	if !isRead {
+		return false, ErrRelayedBalanceUnread
+	}
+	return hasRoom, nil
+}
+
 // Creates a Network-mode contract between two marked sidecar clients of one network, reserving its
 // grant from the network's balances before the transaction (DESIGN.md 20.6's relayed bytes). It
 // returns the contract, the grant to sign in place of the request, and the contract's deadline. A
-// pair that rides a stream reserves nothing and is granted the request. A refusal marks the network
+// pair that rides a stream reserves nothing, is granted the request and pays what the relay carried. A refusal marks the network
 // spent and wraps the insufficient balance error, which CreateContract answers InsufficientBalance.
 // The caller has clamped requested to [floor, MaxContractTransferByteCount].
 func ReserveRelayedContract(
@@ -196,14 +219,18 @@ func ReserveRelayedContract(
 	// Pin before acquisition so transaction retries reuse even an absent source.
 	ctx = providerWorkSessionContext(ctx)
 	// the pair's stream, read before any transaction (contract_stream_binding.go): a contract that
-	// joins a stream rides it, and P2P bytes never count
+	// joins a stream rides it, and P2P bytes never count. Until the direct way is up, or where there
+	// is none, our relay carries it: the network is its payer for those bytes
 	resolveContractStreamBinding(ctx)
 	if binding := contractStreamBindingFromContext(ctx); binding != nil && func() bool {
 		binding.stateLock.Lock()
 		defer binding.stateLock.Unlock()
 		return binding.streamId != nil
 	}() {
-		contractId, expirationTime, returnErr = createContractNoEscrowResolved(ctx, networkId, sourceId, networkId, destinationId, requested, usageOriginIsSource)
+		contractId, expirationTime, returnErr = createContractNoEscrowResolved(ctx, networkId, sourceId, networkId, destinationId, requested, usageOriginIsSource, &networkId)
+		if returnErr == nil {
+			openRelayCarried(ctx, contractId, sourceId, destinationId)
+		}
 		return contractId, requested, expirationTime, returnErr
 	}
 

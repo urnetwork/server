@@ -270,20 +270,8 @@ func (self *userHome9) nameOf(t testing.TB, sidecarId string) string {
 // Waits until the device's own island stands, then standOwn.
 func (self *userHome9) standIsland(t testing.TB, device *bwApp) {
 	t.Helper()
-	self.awaitIsland(t, device)
+	self.startIsland(self.ctx, t, device.userSdkPhone)
 	self.standOwn(t, device)
-}
-
-// Waits until the device keeps its own store and follows that store's log.
-func (self *userHome9) awaitIsland(t testing.TB, device *bwApp) {
-	t.Helper()
-	core := device.app.Core()
-	self.await(self.ctx, t, "the "+device.Name+"'s own island", func() error {
-		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
-			return fmt.Errorf("its storage is %s", core.StorageMode())
-		}
-		return nil
-	})
 }
 
 // Lets a device that holds its log do what a person's own device may.
@@ -323,10 +311,13 @@ func (self *userHome9) join(t testing.TB, device *bwApp) {
 // there.
 func (self *userHome9) receiveOn(t testing.TB, device *bwApp) {
 	t.Helper()
-	if self.settings.Variant == userVariantStore {
+	switch self.settings.Variant {
+	case userVariantStore:
 		device.becomeStore(self.ctx, t)
 		// a mailbox is searched through its index, whose files are of the store's second format, which a store on a device
 		// takes from the time Sam turns it on in that device's storage settings
+	case userVariantIsland:
+		self.startIsland(self.ctx, t, device.userSdkPhone)
 	}
 	self.standOwn(t, device)
 	device.enableMail(self.ctx, t)
@@ -1142,9 +1133,10 @@ func (self *userHome9Friend) network9() *caseNetwork {
 	}
 }
 
-// The statements of the device that turned the mail on.
+// The statements of the device that turned the mail on, which opened its app first.
 func (self *userHome9) mailOn(receiver *bwApp) []string {
-	statements := []string{}
+	// forwarding's Delegation, which the app that opens first writes by itself
+	statements := []string{"delegation by " + receiver.Name}
 	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
 		statements = append(statements, kind+" by "+receiver.Name)
 	}
@@ -1208,7 +1200,7 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
 		// a mailbox is searched through its index, whose files are of the store's second format: Sam turned it on in the
 		// laptop's storage settings
-		home.awaitIsland(t, laptop)
+		home.startIsland(ctx, t, laptop.userSdkPhone)
 		home.receiveOn(t, laptop)
 		home.ageMail(t)
 		home.openRosa(t)

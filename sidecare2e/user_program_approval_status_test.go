@@ -232,7 +232,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				checkFile(before, seed.PathVersion)
 				waitingVersion := checkStatus(agent, sidecar.AgentStateWaiting, "waiting for approval", workingVersion)
 				s12SdkResult(ctx, t, "decide the exact pending request from the SDK phone", func(callback sdk.SidecarResultCallback) {
-					decideShownApproval(approvals, item, decision, callback)
+					userDecideShown(approvals, item, decision, callback)
 				})
 				if err := phoneRecord.Flush(ctx); err != nil {
 					t.Fatal(err)

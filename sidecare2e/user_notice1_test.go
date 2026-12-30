@@ -417,10 +417,11 @@ func (self *noticeReleases) deferrals() []*noticeDeferral {
 		},
 		{
 			tracks: []string{"attest-m15-02"}, what: "a device's own check of a machine's GPUs",
-			// machines with sound GPUs, of which NVIDIA says nothing against
+			// machines with eight sound GPUs, which NVIDIA says nothing against: only a check of the device's own would
+			// read from their reports which mode they talk to each other in
 			ready: func(context.Context) {},
 			offered: func(ctx context.Context) string {
-				willing := &userTeeGpuState{name: self.listing("willing"), gpus: 1, asked: true, claims: []string{}, check: sidecar.AttestCheckGpu}
+				willing := &userTeeGpuState{name: self.listing("willing"), gpus: userTeeGpuCount, asked: true, claims: []string{}, check: sidecar.AttestCheckGpu}
 				if self.held.Load() {
 					return self.teeReached(ctx, willing)
 				}
@@ -626,18 +627,9 @@ func TestE2eUserNotice1(t *testing.T) {
 		releases.install(noticeManifest(world.local, false))
 		releases.install(noticeManifest(world.local, true))
 
-		// the policy pins a machine of one GPU too, which NVIDIA is asked about
-		world.listGpuMachines(&userTeeGpuState{name: "pinned", gpus: 1})
-		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
-			world.seller.evidence.ApplyGpuPolicy(policy)
-			for _, profile := range policy.Provider(world.seller.service.Slug()).Profiles {
-				if 0 < profile.GpuCount {
-					profile.GpuTopology = "single"
-					profile.GpuDriverMin = "570.86.15"
-					profile.GpuVbiosReleases = []*sidecar.ComputePolicyGpuVbiosRelease{{Version: "97.00.88.00.0f", Release: "1.8.0"}}
-				}
-			}
-		})
+		// the policy pins a machine of eight GPUs too, which NVIDIA is asked about
+		world.listGpuMachines(&userTeeGpuState{name: "pinned", gpus: userTeeGpuCount})
+		world.publishGpuPolicy(nil)
 		dana := world.addPerson(ctx, "user-notice-1-dana")
 		if err := dana.running.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: world.seller.net}, world.seller.net.RootCAs()); err != nil {
 			t.Fatal(err)

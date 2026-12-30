@@ -2392,7 +2392,7 @@ func TestE2eUserDue16(t *testing.T) {
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		laptop := world.hosts["laptop"]
 		desk := laptop.openDesk(ctx, t, "due16")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		world.links.join(t, laptop.device.Sidecar())
 		_, phone := world.openPhone(ctx, t)
@@ -2816,7 +2816,7 @@ func (self *dueHostWorld) checkHostStatusPlace(ctx context.Context, t testing.TB
 }
 
 // DUE-17. Dana's agent on her laptop has helpers at work on her desktop and on
-// build1. The run reports all three machines every five seconds over her own
+// build1, where she has sessions open. The run reports all three machines every five seconds over her own
 // links, her apps show them, each keeps its latest sample in her vault, and
 // no server is told a figure.
 func TestE2eUserDue17(t *testing.T) {
@@ -2860,15 +2860,13 @@ func TestE2eUserDue17(t *testing.T) {
 			})
 			world.links.join(t, host.device.Sidecar())
 		}
+		closing.Plant(world.privacy, "DUE-17 plan goal", dueScoutGoal)
 		desk := laptop.openDesk(ctx, t, "due17")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
-		// Her agent starts its helpers on the other two as in an app that runs its
-		// own core, for the reason that openSessions gives.
-		t.Cleanup(laptop.device.Sidecar().UseMemberReplicaForTest(t))
 
-		// Dana's list names both machines, and the agent is told to use them.
+		// Dana's list names both machines.
 		var listed string
 		awaitPassiveVaultT3(t, ctx, "Dana's list of her harnesses", func(context.Context) (bool, error) {
 			var err error
@@ -2879,74 +2877,77 @@ func TestE2eUserDue17(t *testing.T) {
 			}
 			return err == nil, err
 		})
-		where := map[*dueHostDevice]string{}
 		for _, host := range []*dueHostDevice{desktop, build1} {
-			where[host] = "device:" + host.id().String()
-			if !strings.Contains(listed, `"`+where[host]+`"`) {
+			if name := "device:" + host.id().String(); !strings.Contains(listed, `"`+name+`"`) {
 				t.Fatalf("Dana's harnesses do not list the %s:\n%s", host.name, listed)
 			}
 		}
+		// The laptop runs ur, so its agents have work done on a machine of hers only while she has a session open there
+		// (owner decision 1666).
+		app.openSessions(ctx, t, desktop, build1)
+		app.forgetTasks(t)
 
-		launch := func(id, name string, host *dueHostDevice) *computetest.ScriptedToolCall {
-			return &computetest.ScriptedToolCall{Id: id, Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(
-				`{"name":%q,"model":%q,"instructions":"Read the notes for %s.","tools":["read"],"where":%q}`,
-				name, computetest.ScriptedModelDefaultName, name, where[host])}
-		}
-		// A helper holds its host at work until the test lets it answer.
-		helper := func(name string, host *dueHostDevice) *computetest.ScriptedStall {
-			stall := computetest.NewScriptedStall(0)
-			if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Read the notes for " + name + "."},
-				Text: []string{"The notes for " + name + " are read."}, Stall: stall}); err != nil {
-				t.Fatal(err)
-			}
-			return stall
-		}
-		reach := func(stall *computetest.ScriptedStall, name string) {
+		// What the laptop reads of itself for a while, beside what loads says it is at in between.
+		fill := func(load float64) {
 			t.Helper()
-			bound, cancel := context.WithTimeout(ctx, dueStartBound)
-			defer cancel()
-			select {
-			case <-stall.Reached():
-			case <-bound.Done():
-				t.Fatalf("%s never started: %v\n%s", name, bound.Err(), dueLastRequest(t, laptop.model))
-			}
+			laptop.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = load })
+			world.sample(ctx, t, laptop)
 		}
-		open := func(name string) (string, sidecar.HarnessAgent) {
+		const full = .95
+		var asked time.Time
+		// Dana's agent with one helper for each of pages. The laptop is full while they start, so each goes to another
+		// machine. A helper holds its machine at work until the test lets it answer.
+		survey := func(name string, pages ...string) (*dueScouts, map[*dueHostDevice]*computetest.ScriptedStall) {
 			t.Helper()
-			agentId, err := app.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, computetest.ScriptedModelDefaultName))
-			if err != nil {
-				t.Fatal(err)
+			var steps []dueCapacityStep
+			for _, page := range pages {
+				steps = append(steps, dueScoutStep(page, 1))
 			}
-			return agentId, laptop.agent(t, agentId)
+			scouts := app.openScoutsWithin(ctx, t, laptop, name, "2 hours", all, steps...)
+			// What the agent's own call takes is measured on a quiet laptop first.
+			world.sample(ctx, t, laptop)
+			fill(full)
+			asked = world.clock.Now()
+			scouts.plan.release()
+			at := map[*dueHostDevice]*computetest.ScriptedStall{}
+			for _, page := range pages {
+				host := scouts.host(ctx, t, page)
+				if host == laptop || at[host] != nil {
+					t.Fatalf("page %s went to the %s, which is full or has a page", page, host.name)
+				}
+				at[host] = scouts.helpers[host][page]
+			}
+			fill(loads[laptop])
+			return scouts, at
 		}
-
-		const agentName = "dana-survey"
-		agentId, agent := open(agentName)
-		defer app.view.Close(agentId)
-		run := agent.Run().Id()
-		deskNotes, buildNotes := helper("desk-notes", desktop), helper("build-notes", build1)
-		planned := duePlanTurn(t, "Survey the notes", "Every note is read", "Read the notes", 20)
-		launches := &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{launch("due17-desk", "desk-notes", desktop), launch("due17-build", "build-notes", build1)}}
-		again := &dueCapacityTurn{calls: []*computetest.ScriptedToolCall{launch("due17-again", "desk-more", desktop)}}
-		wait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":%q}`, where[build1]+"/build-notes")}
-		end := &dueCapacityTurn{text: "Every note is read."}
-		turns := []*dueCapacityTurn{planned, launches, again, wait, end}
-		prompt := "Survey the notes on all three machines. " + world.private("DUE-17 prompt")
-		scriptDueCapacityTurns(t, laptop.model, "due17", prompt, turns)
 
 		// Step 1: with work on all three, the run holds each one's whole report.
-		if err := app.view.Prompt(agentId, prompt); err != nil {
-			t.Fatal(err)
+		const agentName = "dana-survey"
+		scouts, helpers := survey(agentName, "desk-notes", "build-notes")
+		agentId, run := scouts.id, scouts.agent.Run().Id()
+		if helpers[desktop] == nil || helpers[build1] == nil {
+			t.Fatalf("the helpers are not on the desktop and build1: %v", slices.Collect(maps.Keys(helpers)))
 		}
-		planned.await(ctx, t, "its plan")
-		planned.release()
-		launches.await(ctx, t, "its launches")
-		launches.release()
-		reach(deskNotes, "the desktop's helper")
-		reach(buildNotes, "build1's helper")
+		// Each daemon keeps its host's sample at its run's start. A helper's run is its machine's own. What a helper
+		// takes there is measured before any other work comes.
+		kept := map[*dueHostDevice]time.Time{}
+		for _, host := range all {
+			since := world.started
+			if host != laptop {
+				since = asked
+				world.sample(ctx, t, host)
+			}
+			status := world.awaitHostStatus(ctx, t, laptop, host, since)
+			kept[host] = status.At
+			if status.Load != startLoads[host] || status.Model != host.host.reading().Model {
+				t.Errorf("the vault holds %+v for the %s at its run's start", status, host.name)
+			}
+		}
 		working := world.clock.Now()
 		asSet := func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool { return sample.Load == loads[host] }
-		first := app.awaitHosts(ctx, t, run, "a report of all three hosts", asSet, all...)
+		first := app.awaitHosts(ctx, t, run, "a report of all three hosts", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+			return asSet(host, sample) && !sample.At.Before(working)
+		}, all...)
 		for _, host := range all {
 			got := dueHostSample(first, host)
 			want := host.host.reading()
@@ -2997,17 +2998,10 @@ func TestE2eUserDue17(t *testing.T) {
 			}, all...)
 		})
 
-		// Step 3: each daemon kept its host's sample at its run's start and,
-		// though it was read every five seconds since, not again before five
-		// minutes have passed.
-		kept := map[*dueHostDevice]time.Time{}
+		// Step 3: though each host was read every five seconds since, it is not written again before five minutes have
+		// passed.
 		for _, host := range all {
-			status := world.awaitHostStatus(ctx, t, laptop, host, world.started)
-			kept[host] = status.At
-			if status.Load != startLoads[host] || status.Model != host.host.reading().Model {
-				t.Errorf("the vault holds %+v for the %s at its run's start", status, host.name)
-			}
-			if reads := host.host.callsOf(dueHostCallMeasure); !reads[len(reads)-1].At.After(status.At) {
+			if reads := host.host.callsOf(dueHostCallMeasure); !reads[len(reads)-1].At.After(kept[host]) {
 				t.Errorf("the %s was not read again after its first status", host.name)
 			}
 		}
@@ -3023,22 +3017,29 @@ func TestE2eUserDue17(t *testing.T) {
 		}
 		world.checkHostStatusPlace(ctx, t, laptop, agentName, all...)
 
+		// The desktop's helper answers, while build1's works on.
+		helpers[desktop].Release()
+		app.awaitWhere(ctx, t, "the desktop's answer in the agent's queue", func(event *sidecar.HarnessEvent) bool {
+			var queued []string
+			return event.Type == sidecar.HarnessEventQueueUpdate && event.Agent == agentId && event.Decode("steering", &queued) && len(queued) == 1
+		}, 1)
+
 		// Also: the desktop sleeps. The others report on, and nothing more is
 		// placed on it.
 		desktop.host.sleep(true)
 		world.links.sleep(desktop.id(), true)
 		asleep := world.clock.Now()
+		before := len(desktop.model.Calls())
 		app.awaitHosts(ctx, t, run, "a report without the desktop", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
 			return asSet(host, sample) && sample.At.After(asleep.Add(interval))
 		}, laptop, build1)
-		again.await(ctx, t, "its answer after the launches")
-		again.release()
-		wait.await(ctx, t, "the refused launch's answer")
-		if shown := dueLastRequest(t, laptop.model); strings.Contains(shown, "launched") || !strings.Contains(shown, "due17-again") {
-			t.Fatalf("a launch on the sleeping desktop answered:\n%s", shown)
+		more, moreHelpers := survey("dana-more", "more-notes")
+		if moreHelpers[build1] == nil {
+			t.Fatal("with the desktop asleep the next page did not go to build1")
 		}
-		if calls := len(desktop.model.Calls()); calls != 1 {
-			t.Fatalf("the sleeping desktop's model was called %d times", calls-1)
+		more.finish(ctx, t, app, laptop)
+		if calls := len(desktop.model.Calls()); calls != before {
+			t.Fatalf("the sleeping desktop's model was called %d times", calls-before)
 		}
 		for _, samples := range app.hostReports(run) {
 			if sample := dueHostSample(samples, desktop); sample != nil && sample.At.After(asleep.Add(late)) {
@@ -3049,17 +3050,7 @@ func TestE2eUserDue17(t *testing.T) {
 		// Step 4: the run ends, and with it the reports of every host. Each
 		// status then in the vault is newer than its machine's last work.
 		ending := world.clock.Now()
-		buildNotes.Release()
-		wait.release()
-		end.await(ctx, t, "build1's answer")
-		if shown := dueLastRequest(t, laptop.model); !strings.Contains(shown, "The notes for build-notes are read.") {
-			t.Fatalf("the agent was not given build1's answer:\n%s", shown)
-		}
-		end.release()
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
-		app.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
+		scouts.finish(ctx, t, app, laptop)
 		ended := world.clock.Now()
 		for _, host := range []*dueHostDevice{laptop, build1} {
 			if status := world.awaitHostStatus(ctx, t, laptop, host, ending); status.Load != loads[host] {
@@ -3069,28 +3060,12 @@ func TestE2eUserDue17(t *testing.T) {
 		world.clock.Advance(time.Minute)
 
 		// The next run reports again, from its own start.
-		const nextName = "dana-recheck"
-		nextId, next := open(nextName)
-		defer app.view.Close(nextId)
-		nextNotes := helper("build-again", build1)
-		nextTurns := []*dueCapacityTurn{
-			duePlanTurn(t, "Survey build1's notes again", "Every note is read", "Read the notes", 10),
-			{calls: []*computetest.ScriptedToolCall{launch("due17-next", "build-again", build1)}},
-			{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":%q}`, where[build1]+"/build-again")},
-			{text: "Read again."},
-		}
-		nextPrompt := "Read build1's notes again."
-		scriptDueCapacityTurns(t, laptop.model, "due17-next", nextPrompt, nextTurns)
 		restarted := world.clock.Now()
-		if err := app.view.Prompt(nextId, nextPrompt); err != nil {
-			t.Fatal(err)
+		next, nextHelpers := survey("dana-recheck", "notes-again")
+		if nextHelpers[build1] == nil {
+			t.Fatal("the next run's page did not go to build1")
 		}
-		for _, turn := range nextTurns[:2] {
-			turn.await(ctx, t, "its second run")
-			turn.release()
-		}
-		reach(nextNotes, "build1's second helper")
-		app.awaitHosts(ctx, t, next.Run().Id(), "the next run's report of both hosts", asSet, laptop, build1)
+		app.awaitHosts(ctx, t, next.agent.Run().Id(), "the next run's report of both hosts", asSet, laptop, build1)
 		for _, host := range []*dueHostDevice{laptop, build1} {
 			for _, read := range host.host.callsOf(dueHostCallMeasure) {
 				if read.At.After(ended.Add(interval)) && read.At.Before(restarted) {
@@ -3101,38 +3076,33 @@ func TestE2eUserDue17(t *testing.T) {
 		if reports := app.hostReports(run); dueHostSample(reports[len(reports)-1], laptop).At.After(ended) {
 			t.Errorf("the ended run reported at %s", dueHostSample(reports[len(reports)-1], laptop).At)
 		}
-		nextNotes.Release()
-		for _, turn := range nextTurns[2:] {
-			turn.await(ctx, t, "its second run's next words")
-			turn.release()
-		}
-		if err := next.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		next.finish(ctx, t, app, laptop)
 
-		calls := slices.DeleteFunc(laptop.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != run })
-		for _, host := range all {
-			if left := host.model.Remaining(); left != 0 {
-				t.Errorf("%d of the %s's scripted answers were never asked for", left, host.name)
+		// Each agent's plan, its next turn and its last words. On the other machines, the words that open the session and
+		// one answer for each page.
+		for host, want := range map[*dueHostDevice]int{laptop: 9, desktop: 2, build1: 4} {
+			if calls := len(host.model.Calls()); calls != want {
+				t.Errorf("the %s's model was called %d times, want %d", host.name, calls, want)
 			}
 		}
-		if len(calls) != len(turns) {
-			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
-		}
-		// No request to the model carries a figure, only the person's screens do.
-		for i, call := range calls {
-			data, err := json.Marshal(call.Request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, host := range all {
-				if strings.Contains(string(data), host.host.reading().Model) {
-					t.Errorf("model call %d was told the %s's CPU", i, host.name)
+		// No request to a model carries a figure, only the person's screens do.
+		for _, machine := range all {
+			for i, call := range machine.model.Calls() {
+				data, err := json.Marshal(call.Request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, host := range all {
+					if strings.Contains(string(data), host.host.reading().Model) {
+						t.Errorf("model call %d on the %s was told the %s's CPU", i, machine.name, host.name)
+					}
 				}
 			}
 		}
-		world.checkRecord(ctx, t, build1.record, laptop, agent, calls, "Every note is read.")
-		app.says(t, closing, prompt, "Every note is read.")
+		for _, one := range []*dueScouts{scouts, more, next} {
+			world.checkRecord(ctx, t, build1.record, laptop, one.agent, one.calls(laptop), one.end.text)
+		}
+		app.says(t, closing, scouts.end.text, scouts.id, more.id, next.id)
 		closing.Screens().Showed("laptop", "ur harness deadline", terminal)
 		closing.Screens().Says("laptop", "ur harness deadline", lines...)
 		world.finish(ctx, t)
@@ -3285,13 +3255,13 @@ func TestE2eUserDue18(t *testing.T) {
 		})
 
 		desk := laptop.openDesk(ctx, t, "due18")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
-		if asked := desk.person.linked(); len(asked) != 1 {
+		if asked := desk.unlock.linked(); len(asked) != 1 {
 			t.Errorf("the laptop's daemon asked Dana to unlock for %q, not once for build1", asked)
 		}
 
@@ -3515,14 +3485,14 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
-	settings.Configure = func(host string, core *sidecar.SidecarSettings) {
+	settings.ContextWindow = 1024 * 1024
+	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
 		if host == build.Name {
-			// her enclave's run has 32 at work, or half its logical cores (DESIGN-COMPUTE 34.8). This core of it runs as a
-			// desktop's does, whose 200 are not its own
-			core.Harness.AgentDesktopConcurrentCount = 1
+			// build1 has no container here, and a desktop has 200 of one run's agents at work (§53.7): it is set to the 32
+			// that an enclave has
+			settings.Harness.AgentDesktopConcurrentCount = cores
 		}
 	}
-	settings.ContextWindow = 1024 * 1024
 	// 500 helpers journal some ten thousand entries. Dana's daemons send them while the helpers work, not all at once when
 	// she reads the run.
 	settings.RunRecords = true
@@ -3534,7 +3504,7 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 		world.fundWrites(t)
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		desk := laptop.openDesk(ctx, t, "due18")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, laptop.device.Sidecar())
@@ -3828,17 +3798,10 @@ func (self *dueScouts) finish(ctx context.Context, t testing.TB, app *dueHostVie
 	}
 }
 
-// Dana has a session open on each of hosts from her computer from, where self's
-// app runs, which is what lets the Harness there place its own work on them.
-//
-// The computer's own core attaches, and has a member replica from here on, as
-// the core has that an app runs itself: no other core opens the person's other
-// devices by itself, or gives its Harness a host there. Through ur daemon a
-// person's link to another device of theirs is theirs alone, since any program
-// there could use one (the controller's personOnly).
-func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, from *dueHostDevice, hosts ...*dueHostDevice) {
+// Dana has a session open on each of hosts from where app runs, which is what
+// lets the Harness there place its own work on them.
+func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts ...*dueHostDevice) {
 	t.Helper()
-	t.Cleanup(from.device.Sidecar().UseMemberReplicaForTest(t))
 	for _, host := range hosts {
 		prompt := "Stand by on " + host.name + "."
 		turn := &dueCapacityTurn{text: "Standing by."}
@@ -3851,15 +3814,7 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, from *d
 		if err := agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		session, err := from.device.Sidecar().AttachRemoteHarness(ctx, "device:"+host.id().String(), agent.Run().Id())
-		if err != nil {
-			t.Fatalf("attach the %s to the %s: %v", from.name, host.name, err)
-		}
-		t.Cleanup(func() { session.Close() })
-		row, err := session.SessionAgent(ctx)
-		if err != nil || row == nil || row.Id != agent.Id() {
-			t.Fatalf("the %s attached to %+v on the %s, want agent %s: %v", from.name, row, host.name, agent.Id(), err)
-		}
+		self.attach(ctx, t, host, agent)
 	}
 }
 
@@ -3893,9 +3848,9 @@ func TestE2eUserDue19(t *testing.T) {
 		closing.Plant(world.privacy, "DUE-19 plan goal", dueScoutGoal)
 		desk := build1.openDesk(ctx, t, "due19")
 		desk.skipReview(ctx, t)
-		app := newDueHostView(t, "build1", desk.app)
+		app := newDueDeskView(t, "build1", desk)
 		app.registerKey(t)
-		app.openSessions(ctx, t, build1, build2)
+		app.openSessions(ctx, t, build2)
 		both := []*dueHostDevice{build1, build2}
 		load := func(host *dueHostDevice, load float64) {
 			t.Helper()
@@ -4037,7 +3992,7 @@ func TestE2eUserDue20(t *testing.T) {
 		closing.Plant(world.privacy, "DUE-20 plan goal", dueScoutGoal)
 		desk := build1.openDesk(ctx, t, "due20")
 		desk.skipReview(ctx, t)
-		app := newDueHostView(t, "build1", desk.app)
+		app := newDueDeskView(t, "build1", desk)
 		app.registerKey(t)
 
 		design := func() *dueCapacityPlan {
@@ -4130,7 +4085,7 @@ func TestE2eUserDue20(t *testing.T) {
 		within(one[0], 50, work, 1)
 
 		// Step 2: with her other two hosts the same plan and deadline fit whole.
-		app.openSessions(ctx, t, build1, build2, build3)
+		app.openSessions(ctx, t, build2, build3)
 		three, shown := planned("three-hosts", 3, design())
 		if three[0].Fit.EstimateMinutes != 50 || !three[0].Fit.Fits || firstPass(three[0]) != 1+shardCount || len(three[0].Fit.Cuts) != 0 ||
 			strings.Contains(shown[0], dueCutRequest) {
@@ -4344,7 +4299,6 @@ func (self *dueStack) openPhoneChoice(ctx context.Context, t testing.TB, choice 
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent = agentFoldersParent(t, self.phone.Core())
 	return self.openAgent(ctx, t, view, self.phone.Core(), parent, choice)
 }
 
@@ -4373,7 +4327,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 		t.Fatal(err)
 	}
 	opened := &dueAgent{stack: self, device: self.deviceName(core), view: view, id: id, agent: userBotFileAgent(t, core, id)}
-	opened.workspace = checkUserBotFileWorkspace(t, parent, true)
+	opened.workspace = userAgentWorkspace(t, core, opened.agent.Id())
 	for path, text := range map[string]string{dueLoginPath: dueLoginBroken, dueNotePath: "# Changes\n"} {
 		file := filepath.Join(opened.workspace, path)
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -4401,7 +4355,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 		if err := view.Close(id); err != nil {
 			t.Errorf("close Dana's agent: %v", err)
 		}
-		checkUserBotFileWorkspace(t, parent, false)
+		userWorkspaceGone(t, opened.workspace)
 	}
 }
 

@@ -764,10 +764,20 @@ func openUserTeam4Socket(ctx context.Context, t testing.TB, device *sidecart3.T3
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	dial, err := device.Sidecar().Dial(ctx, name, nil)
-	if err != nil {
-		t.Fatalf("%s opens %s: %v", device.Name, name, err)
-	}
+	var dial *sidecar.SocketConn
+	// a service that has not read the statement that let the device in yet answers as in denyUserTeam4Socket
+	userRecoveryWait(ctx, t, fmt.Sprintf("%s's dial to %s", device.Name, name), func() (bool, error) {
+		conn, err := device.Sidecar().Dial(ctx, name, nil)
+		var code *sidecar.SocketCodeError
+		if errors.Is(err, sidecar.ErrSocketUnavailable) && errors.As(err, &code) && 0 < code.RetryAfter {
+			return false, err
+		}
+		if err != nil {
+			t.Fatalf("%s opens %s: %v", device.Name, name, err)
+		}
+		dial = conn
+		return true, nil
+	})
 	return acceptUserTeam4Socket(ctx, t, device, dial, listener, name)
 }
 

@@ -607,14 +607,8 @@ func openUserHstr8App(ctx context.Context, t testing.TB, world *dueHostWorld, la
 	if err := os.Symlink(desk.cli.instance+".sock", filepath.Join(desk.cli.home, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
 		t.Fatal(err)
 	}
-	api := ownUserDesktopApi(t, world.space)
-	api.SetByJwt(session.NewByJwt(world.network.NetworkId, world.network.OwnerUserId, "dana", false, false).Testing_Sign())
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign Dana's app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
+	root := session.NewByJwt(world.network.NetworkId, world.network.OwnerUserId, "dana", false, false).Testing_Sign()
+	app := openUserSignedInApi(ctx, t, world.space, root, "Dana's laptop", "synthetic laptop").OpenDesktopSidecar(nil)
 	if app == nil {
 		t.Fatalf("Dana's signed-in app does not open the laptop's daemon, whose device is %+v and enrolled as %+v", core.Status(), core.Enrollment())
 	}

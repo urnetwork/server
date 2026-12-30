@@ -268,13 +268,9 @@ func (self *parWriterRun) clone(t testing.TB, branch string) string {
 // Every clone in the laptop's agent workspaces that has branch checked out.
 func (self *parStack) clones(t testing.TB, branch string) []string {
 	t.Helper()
-	workspaces, err := os.ReadDir(self.workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	found := []string{}
-	for _, workspace := range workspaces {
-		dir := filepath.Join(self.workspace, workspace.Name(), parCloneName)
+	for _, workspace := range userWorkspaces(t, self.workspace) {
+		dir := filepath.Join(workspace, parCloneName)
 		head, err := os.ReadFile(filepath.Join(dir, ".git", "HEAD"))
 		if err == nil && strings.TrimSpace(string(head)) == "ref: refs/heads/"+branch {
 			found = append(found, dir)

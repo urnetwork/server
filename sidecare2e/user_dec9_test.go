@@ -239,6 +239,7 @@ func TestE2eUserDec9(t *testing.T) {
 			t.Errorf("a Team with no rule for enclaves is told %v:\n%s", err, shown)
 		}
 		allowUserDec9Enclaves(t, ctx, plans, team, laptop)
+		turnWorldMailOn(ctx, t, laptop.Sidecar().Identity().NetworkId)
 
 		// The older text promised a checked TEE. No room is offered under it, on either of Ana's screens.
 		spec, err := json.Marshal(&sidecar.EnclaveLaunchSpec{Name: userDec9Cellar, Shape: userPlanEnclaveShape, Provider: sidecar.EnclaveProviderCathedral})
@@ -303,7 +304,7 @@ func TestE2eUserDec9(t *testing.T) {
 		if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, createIndexer...)); err == nil || !strings.Contains(string(shown), sidecar.ErrMailReceiveNetworkOff.Error()) {
 			t.Errorf("an indexer of a network whose mail is off is told %v:\n%s", err, shown)
 		}
-		worldTurnMailOn(ctx, t, team.NetworkId)
+		turnWorldMailOn(ctx, t, team.NetworkId)
 		transcript, err = terminal.planConverse(t, ctx, []userPlanStep{{prompt: "Request approval for this launch?", answer: "n", act: func(shown string) {
 			for _, line := range []string{userDec9Badge, userDec9Mail} {
 				if !strings.Contains(shown, line) {

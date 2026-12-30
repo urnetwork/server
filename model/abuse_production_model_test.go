@@ -296,6 +296,7 @@ func TestProduceLegalRequestExportsAndLogs(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		world := newTestProductionWorld(t, ctx)
+		// its store is at our servers, as a compute plan's is
 		if err := Testing_HoldNetworkLog(ctx, world.networkId); err != nil {
 			t.Fatal(err)
 		}
@@ -354,7 +355,7 @@ func TestProduceLegalRequestExportsAndLogs(t *testing.T) {
 				t.Errorf("%s: %+v", name, section)
 			}
 		}
-		// api holds the network's log, so the network does not keep its own storage and sock-1 is not reached
+		// sock-1 is a network's alone that keeps its own storage
 		if section := testProductionSection(t, production, "socket_registrations"); section.State != AbuseProductionStateNotReached || section.Reason == "" || len(section.Records) != 0 {
 			t.Errorf("socket_registrations: %+v", section)
 		}

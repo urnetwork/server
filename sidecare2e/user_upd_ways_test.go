@@ -367,13 +367,13 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 			t.Errorf("%s: ur update asked for %s %s", on.Name, write.Kind, write.Path)
 		}
 	}
-	requests, public := kit.Site.FilesRead(asked), updReads(updRelease3)[:4]
+	requests := kit.Site.RequestsSince(asked)
 	if (len(requests) == 0) != built {
 		t.Errorf("%s: ur update sent %d requests", on.Name, len(requests))
 	}
-	for _, name := range requests {
-		if !slices.Contains(public, name) {
-			t.Errorf("%s: ur update fetched %s", on.Name, name)
+	for _, request := range requests {
+		if !slices.Contains(updCheckAddresses(kit.Site.Latest()), request.Address()) {
+			t.Errorf("%s: ur update fetched %s", on.Name, request.Address())
 		}
 	}
 	if err := kit.Site.CheckAnonymous(asked, "dana"); err != nil {
@@ -381,7 +381,7 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 	}
 }
 
-// UPD-6. A ur that a snap, Homebrew, a cloud image, a Mac's installer or a person's own build put there says that 0.4.3 is
+// UPD-6. A ur that a snap, Homebrew, a cloud image, a Mac's installer or a person's own build put there says that 2026.4.3 is
 // out and who updates it, and changes nothing. The Mac is a computer laid out as one, whose ur takes itself to be on
 // macOS; the Mac and the Windows computer themselves are TestE2eUserUpd6Devices.
 func TestE2eUserUpd6(t *testing.T) {
@@ -395,11 +395,11 @@ func TestE2eUserUpd6(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, err := computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{
-			Form: computetest.FakeReleaseTarGz, Version: args.Version, Goos: "darwin", Goarch: runtime.GOARCH, Program: program})
+			Form: computetest.FakeReleaseTarGz, Version: args.Version, Goos: "darwin", Goarch: computer.MacosGoarch, Program: program})
 		if err != nil {
 			t.Fatal(err)
 		}
-		args.Files[computetest.FakeReleaseArtifactName(args.Version, computetest.FakeReleaseTarGz, "darwin", runtime.GOARCH)] = data
+		args.Files[computetest.FakeReleaseArtifactName(args.Version, computetest.FakeReleaseTarGz, "darwin", computer.MacosGoarch)] = data
 	})
 	source, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{})
 	if err != nil {

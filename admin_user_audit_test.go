@@ -174,7 +174,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"GetNetworkAdminUserIdAndUserAuth": {count: 3, class: adminUserIdOwner, why: "the network account that receives mail and its login address"},
 	},
 	"model/hosted_proxy_plan.go": {
-		"<decl>": {count: 3, class: adminUserIdOwner, why: "when the account got its first address, by its sign-ins, which the free plan's grace for a hosted proxy goes by. It lets nobody act. A team's owner of record has no sign-in, so a team with no plan any more gets no grace by it"},
+		"<decl>": {count: 3, class: adminUserIdOwner, why: "when the network's account got its first address, for the time a free network keeps its hosted proxies; a team's owner of record has none, and a team pays for its proxies"},
 	},
 	"model/lag_guest_model.go": {
 		"CreateLagGuestNetwork": {count: 1, class: adminUserIdOwner, why: "a guest network's creation"},
@@ -234,8 +234,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"networkNameActs": {count: 1, class: adminUserIdMember, why: "who acts for the network in what concerns its name: a personal network's owner; in a team a live member whose role holds the Admin permission, read from network_member (memberRenamesNetwork). A client's credential is refused before the read, so a tagged lineage's, which names a team's owner of record, acts for nobody"},
 	},
 	"model/network_plan_end_notice.go": {
-		"returnedMailAddressesInTx":   {count: 1, class: adminUserIdNetwork, why: "the networks that the person of a mail address owns, at which our servers noted that the address sent mail back; the team that theirs converted into, which keeps that note, is read beside them (NetworkOfOwnSignInSql)"},
-		"GetNetworkIdOfSignInAddress": {count: 1, class: adminUserIdNetwork, why: "the reader's own network, for the language of a mail to them alone. It reads none for a person whose network converted into a team, and the mail then goes by the network it is about"},
+		"returnedMailAddressesInTx": {count: 1, class: adminUserIdNetwork, why: "the networks a mail's reader owns, and by NetworkOfOwnSignInSql the team that theirs converted into, whose campaign mail came back"},
 	},
 	"model/network_rename_model.go": {
 		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "a personal network's owner renames it; in a team, whose owner of record no member's user is, a live member whose role holds the Admin permission does, read from network_member"},
@@ -335,16 +334,13 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"CreateX402AgentNetwork": {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 	},
 	"session/by_jwt.go": {
-		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: refused for a team's client"},
+		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: a team's client takes the membership of whoever opened it (teamClientOpenerWithQuery), or is refused"},
 		"getNetworkIdForUser":     {count: 1, class: adminUserIdNetwork, why: "a legacy credential's repair; never a member credential; a network converted into a team is no longer its first Owner's own, so its credentials with no network_id stay refused"},
 		"validateByJwtStateQuery": {count: 4, class: adminUserIdMember, why: "an owner's credential, which in a team the owner of record's change time refuses but for a client credential of a tagged lineage (QD-1194); a member credential takes validateMemberByJwtStateQuery, and one minted before its network converted into a team, whose user is no longer the network's admin, is read in the same query as its first Owner's membership and adopted as it (convertedOwnerMemberSql), never as the owner"},
 	},
 	"session/revocation_record.go": {
 		"RotateCredentialRecordsInTx": {count: 1, class: adminUserIdOwner, why: "the owner's records; member credentials stay on the query"},
 		"queryRevocationRecordFacts":  {count: 1, class: adminUserIdMember, why: "an owner's record covers only a tagged client on a team (QD-1194). Member credentials, including the converted network's first Owner, use the membership query"},
-	},
-	"session/session_mint.go": {
-		"MintHostedSession": {count: 1, class: adminUserIdOwner, why: "main's hosted proxy lineage follows the account's credential cutoff past a password reset (main's owner decision 4); a timestamp, never an identity"},
 	},
 	"session/session_operation.go": {
 		"EnforceSessionOperation": {count: 1, class: adminUserIdMember, why: "an owner's operation: a member actor is cancelled, failing closed"},

@@ -200,11 +200,11 @@ func newHstr11Bench(t testing.TB, ctx context.Context, model hstr11Model, tasks 
 
 // The one workspace of the trial under way.
 func (self *hstr11Bench) workspace() (string, error) {
-	entries, err := agentFolders(self.host.parent)
-	if err != nil || len(entries) != 1 {
-		return "", fmt.Errorf("the trial has %d workspaces: %v", len(entries), err)
+	workspace, err := userOneWorkspace(self.host.parent)
+	if err != nil {
+		return "", fmt.Errorf("the trial has %w", err)
 	}
-	return filepath.Join(self.host.parent, entries[0].Name()), nil
+	return workspace, nil
 }
 
 // What the model does with a task, turn by turn. Every turn but the last makes calls.

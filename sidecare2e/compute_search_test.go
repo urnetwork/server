@@ -119,13 +119,14 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 			t.Fatalf("%d requests reached the gateway before the disclosure", len(requests))
 		}
 		device.acknowledge(ctx)
-		// The device asks for the terms first, so the question stays on it, and the broker holds them too.
-		var terms *sidecar.WebSearchTermsError
-		if err := device.requireRefused(ctx, "an observatory before the clause", sidecar.WebSearchCodeTermsRequired); !errors.As(err, &terms) || terms.Terms.WebSearchClause == nil {
-			t.Fatalf("a search before the clause was refused without the terms: %v", err)
+		// the device reads the clause first and shows it, and the broker holds nothing for a device that asks all the same
+		var required *sidecar.WebSearchTermsError
+		if err := device.requireRefused(ctx, "an observatory before the clause", sidecar.WebSearchCodeTermsRequired); !errors.As(err, &required) ||
+			required.Terms == nil || required.Terms.WebSearchClause == nil || required.Terms.WebSearchClause.Version != 1 {
+			t.Fatalf("a search before the clause showed no terms: %v", err)
 		}
 		if _, err := device.authorize(ctx, searchFixtureAmount); searchRefusalReason(err) != computeservice.ComputeSearchOffReasonClause {
-			t.Fatalf("the broker authorized a search before the clause, or refused it for another reason: %v", err)
+			t.Fatalf("an authorization before the clause was refused with %v", err)
 		}
 		if requests := world.parallel.Requests(); len(requests) != 0 {
 			t.Fatalf("a search before the clause left %d requests at the gateway, the last %+v", len(requests), requests[len(requests)-1])

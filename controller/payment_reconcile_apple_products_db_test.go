@@ -38,11 +38,12 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 		env := newAppleHistoryTestEnv(t)
 		run := func(dryRun bool, credited int, ended int, seats int64) *PaymentReconcileRunResult {
 			t.Helper()
-			// on the fixture's clock, on which the seats are read
 			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
-				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun, clock: func() time.Time { return self.now }})
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, ended})
+			// the hourly run ends a month at the time it ran, by the server's clock
+			self.now = server.NowUtc()
 			connect.AssertEqual(t, self.paid(ctx), seats)
 			return result
 		}

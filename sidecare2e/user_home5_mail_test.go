@@ -81,6 +81,8 @@ func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
 			}
 			holds = world.Phone.app
 			address = makeUserStart1Address(ctx, t, holds, "dana")
+			// the receiver opens only behind the phone's own gate
+			awaitAppGate(ctx, t, "Dana's phone", holds.Core())
 			closing.keepsItsOwnStore(world.Network, []sidecar.Id{holds.Core().Identity().SidecarId})
 		}
 		app := world.Phone.app

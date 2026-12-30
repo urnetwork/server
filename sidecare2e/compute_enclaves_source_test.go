@@ -33,21 +33,26 @@ import (
 // Publishes the policy whose one room image also says its payload root and its end, which a device makes a room by.
 func (self *computeEnclaveWorld) publishRoomImage() {
 	self.t.Helper()
-	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		line, err := sidecar.ParseEnclavePolicyLine(policy.Enclaves, nil)
-		if err != nil {
-			self.t.Fatal(err)
-		}
-		index := slices.IndexFunc(line.Cathedral.RoomImages, func(image *sidecar.EnclaveRoomImagePin) bool { return image.Version == self.image.Version })
-		if index < 0 {
-			self.t.Fatalf("the world pins no image %s", self.image.Version)
-		}
-		image := line.Cathedral.RoomImages[index]
-		image.PayloadRootSha256, image.ExpiresMs = hex.EncodeToString(self.image.PayloadRootSha256[:]), self.image.ProfileExpiresMs
-		if policy.Enclaves, err = json.Marshal(line); err != nil {
-			self.t.Fatal(err)
-		}
-	})
+	self.publishPolicy(self.sayRoomImage)
+}
+
+// Says in the policy the payload root and the end of the one room image it pins, as the policy's authors do before the
+// first room. A device makes a room by them, and a session in one that gives no report rests on them.
+func (self *computeEnclaveWorld) sayRoomImage(policy *sidecar.ComputePolicy) {
+	self.t.Helper()
+	line, err := sidecar.ParseEnclavePolicyLine(policy.Enclaves, nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	index := slices.IndexFunc(line.Cathedral.RoomImages, func(image *sidecar.EnclaveRoomImagePin) bool { return image.Version == self.image.Version })
+	if index < 0 {
+		self.t.Fatalf("the world pins no image %s", self.image.Version)
+	}
+	image := line.Cathedral.RoomImages[index]
+	image.PayloadRootSha256, image.ExpiresMs = hex.EncodeToString(self.image.PayloadRootSha256[:]), self.image.ProfileExpiresMs
+	if policy.Enclaves, err = json.Marshal(line); err != nil {
+		self.t.Fatal(err)
+	}
 }
 
 // Runs the deployment's hourly price job once with Cathedral its one seller, which publishes the catalog and the prices
@@ -318,12 +323,9 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 		if index < 0 || *machines[index] != (sidecar.EnclaveShape{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: world.hourNanoUsd()}) {
 			t.Fatalf("the price list's %s: %+v", enclaveWorldShape, machines)
 		}
-		// no registered SSH key and no overlay: it could never check the room
-		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrSshDeviceKeyRefused) {
-			t.Fatalf("a launch the device could not check: %v", err)
-		}
-		par15RegisterSsh(t, ctx, core)
-		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrRemoteHarnessUnavailable) {
+		// no overlay: it could never check the room. That it registered no SSH key is no reason, since reading a room's host
+		// key signs in nowhere
+		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrRemoteHarnessUnavailable) || errors.Is(err, sidecar.ErrSshDeviceKeyRefused) {
 			t.Fatalf("a launch the device could not reach: %v", err)
 		}
 		laptop.installRoomDial()
@@ -542,7 +544,7 @@ func TestComputeEnclaveShippedCutOff(t *testing.T) {
 
 // The network's indexer from the source an Owner's host ships. Its room follows the mailboxes the signed config names,
 // the device asks api for its key by its own proof, and it runs as the network's one indexer, on a
-// device that has registered no SSH key, since an indexer has no login. What it does with mail is TestE2eUserEnc4Indexer's.
+// device that has registered no SSH key, since an indexer has no login. What it does with mail is TestE2eUserEnc4's.
 func TestComputeEnclaveShippedIndexer(t *testing.T) {
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
@@ -575,7 +577,7 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		if chosen, err := launcher.IndexerShape(ctx); !errors.Is(err, sidecar.ErrMailReceiveNetworkOff) {
 			t.Fatalf("with the network's mail off the setup chose %q: %v", chosen, err)
 		}
-		worldTurnMailOn(ctx, t, laptop.networkId())
+		turnWorldMailOn(ctx, t, laptop.networkId())
 		if chosen, err := launcher.IndexerShape(ctx); err != nil || chosen != shape {
 			t.Fatalf("the setup chose %q, not %s: %v", chosen, shape, err)
 		}

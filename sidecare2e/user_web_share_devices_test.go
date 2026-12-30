@@ -670,9 +670,9 @@ func (self *userWeb5Journey) loseContractAnswer(ctx context.Context, t testing.T
 // The laptop's contracts, once its daemon and Cleo's have stopped, carried each file Cleo got once: at least its bytes,
 // and no more than their framing and what the cuts lost on the way beside them. Two devices of one network open a direct
 // path where they can (owner decision 1593), so a file's bytes ride a direct contract, which costs nothing (DESIGN.md
-// 20.6), or a relayed one: both count here, and the relayed ones make up what the balance has to show. Each closes as its ends report on it. One
-// that the platform made as a cut took the laptop's network may have no end that heard of it: nothing rode it, and the
-// platform's own sweep closes it, with nothing moved, once its deadline has passed.
+// 20.6), or a relayed one: both count here, and the relayed ones make up what the balance has to show. Each closes as its
+// ends report on it. One that the platform made as a cut took the laptop's network may have no end that heard of it:
+// nothing rode it, and the platform's own sweep closes it, with nothing moved, once its deadline has passed.
 func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB) {
 	t.Helper()
 	want := self.gotCount * self.settings.ReportByteCount
@@ -685,7 +685,7 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 	var lostSince time.Time
 	swept := false
 	for {
-		contracts, err := itBridgeNetworkContracts(ctx, self.world.Network.NetworkId)
+		contracts, err := itBridgeDeviceContracts(ctx, self.world.Network.NetworkId)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -701,10 +701,10 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 					lostCount += 1
 				}
 			}
-			if contract.ContractId == self.lostContractId && (!contract.Open && !swept || contract.UsedByteCount() != 0) {
-				t.Fatalf("the contract nobody heard of is open %t with %d bytes before its deadline", contract.Open, contract.UsedByteCount())
+			if contract.ContractId == self.lostContractId && (!contract.Open && !swept || contract.CarriedByteCount() != 0) {
+				t.Fatalf("the contract nobody heard of is open %t with %d bytes before its deadline", contract.Open, contract.CarriedByteCount())
 			}
-			moved += contract.UsedByteCount()
+			moved += contract.CarriedByteCount()
 			relayed += contract.SettledByteCount()
 		}
 		if want <= moved && len(open) == 0 {

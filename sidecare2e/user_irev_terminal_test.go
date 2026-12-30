@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -267,22 +266,13 @@ type userReviewFolder struct {
 // person's workspace.
 func (self *userReviewTerminal) openIn(t testing.TB, workspace, name, model string) *userReviewFolder {
 	t.Helper()
-	before, err := agentFolders(workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := userWorkspaces(t, workspace)
 	folder := &userReviewFolder{agent: self.open(t, name, model)}
-	after, err := agentFolders(workspace)
+	opened, err := userOneWorkspace(workspace, before...)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s opened %v", name, err)
 	}
-	opened := slices.DeleteFunc(after, func(entry os.DirEntry) bool {
-		return slices.ContainsFunc(before, func(known os.DirEntry) bool { return known.Name() == entry.Name() })
-	})
-	if len(opened) != 1 || !opened[0].IsDir() {
-		t.Fatalf("%s opened %d folders", name, len(opened))
-	}
-	folder.path = filepath.Join(workspace, opened[0].Name())
+	folder.path = opened
 	return folder
 }
 

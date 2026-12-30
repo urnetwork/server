@@ -169,6 +169,8 @@ TestE2eUserInst25	host-table	store5
 TestE2eUserInst25	release-ur	store5
 TestE2eUserInst26	host-table	store5
 TestE2eUserInst26	release-ur	store5
+TestE2eUserInst26Repair	host-table	store5
+TestE2eUserInst26Repair	release-ur	store5
 TestE2eUserInst27	host-table	store5
 TestE2eUserInst27	release-ur	store5
 TestE2eUserInst8	host-table	store5
@@ -193,7 +195,7 @@ TestE2eReleaseKitGoesThroughAProxy	release-ur	store5
 TestE2eReleaseKitInstallsAndUpdatesByEveryMethod	release-ur	store5
 TestE2eReleaseKitRefusesABrokenRelease	release-ur	store5
 TestE2eReleaseKitSurvivesACutUpdate	release-ur	store5
-TestE2eReleaseKitTakesASpareKey	release-ur	store5
+TestE2eReleaseKitChangesItsKeys	release-ur	store5
 TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd	release-ur	store5
 TestE2eReleaseKitServesARegistryToNpm	release-ur	store5
 TestE2eReleaseKitFindsAHomesHarnesses	release-ur	store5
@@ -221,6 +223,7 @@ TestE2eUserUpd13	release-ur	store5
 TestE2eUserSite5	host-table	store5
 TestE2eUserSite6	host-table	store5
 TestE2eUserHuman10Page	host-table	store5
+TestE2eUserScrub10BotAtUrIo	host-table	store5
 TestE2eUserImp1Page	host-table	store5
 TestE2eUserSafe2Page	host-table	store5
 TestE2eUserScrub10	host-table	store5

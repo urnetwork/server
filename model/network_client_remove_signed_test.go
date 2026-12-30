@@ -281,6 +281,167 @@ func TestRemoveClientSignedRemovesTheSubjectAtOnce(t *testing.T) {
 	})
 }
 
+// Two devices end the lost one that had the network's storage, each for another copy, at the same moment: one of them is
+// first, the other one removes nothing and hears which, and so does whoever comes later. The same answer once more is the
+// same. Once the first one is removed itself, another goes on in its place.
+func TestOneDeviceGoesOnWithALostOnesStorage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, userId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "storage-to", userId)
+		newTestRemoveSignedNetwork(t, ctx, networkId)
+		owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "storage-to"})
+		t.Cleanup(owner.Cancel)
+		holder := newTestRemoveSignedDevice(t, ctx, owner, false)
+		signers := []*testRemoveSignedDevice{newTestRemoveSignedDevice(t, ctx, owner, false), newTestRemoveSignedDevice(t, ctx, owner, false)}
+		copies := []*testRemoveSignedDevice{newTestRemoveSignedDevice(t, ctx, owner, false), newTestRemoveSignedDevice(t, ctx, owner, false)}
+		lost := bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST
+
+		signed := [][]byte{}
+		for i, signer := range signers {
+			signed = append(signed, signer.sidecarRevoke(t, networkId, holder.sidecarId, lost))
+			for name, args := range map[string]*RemoveNetworkClientArgs{
+				"the lost device itself":     {Signed: signed[i], StorageTo: &holder.sidecarId},
+				"no device of the network's": {Signed: signed[i], StorageTo: &networkId},
+				"a member's removal":         {Signed: signer.memberRevoke(t, networkId, userId), StorageTo: &copies[i].sidecarId},
+			} {
+				result, err := RemoveNetworkClient(args, signer.session)
+				if err != nil || result.Error == nil {
+					t.Fatalf("%s: %v %+v", name, err, result)
+				}
+			}
+		}
+		if clientActive, identityActive := holder.standing(t, ctx); !clientActive || !identityActive {
+			t.Fatal("a refused word on the storage removed the device that has it")
+		}
+
+		results, ended := make([]*RemoveNetworkClientResult, len(signers)), make(chan error, len(signers))
+		for i, signer := range signers {
+			go func() {
+				var err error
+				results[i], err = RemoveNetworkClient(&RemoveNetworkClientArgs{Signed: signed[i], StorageTo: &copies[i].sidecarId}, signer.session)
+				ended <- err
+			}()
+		}
+		for range signers {
+			if err := <-ended; err != nil {
+				t.Fatal(err)
+			}
+		}
+		first, second := 0, 1
+		if results[first].Error != nil {
+			first, second = second, first
+		}
+		requireTaken := func(name string, result *RemoveNetworkClientResult, by server.Id) {
+			t.Helper()
+			if result.Error == nil || result.Error.Code != RemoveClientSignedCodeStorageTaken || result.Error.SuccessorId == nil || *result.Error.SuccessorId != by {
+				t.Fatalf("%s: %+v, want %s first", name, result.Error, by)
+			}
+		}
+		if results[first].Error != nil {
+			t.Fatalf("nobody goes on with the storage: %+v and %+v", results[first].Error, results[second].Error)
+		}
+		requireTaken("the second one", results[second], copies[first].sidecarId)
+		connect.AssertEqual(t, len(testRemoveSignedEvents(t, ctx, networkId)), 1)
+		if clientActive, identityActive := holder.standing(t, ctx); clientActive || identityActive {
+			t.Fatal("the lost device stands")
+		}
+
+		post := func(signer *testRemoveSignedDevice, signed []byte, storageTo server.Id) *RemoveNetworkClientResult {
+			t.Helper()
+			result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{Signed: signed, StorageTo: &storageTo}, signer.session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		// the same bytes after a lost answer, and another person's word for the same copy
+		connect.AssertEqual(t, post(signers[first], signed[first], copies[first].sidecarId).Error == nil, true)
+		connect.AssertEqual(t, post(signers[second], signers[second].sidecarRevoke(t, networkId, holder.sidecarId, lost), copies[first].sidecarId).Error == nil, true)
+		requireTaken("the same bytes for another copy", post(signers[first], signed[first], copies[second].sidecarId), copies[first].sidecarId)
+		requireTaken("a later one", post(signers[second], signers[second].sidecarRevoke(t, networkId, holder.sidecarId, lost), copies[second].sidecarId), copies[first].sidecarId)
+
+		// the one that went on is lost too: whoever still looks at the first holder goes on in its place, once
+		signers[second].remove(t, signers[second].sidecarRevoke(t, networkId, copies[first].sidecarId, lost))
+		connect.AssertEqual(t, post(signers[second], signers[second].sidecarRevoke(t, networkId, holder.sidecarId, lost), copies[second].sidecarId).Error == nil, true)
+		requireTaken("one that looks at the first holder", post(signers[first], signers[first].sidecarRevoke(t, networkId, holder.sidecarId, lost), signers[first].sidecarId), copies[second].sidecarId)
+		requireTaken("one that looks at the second", post(signers[first], signers[first].sidecarRevoke(t, networkId, copies[first].sidecarId, lost), signers[first].sidecarId), copies[second].sidecarId)
+	})
+}
+
+// A device that came by an auth key restores an old export, whose holder is gone, while a later device has the storage: it
+// removes nothing, and hears which one that is for as long as that one is signed in. Nobody else hears it.
+func TestAnAuthKeysDeviceHearsWhoHasTheStorage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, _ := newTestSignInTeam(t, ctx, false)
+		payTestTeam(t, ctx, networkId)
+		newTestRemoveSignedNetwork(t, ctx, networkId)
+		_, ownerSession := newTestTeamPerson(t, ctx, networkId, NetworkMemberRoleOwner)
+		_, adminSession := newTestTeamPerson(t, ctx, networkId, NetworkMemberRoleAdmin)
+		byAuthKey := func(signIn *session.ClientSession) *testRemoveSignedDevice {
+			device := newTestRemoveSignedDevice(t, ctx, signIn, false)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET auth_key_id = $2 WHERE client_id = $1`, device.clientId, server.NewId()))
+			})
+			return device
+		}
+		nas, later := newTestRemoveSignedDevice(t, ctx, ownerSession, false), newTestRemoveSignedDevice(t, ctx, ownerSession, false)
+		laptop, admins := byAuthKey(ownerSession), byAuthKey(adminSession)
+		lapseTestTeam(ctx, networkId)
+		letTestDevicesIn(ctx, networkId, nas, later, laptop, admins)
+
+		otherId, otherUserId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, otherId, "another-network", otherUserId)
+		newTestRemoveSignedNetwork(t, ctx, otherId)
+		otherSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: otherId, UserId: otherUserId, NetworkName: "another-network"})
+		t.Cleanup(otherSession.Cancel)
+		others := byAuthKey(otherSession)
+
+		requireUntold := func(name string, device *testRemoveSignedDevice, networkId server.Id, lostId server.Id, successorId server.Id) {
+			t.Helper()
+			if refusal := device.takeStorage(t, networkId, lostId, successorId); refusal == nil || refusal.Code != RemoveClientSignedCodeCallerAuthKey || refusal.SuccessorId != nil {
+				t.Fatalf("%s: %+v", name, refusal)
+			}
+		}
+		requireUntold("nothing was said of a holder", laptop, networkId, nas.sidecarId, laptop.sidecarId)
+		if refusal := later.takeStorage(t, networkId, nas.sidecarId, later.sidecarId); refusal != nil {
+			t.Fatalf("the later device goes on: %+v", refusal)
+		}
+		eventCount := len(testRemoveSignedEvents(t, ctx, networkId))
+		for _, name := range []string{"the restore", "the same once more"} {
+			refusal := laptop.takeStorage(t, networkId, nas.sidecarId, laptop.sidecarId)
+			if refusal == nil || refusal.Code != RemoveClientSignedCodeStorageTaken || refusal.SuccessorId == nil || *refusal.SuccessorId != later.sidecarId {
+				t.Fatalf("%s: %+v, want %s", name, refusal, later.sidecarId)
+			}
+		}
+		requireUntold("an Admin's device", admins, networkId, nas.sidecarId, admins.sidecarId)
+		requireUntold("another network's device", others, otherId, nas.sidecarId, others.sidecarId)
+		requireUntold("the holder is the one to go", laptop, networkId, later.sidecarId, laptop.sidecarId)
+		requireUntold("the holder goes on", laptop, networkId, nas.sidecarId, later.sidecarId)
+		requireRemoveSignedRefused(t, "nobody is to go on", &RemoveNetworkClientArgs{
+			Signed: laptop.sidecarRevoke(t, networkId, nas.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST),
+		}, laptop.session, RemoveClientSignedCodeCallerAuthKey)
+
+		// nothing was written: the later device stands and has the storage still
+		connect.AssertEqual(t, len(testRemoveSignedEvents(t, ctx, networkId)), eventCount)
+		if clientActive, identityActive := later.standing(t, ctx); !clientActive || !identityActive {
+			t.Fatalf("the later device's client is active %v, its identity active %v", clientActive, identityActive)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			if holder := lockStorageHolderInTx(ctx, tx, networkId); holder == nil || holder.sidecarId != later.sidecarId {
+				t.Errorf("the storage's holder is %+v, want %s", holder, later.sidecarId)
+			}
+		})
+
+		// taken out at ur.io, where its identity may stand on, it isn't named again
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active = false WHERE client_id = $1`, later.clientId))
+		})
+		requireUntold("its client is gone", laptop, networkId, nas.sidecarId, laptop.sidecarId)
+	})
+}
+
 // An app's sidecar has a child of its device's client, and removes another app's as a daemon's top-level one does; a
 // client of that device which no sidecar is bound to removes nothing.
 func TestRemoveClientSignedIsTakenFromAnApp(t *testing.T) {

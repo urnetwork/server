@@ -24,9 +24,10 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
-// The private stores, and no schema: an evs world opens no connect client.
+// The private stores and a database of the test's own with server's schema: a Net's authorization log asks there
+// whether its network keeps its own storage.
 func fs74T3TestEnv() *server.TestEnv {
-	return &server.TestEnv{ApplyDbMigrations: false}
+	return &server.TestEnv{ApplyDbMigrations: true}
 }
 
 func TestFs74OnT3(t *testing.T) {

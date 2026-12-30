@@ -283,6 +283,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/member-invite-read", rt(model.ReadNetworkMemberInviteArgs{}), rt(model.ReadNetworkMemberInviteResult{})},
 		{"POST", "/network/member-invite-revoke", rt(model.RevokeNetworkMemberInviteArgs{}), rt(model.RevokeNetworkMemberInviteResult{})},
 		{"POST", "/sidecar/let-in", rt(model.SidecarLetInArgs{}), rt(controller.SidecarLetInResult{})},
+		{"POST", "/sidecar/storage-holder", rt(model.SidecarStorageHolderArgs{}), rt(model.SidecarStorageHolderResult{})},
 		{"POST", "/sidecar/waiting-refuse", rt(controller.SidecarWaitingRefuseArgs{}), rt(controller.SidecarWaitingRefuseResult{})},
 		{"POST", "/sidecar/removal-preview", rt(controller.SidecarRemovalPreviewArgs{}), rt(controller.SidecarRemovalPreviewResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},

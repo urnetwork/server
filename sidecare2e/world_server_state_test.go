@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -342,18 +341,6 @@ func worldAgeMailEnable(ctx context.Context, networkId server.Id, age time.Durat
 		returnErr = fmt.Errorf("the mail enable's age: %w", err)
 	})
 	return
-}
-
-// Turns networkId's mail on at the server, as `ur mail enable` ends, with no mailbox and no receiver behind it.
-func worldTurnMailOn(ctx context.Context, t testing.TB, networkId server.Id) {
-	t.Helper()
-	// the names' root, which a DNS host makes as it starts, and not every world runs one
-	if err := model.EnsureDnsRoot(ctx, model.DnsUserRoot()); err != nil {
-		t.Fatalf("make the names' root: %v", err)
-	}
-	if _, err := model.EnableMail(ctx, networkId, model.DnsUserRoot()); err != nil {
-		t.Fatalf("turn the network's mail on: %v", err)
-	}
 }
 
 // networkId's report token in root's zone (network_dns_zone.report_token, MG6's; plan-SMTP-net-token), drawn with the

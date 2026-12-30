@@ -60,7 +60,6 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		workspaceParent = agentFoldersParent(t, stack.app.Core())
 		closing.Plant(closing.currentCapture(), "a prompt", promptCanary)
 		closing.Plant(closing.currentCapture(), "a page only she can open", pageCanary)
 		showUserBotView(t, closing, "laptop", "the app's view of the run", harnessView, promptCanary, answer)
@@ -75,7 +74,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			}
 		}()
 		agent := userBotFileAgent(t, core, agentId)
-		workspace := checkUserBotFileWorkspace(t, workspaceParent, true)
+		workspace := checkUserBotFileWorkspace(t, userWorkspaceParent(t, core), true)
 		expected := map[string]string{}
 		for index := 1; index <= fileCount; index++ {
 			path := fmt.Sprintf("note-%03d.txt", index)

@@ -177,13 +177,78 @@ func holdFeatNamesMove(t testing.TB, repoId sidecar.Id) (reached <-chan struct{}
 // How long the restored store may take to come into use once its window has run, and the recovery to end there.
 const featRestoreStep = 90 * time.Second
 
+// Brings the export's files back into the storage that device has in use, as a person does who chooses everything. The store in use
+// stays in use throughout. Nothing of the export is read before the 12 words, which open it beside that store 72 h after they
+// were first typed there, by its own log's time. The page then lists its notes under the date they will go by, since meanwhile,
+// a repo with a note since, has their name. Answers the page, still open, and what checks the store in use and what the opened
+// store waits for.
+func (self *featLostPhone) comesBack(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, clock *caseWorldClock, device *userSdkPhone, account *sdk.Api, meanwhile *home3Store, since string, words []byte) (back *exportBringPage, expect func(when string, waits string)) {
+	t.Helper()
+	_, inUse := device.app.Core().StorageStoreRefs()
+	if len(inUse.GenesisSha256) != sha256.Size || bytes.Equal(inUse.GenesisSha256, self.held.GenesisSha256) {
+		t.Fatalf("the new phone uses %+v", inUse)
+	}
+	expect = func(when string, waits string) {
+		t.Helper()
+		_, now := device.app.Core().StorageStoreRefs()
+		if status := device.app.Core().StorageStatus(); status.Restored != waits || now.Mode != inUse.Mode || !bytes.Equal(now.GenesisSha256, inUse.GenesisSha256) {
+			t.Fatalf("%s the export's store waits for %q, not %q, the store in use %+v", when, status.Restored, waits, now)
+		}
+	}
+	back = openExportBringPage(world, account, device)
+	if stateId := back.check(ctx, t, self.disk); stateId != sdk.SidecarStorageBringBackWords {
+		back.close(t)
+		t.Fatalf("the page read the export and stands at %q (%s)", stateId, back.shown.ErrorId)
+	}
+	shut := func(when string, waits string) {
+		t.Helper()
+		expect(when, waits)
+		if self.notes.open(ctx, t, device.app, "note.txt").Ok {
+			t.Fatalf("%s the new phone reads the lost one's notes", when)
+		}
+		meanwhile.awaitOpen(ctx, t, device.app, "note.txt", since)
+	}
+	shut("before any word was typed", sidecar.StorageRestoredWords)
+
+	// the 12 words, and their 72 h
+	admitsAt := back.begin(ctx, t, clock, words)
+	shut("inside the window", sidecar.StorageRestoredWindow)
+	if run.Chaos {
+		back.reopen(ctx, t)
+		run.AddFaults(1)
+		back.await(ctx, t, "the page to go on waiting", func() bool { return back.shown.StateId == sdk.SidecarStorageBringBackLetIn })
+		shut("opened again inside the window", sidecar.StorageRestoredWindow)
+	}
+	// the opened store's timers run on real time, so what the window leaves due runs as the app next opens
+	clock.advanceTo(admitsAt.Add(time.Minute))
+	back.reopen(ctx, t)
+	back.opens(ctx, t, words)
+	shut("before anything was chosen", sidecar.StorageRestoredWords)
+	listed := false
+	for _, row := range back.rows() {
+		if row.Name == self.name {
+			listed = row.StateId == sdk.SidecarStorageBringBackMissing && row.CanChoose && slices.Contains(self.dated(), row.AsName)
+		}
+	}
+	if !listed {
+		t.Fatalf("the page doesn't list the export's notes under their date: %+v", back.rows())
+	}
+
+	back.bringAll(ctx, t)
+	back.seen(ctx, t)
+	awaitPassiveVaultT3(t, ctx, "the export's store to go once its files are back", func(context.Context) (bool, error) {
+		return device.app.Core().StorageStatus().Restored == "", nil
+	})
+	expect("once the files are back", "")
+	return back, expect
+}
+
 // HOME-6's second step and START-5's lost devices, for a person whose one device was a phone: Sam exports the store his
-// phone holds, and the phone is lost. His new phone keeps storage of its own by the time he imports the export: the
-// lost store opens beside it, read by nobody until his 12 words ask it, waits the 72 h window out by its own log's
-// time, and is then the store in use, his notes in it with their history. What he kept on the new phone meanwhile
-// moves in with the wizard, a repo of the same name beside the one from the export, which then goes by the export's
-// date, and all of it is there when the app next opens. He takes the lost phone away, which gives every name in his
-// notes a token the lost phone cannot tell, and an export he makes in the middle of that is a whole one.
+// phone holds, and the phone is lost. His new phone has storage of its own by the time he brings the export's files back,
+// and that storage stays the one in use: the lost store opens beside it, read by nobody until his 12 words ask it, and
+// waits the 72 h window out by its own log's time. He then chooses all of it, and his notes come in with their history,
+// beside a repo of the same name, dated by the export. All of it is there when the app next opens.
+// TestE2eUserHome6Restore has the names' new tokens once a lost device is out.
 func TestE2eUserHome6ExportComesBack(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantIsland)
 	closing := newCaseClose(t, "HOME-6", nil)
@@ -194,162 +259,32 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		settings.OpenApp = openFeatLogClockApp(clock)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
-		capture := world.World.T3().Net().Capture()
 
 		lost := world.Phone
 		words := readUserStart5PrivateBindingInput(ctx, t, lost.app)
 		defer clear(words)
-		capture.Forbid("recovery words", words)
+		world.World.T3().Net().Capture().Forbid("recovery words", words)
 		loss := loseFeatPhone(ctx, t, world, run, privacy)
-		notes, held, disk, second := loss.notes, loss.held, loss.disk, loss.second
-		repo := func(app *sdk.Sidecar) *home3Store { return newFeatNotes(ctx, t, world, run, app, loss.name) }
-		save := func(app *sdk.Sidecar, store *home3Store, text string) { saveFeatNote(ctx, t, app, store, text) }
 
 		// the new phone, with storage and a repo of its own
 		fresh := world.AddPhone(ctx, t)
-		meanwhile := repo(fresh.app)
+		meanwhile := newFeatNotes(ctx, t, world, run, fresh.app, loss.name)
 		since := privacy.Capture.CanaryText("the new phone's note") + "\n"
-		save(fresh.app, meanwhile, since)
-		inUse := func() []byte {
-			_, inUse := fresh.app.Core().StorageStoreRefs()
-			return inUse.GenesisSha256
-		}
-		expect := func(when string, waits string) {
-			t.Helper()
-			if status := fresh.app.Core().StorageStatus(); status.Restored != waits || bytes.Equal(inUse(), held.GenesisSha256) {
-				t.Fatalf("%s the restored store waits for %q, not %q, in use %t", when, status.Restored, waits, bytes.Equal(inUse(), held.GenesisSha256))
-			}
-		}
-		if result := userDecAnswer(ctx, t, "import the export", func(callback sdk.SidecarResultCallback) { fresh.app.Storage().Import(disk, callback) }); !result.Ok ||
-			result.Value != sidecar.StorageRestoredWords {
-			t.Fatalf("the import: %+v", result)
-		}
-		expect("once imported", sidecar.StorageRestoredWords)
-		meanwhile.awaitOpen(ctx, t, fresh.app, "note.txt", since)
-		if notes.open(ctx, t, fresh.app, "note.txt").Ok {
-			t.Fatal("the new phone reads the lost one's notes before any word was typed")
-		}
-
-		// the 12 words
-		filed := clock.Now()
-		pending := submitUserStart5RecoveryInput(ctx, t, capture, fresh.app, words)
-		deadline := time.UnixMilli(pending.ActivatesAfterMillis)
-		if pending.Phase != sdk.SidecarRecoveryPhasePending || pending.Ok || pending.Code != "" || !pending.Proposal || len(pending.StatementId) != sha256.Size ||
-			deadline.Before(filed.Add(72*time.Hour-time.Minute)) || deadline.After(clock.Now().Add(72*time.Hour+time.Minute)) {
-			t.Fatalf("the words started no 72 h window: %+v, filed %v", pending, filed)
-		}
-		expect("inside the window", sidecar.StorageRestoredWindow)
-
-		// the restored store's timers run on real time, so what the window leaves due runs as the app next opens
-		reopen := func() {
-			t.Helper()
-			if err := fresh.app.CloseAndWait(ctx); err != nil {
-				t.Fatalf("close the app: %v", err)
-			}
-			fresh.app = settings.OpenApp(t, fresh)
-			s12SdkResult(ctx, t, "unlock the new phone", func(callback sdk.SidecarResultCallback) { fresh.app.Unlock("", callback) })
-			awaitUserSdkState(ctx, t, fresh.app, sidecar.SidecarStateOnline, "")
-		}
-		if run.Chaos {
-			reopen()
-			run.AddFaults(1)
-			expect("opened again inside the window", sidecar.StorageRestoredWindow)
-		}
-		clock.advanceTo(deadline.Add(time.Minute))
-		reopen()
-		stepped, end := context.WithTimeout(ctx, featRestoreStep)
-		defer end()
-		if err := s5Wait(stepped, func() error {
-			fresh.app.Core().RefreshStoreJoin()
-			if !bytes.Equal(inUse(), held.GenesisSha256) {
-				return fmt.Errorf("the store in use is another: %+v, the join %+v", fresh.app.Core().StorageStatus(), fresh.app.Core().StoreJoinStatus())
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the words did not bring the lost store into use: %v", err)
-		}
-		if err := s5Wait(stepped, func() error {
-			ended := submitUserStart5RecoveryInput(stepped, t, capture, fresh.app, words)
-			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
-				waits, err := fresh.app.Core().Recovery()
-				return fmt.Errorf("it stands at %q (%s), the device's log is %+v, the recovery %+v, %v",
-					ended.Phase, ended.Code, featLogStatus(fresh.app.Core()), waits, err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the recovery did not end in the restored store: %v", err)
-		}
-		if status := fresh.app.Core().StorageStatus(); status.Restored != "" {
-			t.Errorf("the store in use still waits for %q", status.Restored)
-		}
-		notes.awaitOpen(ctx, t, fresh.app, "note.txt", second)
-
-		// what the new phone kept on its own moves in, beside the export's repo of the same name
-		if migration := moveFeatAppNamed(ctx, t, fresh.app, "new phone", sidecar.SidecarMigrationKeepBoth); !featMoved(migration, meanwhile.repoId) {
-			t.Errorf("the new phone's own repo ended as %+v", migration)
-		}
+		saveFeatNote(ctx, t, fresh.app, meanwhile, since)
+		account, signOut := openUserSdkAccountApi(ctx, t, world.Space, world.Credential)
+		defer signOut()
+		back, expect := loss.comesBack(ctx, t, world, run, clock, fresh, account, meanwhile, since, words)
+		defer back.close(t)
+		loss.notes.awaitOpen(ctx, t, fresh.app, "note.txt", loss.second)
 		loss.awaitNames(ctx, t, fresh.app, meanwhile)
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
-		notesId := sidecar.Id(notes.repoId.Bytes())
-		reached, release := holdFeatNamesMove(t, notesId)
-		removeUserHomeDevice(ctx, t, fresh.app, *held.HolderId)
-		save(fresh.app, notes, third)
-		status := func(ctx context.Context) (*sidecar.EvsPathEpochStatus, error) {
-			return fresh.app.Core().EvsClient().Repo(notesId).PathEpochStatus(ctx, nil)
-		}
-		select {
-		case <-reached:
-		case <-time.After(featRestoreStep):
-			now, err := status(ctx)
-			t.Fatalf("the notes' names were given no new tokens after the removal: %+v, %v", now, err)
-		}
-		midway := t.TempDir()
-		if words, done := exportUserHome6InApp(ctx, t, fresh.app, midway); !done {
-			t.Fatalf("the export while the names move: %s", words)
-		}
-		mainId, err := fresh.app.Core().EvsClient().Repo(notesId).RefIdOf(ctx, sidecar.EvsMainRefName)
-		if err != nil {
-			t.Fatal(err)
-		}
-		exportedHead := func(dir string) *protocol.EvsHead {
-			t.Helper()
-			head, err := evsservice.ParseEvsHead(userDecFiles(t, dir)[userHome6Directory(t, dir)+"/head/"+sidecar.EvsKeyId(notesId)+"/"+sidecar.EvsKeyId(mainId)])
-			if err != nil {
-				t.Fatalf("the notes' head in the export: %v", err)
-			}
-			return head
-		}
-		if places := exportedHead(midway).GetPathEpoch(); len(places.GetSources()) == 0 {
-			t.Errorf("the export was not made while the names move: %v", places)
-		}
-		if words, whole := importUserHome6InApp(ctx, t, fresh.app, midway); !whole {
-			t.Errorf("the export while the names move does not check whole: %s", words)
-		}
-		dropUserHome6InApp(ctx, t, fresh.app)
-		release()
-		// the store's own answer, by an export made since: a device's status may show for minutes what evs's head cache
-		// held of this version before the last names went over
-		settling, settled := context.WithTimeout(ctx, featRestoreStep)
-		defer settled()
-		if err := s5Wait(settling, func() error {
-			later := t.TempDir()
-			if words, done := exportUserHome6InApp(ctx, t, fresh.app, later); !done {
-				return fmt.Errorf("the export after it: %s", words)
-			}
-			if places := exportedHead(later).GetPathEpoch(); len(places.GetSources()) != 0 || places.GetCurrent() < 2 {
-				return fmt.Errorf("they stand at %v", places)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the notes' names don't stand in one place again: %v\n%s", err, userVariantStacks("evsservice.(*copyRun)", "evsservice.RunPathEpochCopy"))
-		}
-		reopen()
-		if !bytes.Equal(inUse(), held.GenesisSha256) {
-			t.Errorf("the app opened again on another store: %+v", fresh.app.Core().StorageStatus())
-		}
-		notes.shows(ctx, t, closing, "new phone", fresh.app, "note.txt", third)
+		saveFeatNote(ctx, t, fresh.app, loss.notes, third)
+		loss.awaitLanded(ctx, t, fresh.app.Core(), 3)
+		back.reopen(ctx, t)
+		expect("opened again", "")
+		loss.notes.shows(ctx, t, closing, "new phone", fresh.app, "note.txt", third)
 		meanwhile.awaitOpen(ctx, t, fresh.app, "note.txt", since)
 
 		// the export stayed as it was, sealed, and api holds nothing of either store
@@ -357,27 +292,81 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip != 0 {
 			t.Errorf("api holds a log to %d", tip)
 		}
-		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
-		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, midway)
+		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, loss.disk)
 		privacy.Check(ctx, t)
 		core := fresh.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
-			deviceNames: map[sidecar.Id]string{*loss.held.HolderId: "phone", core.Identity().SidecarId: "new phone"},
+			// the lost phone's own log stayed in the export: here it only signed its notes
+			deviceNames: map[sidecar.Id]string{core.Identity().SidecarId: "new phone"},
+			signerNames: map[sidecar.Id]string{*loss.held.HolderId: "phone"},
 			files: []*caseRepoFile{loss.caseFile(core, third),
 				{repo: core.EvsClient().Repo(sidecar.Id(meanwhile.repoId.Bytes())), path: "note.txt", versions: featVersions("new phone", since)}},
-			statements: []string{"recovery_bind by phone", "repo_create by phone", "authority_proposal by " + caseRecoverySigner, "repo_create by new phone", "sidecar_revoke by new phone"},
+			statements: []string{"repo_create by new phone", "repo_create by new phone"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
 
+// Exports the store that device holds while its notes' names move, which is then a whole export and has both places they stand in,
+// and once more after release, until they stand in one. reached and release are holdFeatNamesMove's, and a save after a device was
+// taken out has begun the move. Answers the first export's folder.
+func movesFeatNames(ctx context.Context, t testing.TB, world *userVariantWorld, device *userSdkPhone, notesId sidecar.Id, reached <-chan struct{}, release func()) (midway string) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-time.After(featRestoreStep):
+		now, err := device.app.Core().EvsClient().Repo(notesId).PathEpochStatus(ctx, nil)
+		t.Fatalf("the notes' names were given no new tokens after the removal: %+v, %v", now, err)
+	}
+	midway = t.TempDir()
+	if words, done := exportUserHome6InApp(ctx, t, device.app, midway); !done {
+		t.Fatalf("the export while the names move: %s", words)
+	}
+	mainId, err := device.app.Core().EvsClient().Repo(notesId).RefIdOf(ctx, sidecar.EvsMainRefName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exportedHead := func(dir string) *protocol.EvsHead {
+		t.Helper()
+		head, err := evsservice.ParseEvsHead(userDecFiles(t, dir)[userHome6Directory(t, dir)+"/head/"+sidecar.EvsKeyId(notesId)+"/"+sidecar.EvsKeyId(mainId)])
+		if err != nil {
+			t.Fatalf("the notes' head in the export: %v", err)
+		}
+		return head
+	}
+	if places := exportedHead(midway).GetPathEpoch(); len(places.GetSources()) == 0 {
+		t.Errorf("the export was not made while the names move: %v", places)
+	}
+	if words, whole := checkUserHome6InApp(ctx, t, world, device, midway); !whole {
+		t.Errorf("the export while the names move does not check whole: %s", words)
+	}
+	release()
+	// the store's own answer, by an export made since: a device's status may show for minutes what evs's head cache held of
+	// this version before the last names went over
+	settling, settled := context.WithTimeout(ctx, featRestoreStep)
+	defer settled()
+	if err := s5Wait(settling, func() error {
+		later := t.TempDir()
+		if words, done := exportUserHome6InApp(ctx, t, device.app, later); !done {
+			return fmt.Errorf("the export after it: %s", words)
+		}
+		if places := exportedHead(later).GetPathEpoch(); len(places.GetSources()) != 0 || places.GetCurrent() < 2 {
+			return fmt.Errorf("they stand at %v", places)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the notes' names don't stand in one place again: %v\n%s", err, userVariantStacks("evsservice.(*copyRun)", "evsservice.RunPathEpochCopy"))
+	}
+	return midway
+}
+
 // HOME-6's second step for a person who has a store again by the time they find the export: Sam's phone is lost, his
-// NAS holds the network's store now, and his new phone uses it. He imports the old phone's export on the new phone. The
-// NAS's store stays in use throughout; the 12 words open the export beside it, 72 h after they were first typed there,
-// and its notes move in with the wizard, beside the repo of the same name he keeps in the NAS's store, dated by the
-// export. The NAS holds them from then on.
+// NAS holds the network's store now, and his new phone uses it. He brings the old phone's export back on the new phone.
+// The NAS's store stays in use throughout; the 12 words open the export beside it, 72 h after they were first typed
+// there, and its notes come in as he chooses them, beside the repo of the same name he keeps in the NAS's store, dated
+// by the export. The NAS holds them from then on.
 func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
 	closing := newCaseClose(t, "HOME-6", nil)
@@ -388,19 +377,16 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		settings.OpenApp = openFeatLogClockApp(clock)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
-		capture := world.World.T3().Net().Capture()
 		world.SignUp(ctx, t)
 
 		lost := world.NewPhone(ctx, t)
 		enrollUserSdkPhone(ctx, t, lost)
-		if _, err := lost.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-			t.Fatalf("the phone's own island did not stand: %v", err)
-		}
+		world.startIsland(ctx, t, lost)
 		words := readUserStart5PrivateBindingInput(ctx, t, lost.app)
 		defer clear(words)
-		capture.Forbid("recovery words", words)
+		world.World.T3().Net().Capture().Forbid("recovery words", words)
 		loss := loseFeatPhone(ctx, t, world, run, privacy)
 
 		world.OpenNas(ctx, t)
@@ -408,80 +394,13 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		meanwhile := newFeatNotes(ctx, t, world, run, fresh.app, loss.name)
 		since := privacy.Capture.CanaryText("the note in the NAS's store") + "\n"
 		saveFeatNote(ctx, t, fresh.app, meanwhile, since)
-		_, inUse := fresh.app.Core().StorageStoreRefs()
-		if inUse.Mode != sidecar.StorageModeNetwork || bytes.Equal(inUse.GenesisSha256, loss.held.GenesisSha256) {
+		if _, inUse := fresh.app.Core().StorageStoreRefs(); inUse.Mode != sidecar.StorageModeNetwork {
 			t.Fatalf("the new phone uses %+v", inUse)
 		}
-		expect := func(when string, waits string) {
-			t.Helper()
-			_, now := fresh.app.Core().StorageStoreRefs()
-			if status := fresh.app.Core().StorageStatus(); status.Restored != waits || now.Mode != inUse.Mode || !bytes.Equal(now.GenesisSha256, inUse.GenesisSha256) {
-				t.Fatalf("%s the imported store waits for %q, not %q, the store in use %+v", when, status.Restored, waits, now)
-			}
-		}
-		if result := userDecAnswer(ctx, t, "import the export", func(callback sdk.SidecarResultCallback) { fresh.app.Storage().Import(loss.disk, callback) }); !result.Ok ||
-			result.Value != sidecar.StorageRestoredWords {
-			t.Fatalf("the import: %+v", result)
-		}
-		expect("once imported", sidecar.StorageRestoredWords)
-		if loss.notes.open(ctx, t, fresh.app, "note.txt").Ok {
-			t.Fatal("the new phone reads the export's notes before any word was typed")
-		}
-
-		filed := clock.Now()
-		pending := submitUserStart5RecoveryInput(ctx, t, capture, fresh.app, words)
-		deadline := time.UnixMilli(pending.ActivatesAfterMillis)
-		if pending.Phase != sdk.SidecarRecoveryPhasePending || pending.Ok || pending.Code != "" || !pending.Proposal ||
-			deadline.Before(filed.Add(72*time.Hour-time.Minute)) || deadline.After(clock.Now().Add(72*time.Hour+time.Minute)) {
-			t.Fatalf("the words started no 72 h window: %+v, filed %v", pending, filed)
-		}
-		expect("inside the window", sidecar.StorageRestoredWindow)
-		meanwhile.awaitOpen(ctx, t, fresh.app, "note.txt", since)
-
-		// the imported store's timers run on real time, so what the window leaves due runs as the app next opens
-		reopen := func() {
-			t.Helper()
-			if err := fresh.app.CloseAndWait(ctx); err != nil {
-				t.Fatalf("close the app: %v", err)
-			}
-			fresh.app = settings.OpenApp(t, fresh)
-			s12SdkResult(ctx, t, "unlock the new phone", func(callback sdk.SidecarResultCallback) { fresh.app.Unlock("", callback) })
-			awaitUserSdkState(ctx, t, fresh.app, sidecar.SidecarStateOnline, "")
-		}
-		if run.Chaos {
-			reopen()
-			run.AddFaults(1)
-			expect("opened again inside the window", sidecar.StorageRestoredWindow)
-		}
-		clock.advanceTo(deadline.Add(time.Minute))
-		reopen()
-		stepped, end := context.WithTimeout(ctx, featRestoreStep)
-		defer end()
-		if err := s5Wait(stepped, func() error {
-			fresh.app.Core().RefreshStoreJoin()
-			if status := fresh.app.Core().StorageStatus(); status.Restored != sidecar.StorageRestoredWords {
-				return fmt.Errorf("it waits for %q", status.Restored)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the window over, the export does not ask for the words again: %v", err)
-		}
-		if err := s5Wait(stepped, func() error {
-			ended := submitUserStart5RecoveryInput(stepped, t, capture, fresh.app, words)
-			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
-				waits, err := fresh.app.Core().Recovery()
-				return fmt.Errorf("it stands at %q (%s), the device's log is %+v, the recovery %+v, %v",
-					ended.Phase, ended.Code, featLogStatus(fresh.app.Core()), waits, err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the words did not open the export: %v", err)
-		}
-		expect("once open", "")
-
-		if migration := moveFeatAppNamed(ctx, t, fresh.app, "new phone", sidecar.SidecarMigrationKeepBoth); !featMoved(migration, loss.notes.repoId) {
-			t.Errorf("the export's repo ended as %+v", migration)
-		}
+		account, signOut := openUserSdkAccountApi(ctx, t, world.Space, world.Credential)
+		defer signOut()
+		back, expect := loss.comesBack(ctx, t, world, run, clock, fresh, account, meanwhile, since, words)
+		defer back.close(t)
 		loss.awaitNames(ctx, t, fresh.app, meanwhile)
 		loss.notes.awaitOpen(ctx, t, fresh.app, "note.txt", loss.second)
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
@@ -497,7 +416,7 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 				return strings.Contains(listed, loss.notes.repoId.String()+"  "+name+"\n")
 			}), nil
 		})
-		reopen()
+		back.reopen(ctx, t)
 		expect("opened again", "")
 		loss.notes.shows(ctx, t, closing, "new phone", fresh.app, "note.txt", third)
 		meanwhile.awaitOpen(ctx, t, fresh.app, "note.txt", since)
@@ -520,12 +439,4 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		closing.finish(ctx, t)
 		run.Complete()
 	})
-}
-
-// How core follows its network's log, for a wait's own words: a device between two generations follows none for a moment.
-func featLogStatus(core *sidecar.Sidecar) sidecar.SidecarConfigFollowerStatus {
-	if follower := core.ConfigFollower(); follower != nil {
-		return follower.Status()
-	}
-	return sidecar.SidecarConfigFollowerStatus{State: sidecar.SidecarConfigFollowerClosed}
 }

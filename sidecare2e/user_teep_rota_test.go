@@ -23,9 +23,9 @@ import (
 
 const (
 	// The second seller, which the policy names and the broker lists but does not buy from, the name its text gives it,
-	// and its disclosure.
+	// which is what the apps call a seller they have no other name for, and its disclosure.
 	userTeepOther           = "ptest"
-	userTeepOtherName       = "Ptest"
+	userTeepOtherName       = userTeepOther
 	userTeepOtherModel      = userTeepOther + "-" + userTeeModelPart + "-off"
 	userTeepOtherDisclosure = "inference:" + userTeepOther
 )
@@ -37,11 +37,20 @@ func userTeepArgs(args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, says...)
 	}
+	args.PendingAudits = true
 	args.Broker = func(settings *computeservice.ComputeEngineSettings) {
 		settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
 	}
 	args.Infer = func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second }
 	return args
+}
+
+// The same for a world whose policies the production pipeline signs: each of its sellers' machines has a GPU, since the
+// pipeline signs no line for one that names none.
+func userTeepRotaArgs(t testing.TB, args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
+	t.Helper()
+	args.Instances, args.GpuModel, args.Evidence = userTeeOnGpus(userTeeSlug, args.Instances), "h100", userTeeGpuEvidence(t)
+	return userTeepArgs(args, says...)
 }
 
 // See the file header.
@@ -100,43 +109,7 @@ func userTeepBuilder(world *userTeeWorld, release *sidecar.ComputePolicyProducti
 
 // The next policy with changes, signed, or why the pipeline refuses it.
 func (self *userTeepRota) sign(changes *sidecar.ComputePolicyChangeSet) (*computetest.FakeSignedPolicy, error) {
-	changes = self.withAudits(changes)
 	return userTeepSign(self.world, self.builder(changes), self.world.verified.Load(), changes)
-}
-
-// changes with the audit's state in every direct provider's and enclave's text that they leave alone: a production policy
-// states it in those too (sidecar's checkAudit), and the fixture's texts for them have no such line. A TEE provider's text
-// is the case's own to change.
-func (self *userTeepRota) withAudits(changes *sidecar.ComputePolicyChangeSet) *sidecar.ComputePolicyChangeSet {
-	self.world.t.Helper()
-	whole := *changes
-	whole.Disclosures = slices.Clone(changes.Disclosures)
-	policy := self.world.verified.Load()
-	for _, disclosure := range policy.Disclosures {
-		family, slug, _ := strings.Cut(disclosure.Id, ":")
-		line, passed := "", false
-		switch {
-		case family == string(sidecar.ComputeDisclosureFamilyInference) && policy.DirectProvider(slug) != nil:
-			line, passed = sidecar.ComputePolicyDirectAuditLine, self.auditPassed
-		case family == string(sidecar.ComputeDisclosureFamilyEnclave):
-			line = sidecar.ComputePolicyEnclaveAuditLine
-		default:
-			continue
-		}
-		text := disclosure.English()
-		changed := slices.ContainsFunc(changes.Disclosures, func(change *sidecar.ComputePolicyDisclosureChange) bool { return change.Disclosure.Id == disclosure.Id })
-		removed := changes.Remove != nil && slices.Contains(changes.Remove.Disclosures, disclosure.Id)
-		if changed || removed || slices.Contains(text.Exposed, line) != passed {
-			continue
-		}
-		if passed {
-			text = userTeepText(self.world.t, text, line)
-		} else {
-			text = userTeepText(self.world.t, text, "", line)
-		}
-		whole.Disclosures = append(whole.Disclosures, self.fact(disclosure.Id, text))
-	}
-	return &whole
 }
 
 // The policy after previous with changes, built and signed as builder's kind of release is.

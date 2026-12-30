@@ -364,8 +364,6 @@ type testOwedLog struct {
 	*testEffectsLog
 	owner  *clientOwnerFixture
 	keeper *testSignedInApp
-	// the version of the log that admitted each device
-	admitted map[server.Id]uint64
 }
 
 func newTestOwedLog(t testing.TB) *testOwedLog {
@@ -379,7 +377,6 @@ func newTestOwedLog(t testing.TB) *testOwedLog {
 	self := &testOwedLog{
 		testEffectsLog: effects,
 		owner:          &clientOwnerFixture{ctx: effects.ctx, networkId: byJwt.NetworkId, userId: byJwt.UserId, root: root},
-		admitted:       map[server.Id]uint64{},
 	}
 	self.owner.pushPreview(t)
 	self.sequencer = self.process(self.cluster)
@@ -400,11 +397,9 @@ func (self *testOwedLog) process(cluster sidecar.BlobCluster) *ConfigLogSequence
 
 func (self *testOwedLog) admit(t testing.TB, device *testRemoveSignedDevice) {
 	t.Helper()
-	pin, err := self.post(self.ownerDeviceAdmit(t, sidecar.Id(device.sidecarId)))
-	if err != nil {
+	if _, err := self.post(self.ownerDeviceAdmit(t, sidecar.Id(device.sidecarId))); err != nil {
 		t.Fatalf("the admission: %v", err)
 	}
-	self.admitted[device.sidecarId] = pin.GetVersion()
 }
 
 // An app whose sidecar the log admits.
@@ -415,17 +410,16 @@ func (self *testOwedLog) app(t testing.TB) *testSignedInApp {
 	return app
 }
 
-// The owner's removal of the device. One for a compromise says since when, as it has to (DESIGN.md section 7.9's cascade):
-// here since its admission.
+// The owner's removal of the device. One for a compromise says since when, as it has to (DESIGN.md section 7.9's cascade).
 func (self *testOwedLog) revoke(t testing.TB, device *testRemoveSignedDevice, reason bridge.SidecarRevokeReason) {
 	t.Helper()
-	var sinceN uint64
+	header := self.world.Header()
+	revoke := &bridge.SidecarRevoke{Header: header, SidecarId: device.sidecarId.Bytes(), Reason: reason}
 	if reason == testReasonCompromise {
-		sinceN = self.admitted[device.sidecarId]
+		// used by somebody else from the tip on
+		revoke.SinceN = header.GetAt().GetVersion()
 	}
-	if _, err := self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
-		Header: self.world.Header(), SidecarId: device.sidecarId.Bytes(), Reason: reason, SinceN: sinceN,
-	})); err != nil {
+	if _, err := self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, revoke)); err != nil {
 		t.Fatalf("the removal: %v", err)
 	}
 }

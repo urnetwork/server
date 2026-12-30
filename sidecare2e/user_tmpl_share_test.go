@@ -301,8 +301,8 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program, relea
 	}
 }
 
-// Shares program from Dana's app with any URnetwork account, Sam's of another network among them, with the approval of
-// kind 28 on her phone.
+// Shares program from Dana's app, with the approval of kind 28 on her phone, for any URnetwork account, which she picks on
+// the sheet: Sam is in a network of his own.
 func tmpl18Share(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program) *sidecar.ProgramShareReview {
 	t.Helper()
 	return tmpl18ShareWith(ctx, t, dana, shares, program, `{"audience":"anyone"}`, program.Description)

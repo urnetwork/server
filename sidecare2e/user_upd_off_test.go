@@ -103,14 +103,14 @@ func TestE2eUserUpd9(t *testing.T) {
 			}
 			return string(data)
 		}
-		// the checks among the requests from one index on, each by its question for the newest statement, by whether they came through sam's proxy
+		// the checks among the requests from one index on, by whether they came through sam's proxy
 		checks := func(from int, proxied bool) []*computetest.FakeFileRequest {
 			return slices.DeleteFunc(kit.Site.RequestsSince(from), func(request *computetest.FakeFileRequest) bool {
-				return request.Address() != computetest.FakeReleaseStatementUrl || request.Proxied != proxied
+				return !updChecks(request) || request.Proxied != proxied
 			})
 		}
 
-		// 1. 0.4.3 comes out, and hers are off
+		// 1. 2026.4.3 comes out, and hers are off
 		kit.promote(t, next)
 		words := on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 		updSays(tb, "ur update --daily off", words, "ur no longer checks for updates by itself. ur update still checks when you run it.\n")
@@ -196,7 +196,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		updSays(tb, "Dana's ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")
 		userDocShowed(on, "ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")
 		if own, others := checks(asked, false), checks(asked, true); len(own) != 1 || len(others) != 0 {
-			tb.Errorf("her check asked for the statement %d times, and sam's daemon %d times", len(own), len(others))
+			tb.Errorf("her check asked for the newest release %d times, and sam's daemon %d times", len(own), len(others))
 		}
 
 		// also: the file gone and hers on again, a check of hers comes within the day. The computer was left alone for days, and
@@ -210,7 +210,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		clock.moved(on)
 		upd8Through(ctx, tb, on, clock, []*upd8Person{dana, sam}, turned.Add(upd8Day+upd8Room))
 		if own := checks(again, false); len(own) == 0 || clock.at(own[0].At).After(turned.Add(upd8Day+upd8Room)) {
-			tb.Errorf("her checks were turned on at %s, and her daemons asked for the statement %d times by %s", turned, len(own), on.Now())
+			tb.Errorf("her checks were turned on at %s, and her daemons asked for the newest release %d times by %s", turned, len(own), on.Now())
 		}
 		updSays(tb, "Dana's ur status", on.Do(ctx, tb, 0, "ur", "status"), out)
 

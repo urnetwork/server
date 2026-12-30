@@ -272,3 +272,92 @@ func TestAReplacedProGivesNoDaysAfterTheTeam(t *testing.T) {
 		})
 	})
 }
+
+// A Team's month whose refund the App Store took back covers Pro as before it, also once the next month
+// has the seats. A refund after that one counts again.
+func TestAStoreRefundTakenBackKeepsTheProDaysAfterATeam(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testingSetTeamX402Config()()
+		defer Testing_SetEscrowDrawOrder(true)()
+		// a refund is on file at the computer's time, ten days into the first month
+		now := server.NowUtc().Truncate(time.Microsecond)
+		start, end := now.Add(-10*testingDay), now.Add(20*testingDay)
+
+		for _, entry := range []struct {
+			name          string
+			creditedFirst bool
+			refundedAgain bool
+			days          int
+		}{
+			{"refunded and taken back", true, false, 30},
+			{"refunded before its credit", false, false, 30},
+			{"refunded twice", true, true, 10},
+		} {
+			networkId := testingCreateTeamNetwork(t, ctx)
+			testingAddPaidPro(ctx, networkId, SubscriptionMarketSolana, "coin-"+networkId.String(), start, end)
+			month := func(transactionId string, startTime time.Time) *TeamStorePeriod {
+				return &TeamStorePeriod{
+					NetworkId:       networkId,
+					Market:          SubscriptionMarketApple,
+					SubscriptionRef: "apple-" + networkId.String(),
+					TransactionId:   transactionId + "-" + networkId.String(),
+					ProductId:       "team.seats3.monthly",
+					SeatCount:       3,
+					StartTime:       startTime,
+					EndTime:         startTime.Add(30 * testingDay),
+					NetRevenue:      UsdToNanoCents(60),
+					Renews:          true,
+				}
+			}
+			first := month("team-1", start)
+			requireDays := func(step string, startTime time.Time, days int) {
+				t.Helper()
+				spans := testingTeamProDays(ctx, networkId, now)
+				if length := proSpansLength(spans).Round(time.Hour); length != time.Duration(days)*testingDay || !spans[0].startTime.Equal(startTime) {
+					t.Fatalf("%s, %s: the Pro days after the team are %v, want %d from %s", entry.name, step, spans, days, startTime)
+				}
+			}
+			credit := func(period *TeamStorePeriod) {
+				t.Helper()
+				credited, err := CreditTeamStorePeriod(ctx, period, period.StartTime)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, credited, true)
+			}
+			refund := func() {
+				t.Helper()
+				// its notice comes twice
+				for _, added := range []bool{true, false} {
+					connect.AssertEqual(t, AddTeamStoreRefundInConn(nil, ctx, first.Market, first.TransactionId, &networkId, "REFUND"), added)
+					_, err := RefundTeamStoreTransaction(ctx, first.Market, first.TransactionId, now)
+					connect.AssertEqual(t, err, nil)
+				}
+			}
+
+			if entry.creditedFirst {
+				credit(first)
+				requireDays("credited", end, 30)
+			}
+			refund()
+			if entry.creditedFirst {
+				requireDays("refunded", end, 10)
+			}
+			for _, restored := range []bool{true, false} {
+				again, err := RestoreTeamStorePeriodInConn(nil, ctx, first, now)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, again, restored)
+				requireDays("taken back", end, 30)
+			}
+			if entry.refundedAgain {
+				refund()
+				requireDays("refunded again", end, 10)
+			}
+
+			second := month("team-2", end)
+			credit(second)
+			requireDays("the next month", second.EndTime, entry.days)
+			settleTeamProDays(ctx, end.Add(time.Hour))
+			requireDays("the hourly run", second.EndTime, entry.days)
+		}
+	})
+}

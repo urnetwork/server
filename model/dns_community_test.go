@@ -415,8 +415,8 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 }
 
 // A Pro network whose own store took its log over keeps the head of api's stopped copy, whose projection is its past: the
-// hourly pass writes its * and @ from its verification as Community's, and asks the source for none of its grants. One
-// on a compute plan, its log still to come back, follows its grants.
+// hourly pass writes its * and @ from its verification as Community's, and asks the source for none of its grants. So it
+// does on a compute plan since, until its log is back and its grants are followed again.
 func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -475,17 +475,23 @@ func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
 			if err != nil || result.NetworkCount != 3 || result.WriteCount != writes || result.WaitingCount != 0 || result.FailedCount != 0 {
 				t.Errorf("the pass did %+v, %v, want %d writes", result, err, writes)
 			}
-			if !slices.Equal(asked, []server.Id{waits}) {
-				t.Errorf("the source was asked for %v, want the compute plan's network alone", asked)
+			if len(asked) != 0 {
+				t.Errorf("the source was asked for %v, whose logs are away", asked)
 			}
 			served := testDnsSnapshotRows(t, ctx, root)
-			for networkId, flags := range map[server.Id][2]bool{gains: {true, true}, loses: {false, false}, waits: {true, false}} {
+			for networkId, flags := range map[server.Id][2]bool{gains: {true, true}, loses: {false, false}, waits: {true, true}} {
 				testDnsCommunityRequireFlags(t, ctx, root, networkId, flags[0], flags[1])
 				apex := GetNetworkLabel(ctx, networkId, root) + "." + root
 				testDnsEdgeServed(t, served, "*."+apex, flags[0])
 				testDnsEdgeServed(t, served, apex, flags[1])
 			}
 		}
+		testingLogNotMoved(ctx, waits)
+		result, err := ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
+		if err != nil || result.WriteCount != 1 || result.FailedCount != 0 || !slices.Equal(asked, []server.Id{waits}) {
+			t.Errorf("the pass after the log is back did %+v, %v, and asked for %v", result, err, asked)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, waits, true, false)
 	})
 }
 

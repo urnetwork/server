@@ -71,7 +71,7 @@ func (self *userOffComputer) CutUninstall(ctx context.Context, t testing.TB, run
 
 // The files one ur update of a computer install.sh set up reads, in its order.
 func updReads(version string) []string {
-	return []string{computetest.FakeReleaseStatementName, "SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sigs", releaseKitArchive(version)}
+	return append(slices.Clone(updChecked), releaseKitArchive(version))
 }
 
 // On a chaos run whose seed picks this point, one of files fails on its way to Dana's ur update: its host answers 503,

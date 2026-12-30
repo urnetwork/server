@@ -352,7 +352,8 @@ func openUserWeb3AppServer(ctx context.Context, t testing.TB, world *userWeb1Wor
 	})
 	changes := app.GetEvs().AddRepoChangeListener(repoId, self)
 	t.Cleanup(changes.Close)
-	awaitUserAppGate(ctx, t, app.Core())
+	// a listen of a tls/ name goes through the gate the app hosts
+	awaitAppGate(ctx, t, "Dana's phone", app.Core())
 	return self
 }
 

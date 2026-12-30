@@ -149,12 +149,12 @@ type userImportRoomWorld struct {
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
+	// The package registries, nil until openRegistry.
+	registry *computetest.FakeRegistry
 	// Signs people in at the git host; nil without HostsRepository.
 	hostIssuer *computetest.FakeOauthIssuer
 	// What the git host had been asked when Dana's own checkout stood (publishRepository).
 	hostAsked int
-	// The package registries beyond the exits, nil until openRegistry.
-	registry *computetest.FakeRegistry
 	// The release's ur, which each room's container has too.
 	executable  string
 	markers     string
@@ -412,12 +412,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			self.enclaves.pinRooms(policy)
 			self.pinImports(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
-			notices := map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2}
-			if self.settings.Measured != nil {
-				// new work in an enclave is refused where the policy has no notice of its provider (DESIGN-COMPUTE §59.5)
-				notices[par15RoomDisclosure] = 1
-			}
-			for id, version := range notices {
+			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
 				policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: id, Version: version, GraceDays: 14,
 					SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
@@ -433,6 +428,13 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			if self.settings.Measured != nil {
 				self.settings.Measured.provider.ApplyPolicy(policy)
 				self.settings.Measured.evidence.ApplyPolicy(policy)
+				// their provider's own text, without which none of its enclaves takes a new agent (DESIGN-COMPUTE §59.5)
+				if policy.Disclosure(enclaveFixtureDisclosureId) == nil {
+					policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: enclaveFixtureDisclosureId, Version: 1, GraceDays: 14,
+						SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
+							Summary: "Synthetic text of the measured enclaves' provider.", Exposed: []string{"What their provider could see."},
+							Private: []string{"What the enclaves keep private."}}}})
+				}
 			}
 		},
 		settings: func(settings *computeservice.ComputeEngineSettings) {
@@ -973,7 +975,7 @@ func (self *userImportRoomWorld) decideOnPhone(ctx context.Context, id sidecar.I
 		}
 	}
 	answer := make(chan error, 1)
-	decideShownApproval(self.phone.app.GetApprovals(), item, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	userDecideShown(self.phone.app.GetApprovals(), item, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		if err == nil && (result == nil || !result.Ok) {
 			err = fmt.Errorf("the phone's decision: %+v", result)
 		}

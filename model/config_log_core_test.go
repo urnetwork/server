@@ -91,6 +91,7 @@ func testConfigLogEntryCreatesOutsideTheCore(t testing.TB, root string) []string
 }
 
 func TestConfigLogSequencerRunsTheSidecarCore(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	// the scan finds the core's own creates, so it would find one here
 	core := testConfigLogEntryCreatesOutsideTheCore(t, filepath.Join("..", "..", "sidecar"))
 	if !slices.ContainsFunc(core, func(path string) bool { return filepath.Base(path) == "storage_log.go" }) {
@@ -106,15 +107,11 @@ func TestConfigLogSequencerRunsTheSidecarCore(t *testing.T) {
 	}
 
 	t.Run("StoreSuite", func(t *testing.T) {
-		server.DefaultTestEnv().Run(t, func(t testing.TB) {
-			sidecartest.RunConfigLogStoreSuite(t, testConfigLogCoreCluster(t), func(clock sidecar.Clock, cluster sidecar.BlobCluster) sidecartest.ConfigLogSequencer {
-				return sidecart3.ConfigLogApi()(clock, cluster)
-			})
+		sidecartest.RunConfigLogStoreSuite(t, testConfigLogCoreCluster(t), func(clock sidecar.Clock, cluster sidecar.BlobCluster) sidecartest.ConfigLogSequencer {
+			return sidecart3.ConfigLogApi()(clock, cluster)
 		})
 	})
 	t.Run("AdoptSuite", func(t *testing.T) {
-		server.DefaultTestEnv().Run(t, func(t testing.TB) {
-			sidecartest.RunConfigLogAdoptSuite(t, testConfigLogCoreCluster(t), testConfigLogCoreCluster(t), sidecart3.ConfigLogAdoptApi())
-		})
+		sidecartest.RunConfigLogAdoptSuite(t, testConfigLogCoreCluster(t), testConfigLogCoreCluster(t), sidecart3.ConfigLogAdoptApi())
 	})
 }

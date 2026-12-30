@@ -750,7 +750,7 @@ func newUserPlanChat(t testing.TB, ctx context.Context, app *sdk.Sidecar, device
 	}
 	parent := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(parent))
-	parent = harness.WorkspaceParentForTest()
+	parent = userWorkspaceParent(t, device.Sidecar())
 	view, err := app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

@@ -64,9 +64,7 @@ func TestE2eImp1Featured(t *testing.T) {
 	}
 	const hour = 120_000_000
 	settings := &userImportWorldSettings{Name: "dana-featured", Packs: userImportFeatured, HourNanoUsd: hour,
-		Featured: []string{computetest.FakePackInfra, computetest.FakePackStack, computetest.FakePackDocs},
-		// ur daemon has a provider from its start, and lists the featured skills with no price where its settings name none
-		ConfigureComputer: func(_ string, device *sidecar.SidecarSettings) { nameEnclaveProvider(device) }}
+		Featured: []string{computetest.FakePackInfra, computetest.FakePackStack, computetest.FakePackDocs}}
 	runUserImportWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		cards := func(app *sdk.Sidecar, category string) []sidecar.ProgramImportCard {
 			t.Helper()

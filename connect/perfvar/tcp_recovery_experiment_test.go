@@ -17,6 +17,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"os"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -310,6 +311,30 @@ func runTCPRecoveryRequests(ctx context.Context, arm tcpRecoveryArm, op *tcpReco
 	return
 }
 
+// The TUN connection under conn, or nil. The production DoH client carries its connection under TLS in wrappers of its own
+// (connect's dohPathConn and dohServerHelloWatch), each embedding the connection it holds.
+func tcpRecoveryTunConn(conn net.Conn) *clientconnect.TunTcpConn {
+	for conn != nil {
+		switch c := conn.(type) {
+		case *clientconnect.TunTcpConn:
+			return c
+		case *tls.Conn:
+			conn = c.NetConn()
+		default:
+			wrapper := reflect.Indirect(reflect.ValueOf(conn))
+			if wrapper.Kind() != reflect.Struct {
+				return nil
+			}
+			held := wrapper.FieldByName("Conn")
+			if !held.IsValid() || !held.CanInterface() {
+				return nil
+			}
+			conn, _ = held.Interface().(net.Conn)
+		}
+	}
+	return nil
+}
+
 func newTCPRecoveryDoh(path *tunPath) (*tcpRecoveryOperation, error) {
 	listener, err := path.right.ListenTCP(&net.TCPAddr{IP: path.endpointAddress(false)})
 	if err != nil {
@@ -381,11 +406,7 @@ func newTCPRecoveryDohWithListener(clientTun *clientconnect.Tun, listener net.Li
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 			GotFirstResponseByte: func() { first.CompareAndSwap(0, time.Now().UnixNano()) },
 			GotConn: func(info httptrace.GotConnInfo) {
-				connection := info.Conn
-				if secure, ok := connection.(*tls.Conn); ok {
-					connection = secure.NetConn()
-				}
-				if raw, ok := connection.(*clientconnect.TunTcpConn); ok {
+				if raw := tcpRecoveryTunConn(info.Conn); raw != nil {
 					op.raw.Store(raw)
 				}
 			},

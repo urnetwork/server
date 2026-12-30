@@ -7,7 +7,9 @@ package model
 //
 // A person's lasting device is one `ur login` enrolled with an auth key or an app minted as its own client's child. A
 // tagged client is the network's, an ephemeral one ends by itself, and a browser's sidecar, which its sign-in mints
-// with neither, is let in under terms of its own (identity_browser_admission.go): none of them is listed.
+// with neither, is let in under terms of its own (identity_browser_admission.go): none of them is listed. A browser that is in
+// the network lets devices in as any other does, though, and may be all that a person has, so it is prompted too (Prompted;
+// owner decision 1476).
 
 import (
 	"context"
@@ -50,6 +52,8 @@ type SidecarMemberDevice struct {
 	ClientId server.Id
 	// The invite its member accepted and it sent its join for (network_invite_join_model.go), nil for none.
 	InviteId *server.Id
+	// A browser's, which Prompted alone lists.
+	Browser bool
 }
 
 // Whose devices a listing reads.
@@ -64,20 +68,19 @@ type SidecarMemberDevicesOf struct {
 	InvitedByOwn bool
 	// The devices of the member whose invite this sidecar asks to join by, beside MemberId's own; nil for none.
 	InviterOf *server.Id
-	// Those that are told of a waiting device, in place of those that may wait themselves: a person may let one in on
-	// a browser too (owner decision 1476), and on a device however long ago it was set up.
-	Told bool
+	// Whom a new device prompts: a browser too, and one that was bound longer than BoundAge ago.
+	Prompted bool
 }
 
 // The newest lasting, untagged devices bound in networkId for the members of names, at most ReadDeviceCount, newest
-// first: those bound within BoundAge and no browser's, or with of.Told browsers' and older ones too. Each sign-in of a
-// browser is a device, so with of.Told the browsers come last, and MemberId's own devices before the others', or a few
+// first: those bound within BoundAge and no browser's, or with of.Prompted browsers' and older ones too. Each sign-in of a
+// browser is a device, so with of.Prompted the browsers come last, and MemberId's own devices before the others', or a few
 // people's sign-ins would leave out the phone that somebody looks at. None in a binary that does not link MG1.
 func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevicesSettings, networkId server.Id, of *SidecarMemberDevicesOf, now time.Time) (devices []*SidecarMemberDevice, returnErr error) {
 	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() {
 		return nil, nil
 	}
-	args := []any{networkId, SidecarIdentityStatusActive, now.Add(-settings.BoundAge), of.EveryMember, of.MemberId, settings.ReadDeviceCount, of.Told}
+	args := []any{networkId, SidecarIdentityStatusActive, now.Add(-settings.BoundAge), of.EveryMember, of.MemberId, settings.ReadDeviceCount, of.Prompted}
 	admins := "false"
 	if of.Admins && server.SidecarMg6Linked() {
 		admins = `EXISTS (
@@ -87,8 +90,6 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 		)`
 		args = append(args, string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin))
 	}
-	// a browser's sign-in mints with neither
-	const lasting = "holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL"
 	inviteId, invited, invitedJoin := "NULL::uuid", "false", ""
 	if server.SidecarMg6Linked() {
 		// a join says itself which invite it is for, so only one that the device's own member accepted counts
@@ -116,6 +117,8 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 				join(fmt.Sprintf("$%d", len(args)), "network_invite_join.member_id") + `) asked)`
 		}
 	}
+	// what a browser's sign-in mints has neither
+	const enrolled = "(holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL)"
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -125,7 +128,8 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 						sidecar_identity.sidecar_id,
 						COALESCE(holder.member_id, holder.owner_user_id),
 						binding.client_id,
-						`+inviteId+`
+						`+inviteId+`,
+						NOT `+enrolled+`
 					FROM sidecar_identity
 					INNER JOIN LATERAL (
 						SELECT client_id FROM sidecar_identity_binding
@@ -141,15 +145,14 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 					WHERE
 						sidecar_identity.network_id = $1 AND
 						sidecar_identity.status = $2 AND
-						($7 OR sidecar_identity.create_time >= $3) AND
+						($7 OR (`+enrolled+` AND sidecar_identity.create_time >= $3)) AND
 						network_client.active AND
 						NOT holder.tagged AND
 						NOT holder.ephemeral AND
-						($7 OR `+lasting+`) AND
 						COALESCE(holder.member_id, holder.owner_user_id) IS NOT NULL AND
 						($4 OR COALESCE(holder.member_id, holder.owner_user_id) = $5 OR `+admins+` OR `+invited+`)
 					ORDER BY
-						($7 AND (`+lasting+`)) DESC,
+						($7 AND `+enrolled+`) DESC,
 						($7 AND COALESCE(holder.member_id, holder.owner_user_id) = $5) DESC,
 						sidecar_identity.create_time DESC,
 						sidecar_identity.sidecar_id
@@ -160,7 +163,7 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					device := &SidecarMemberDevice{}
-					server.Raise(result.Scan(&device.SidecarId, &device.MemberId, &device.ClientId, &device.InviteId))
+					server.Raise(result.Scan(&device.SidecarId, &device.MemberId, &device.ClientId, &device.InviteId, &device.Browser))
 					devices = append(devices, device)
 				}
 			})

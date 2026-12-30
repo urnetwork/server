@@ -294,9 +294,10 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 			return doubleKey
 		}
 		blockchain := model.TAO.String()
-		// a wallet_auth over a fresh challenge, a sign-in's or, for a network, one for its payout wallet, beside doubleKey's
-		// signature where it is given
-		walletAuth := func(payoutNetworkId *server.Id, doubleKey *bridge.SigningKey) *model.WalletAuthArgs {
+		// a wallet_auth over a fresh challenge, beside doubleKey's signature where it is given: a sign-in's, or a payout
+		// wallet's once a network has it
+		var payoutNetworkId *server.Id
+		walletAuth := func(doubleKey *bridge.SigningKey) *model.WalletAuthArgs {
 			challengeArgs := model.WalletAuthChallengeArgs{WalletAddress: &coldkey, Blockchain: &blockchain}
 			if payoutNetworkId != nil {
 				purpose := model.WalletAuthChallengePurposeSnWallet
@@ -320,12 +321,13 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 		doubleKey := newDoubleKey()
 		signUp := session.NewLocalClientSession(ctx, "198.51.100.8:443", nil)
 		defer signUp.Cancel()
-		created, err := model.NetworkCreate(model.NetworkCreateArgs{NetworkName: "coldkey-agent", Terms: true, WalletAuth: walletAuth(nil, doubleKey)}, signUp)
+		created, err := model.NetworkCreate(model.NetworkCreateArgs{NetworkName: "coldkey-agent", Terms: true, WalletAuth: walletAuth(doubleKey)}, signUp)
 		if err != nil || created.Error != nil || created.Network == nil {
 			t.Fatalf("sign-up with both signatures: %+v, %v", created, err)
 		}
 
 		networkId := created.Network.NetworkId
+		payoutNetworkId = &networkId
 		clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId()})
 		setWallet := func(signed *model.WalletAuthArgs) *SnSetWalletResult {
 			result, err := SnSetWallet(&SnSetWalletArgs{ColdkeySs58: coldkey, Signature: signed.Signature, Message: signed.Message,
@@ -335,7 +337,7 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 			}
 			return result
 		}
-		alone := walletAuth(&networkId, nil)
+		alone := walletAuth(nil)
 		for _, refused := range []struct {
 			name   string
 			signed *model.WalletAuthArgs
@@ -343,7 +345,7 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 		}{
 			{name: "the coldkey's signature alone", signed: alone, want: "wallet_auth.double_signature"},
 			{name: "the same signature again", signed: alone, want: "403 challenge already used"},
-			{name: "another double key's signature", signed: walletAuth(&networkId, newDoubleKey()), want: "The double signature is not this wallet's"},
+			{name: "another double key's signature", signed: walletAuth(newDoubleKey()), want: "The double signature is not this wallet's"},
 		} {
 			result := setWallet(refused.signed)
 			if result.Error == nil || !strings.Contains(result.Error.Message, refused.want) {
@@ -353,7 +355,7 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 				t.Fatalf("%s set the payout wallet", refused.name)
 			}
 		}
-		if result := setWallet(walletAuth(&networkId, doubleKey)); result.Error != nil {
+		if result := setWallet(walletAuth(doubleKey)); result.Error != nil {
 			t.Fatalf("both signatures: %+v", result.Error)
 		}
 		if wallet := model.GetStWallet(ctx, networkId); wallet == nil || wallet.ColdkeySs58 != coldkey {

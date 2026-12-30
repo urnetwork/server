@@ -29,7 +29,6 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -80,7 +79,7 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		journey.requirePlanEnd(ctx, sam, true, journey.looked)
 		journey.requirePlanEnd(ctx, dana, false, journey.looked)
 		journey.requireNoGrace(ctx, sam, dana)
-		// the mail goes out within the hour, and a reminder is written only once the notice before it went out
+		// the first mails arrive the day the plans end: a mail that nobody delivered yet holds the reminder after it back
 		journey.requireMails(ctx)
 		cli := newUserPay2CliOf(t, ctx, binary, dana.Owner().Sidecar(), nil)
 		for _, method := range sidecar.DaemonStorageMethods(cli.daemon) {
@@ -213,8 +212,7 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	}
 	genesis := bridge.GenesisChain(hosted.SignedGenesis)
 	repoId := network.repo.RepoId()
-	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false).Testing_Sign()
-	if moved := bringUserStorageHome(ctx, t, phone, root, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
+	if moved := bringUserStorageHome(ctx, t, phone, userSdkOwnerRoot(network.NetworkId, network.OwnerUserId), who); !featMoved(moved, userHome8SdkId(t, repoId)) {
 		t.Fatalf("%s's move ended as %+v", who, moved)
 	}
 	phoneId := core.Identity().SidecarId
@@ -306,16 +304,18 @@ func (self *userHome8Journey) requireOnlyTheMoveSince(ctx context.Context, netwo
 }
 
 // Brings a network's storage home on the app's page, as a person does: the page offers the phone they hold, they start it,
-// and go on where it shows what it found. The page is for whoever is signed in to the account, here with root. Answers the
-// move once it is done.
+// and go on where it shows what it found. root is their sign-in to the account, which the page is shown to. Answers the move
+// once it is done.
 func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone, root string, who string) (done *sdk.SidecarMigration) {
 	t.Helper()
 	if offered := home4Migrations(ctx, t, phone.app); offered.Len() != 0 {
 		t.Fatalf("%s moves a storage that our servers may keep before anybody asked: %+v", who, offered.Get(0))
 	}
+	account, signOut := openUserSdkAccountApi(ctx, t, phone.space, root)
+	defer signOut()
 	// the person is on Wi-Fi, which their app reports: a phone that never did waits as on mobile data
 	phone.app.Core().SetMetered(false)
-	page := phone.app.OpenStorageMoveViewController(userSdkAccountApi(ctx, t, phone.space, root))
+	page := phone.app.OpenStorageMoveViewController(account)
 	defer page.Close()
 	page.LookForHome()
 	page.Start()

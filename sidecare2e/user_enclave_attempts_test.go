@@ -728,14 +728,8 @@ func (self *userEnc7Desk) signedInApp(ctx context.Context, t testing.TB) *sdk.Si
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", home)
-	api := ownUserDesktopApi(t, desk.space)
-	api.SetByJwt(session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "sam", false, false).Testing_Sign())
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Sam's laptop", DeviceSpec: "synthetic laptop"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign the laptop's app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
+	root := session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "sam", false, false).Testing_Sign()
+	app := openUserSignedInApi(ctx, t, desk.space, root, "Sam's laptop", "synthetic laptop").OpenDesktopSidecar(nil)
 	if app == nil {
 		t.Fatalf("the signed-in app does not open the laptop's daemon, whose device is %+v and enrolled as %+v",
 			desk.laptop.core.Status(), desk.laptop.core.Enrollment())

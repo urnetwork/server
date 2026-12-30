@@ -94,7 +94,7 @@ type tierReserveWorld struct {
 	storedCount *computetest.FakeStoredCount
 	hourCount   uint64
 	outageHour  uint64
-	// has every plan include its storage again
+	// Has every plan include its storage again.
 	restoreIncluded func()
 }
 

@@ -431,7 +431,7 @@ func TestSsoRequiredEndsWithItsLastDomain(t *testing.T) {
 				ctx,
 				tx,
 				&NetworkIdp{IdpId: idpId, NetworkId: network.networkId},
-				&NetworkOidcIdentity{Sub: "synthetic-owner-subject", Email: "owner@team.example", EmailVerified: true},
+				&NetworkOidcIdentity{Sub: "synthetic-owner-subject", Email: "owner@team.example"},
 				&network.userId,
 				now.Add(-8*day),
 				DefaultNetworkIdpSettings(),
@@ -497,9 +497,8 @@ func TestReauthDeadlinesOnceTheIdpIsNotReached(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		domains := newTestDomains()
-		// the rule's route reads the server's own clock: an Owner whose window is
-		// past there changes nothing
-		domains.advance(server.NowUtc().Sub(domains.nowTime()))
+		// an Owner whose deadline is over changes nothing, by the server's clock
+		domains.clock = server.NowUtc().Truncate(time.Microsecond)
 		networkId, ownerSession, idpId := newTestVerifiedDomain(t, ctx, domains, "team.example")
 		testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
 		standing := newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleOwner, false).ByJwt.UserId

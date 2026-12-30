@@ -276,6 +276,8 @@ func TestTlsListenFactsCountEndpointsWhereTheStorageIsOwn(t *testing.T) {
 			standingRead = true
 			return -1, nil
 		})()
+		// a hosted network's log is here
+		defer Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) { return true, nil })()
 		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
 			testDnsScopeSource(t, networkId)
 			standingRead = false

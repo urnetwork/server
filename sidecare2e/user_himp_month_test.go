@@ -205,8 +205,9 @@ func (self *himp8Dana) week(ctx context.Context, t testing.TB, week int) *userBo
 	run := self.ask(t, agent, prompt, "files parse ("+file+")")
 	self.began(t, run)
 	checkHimp8Files(t, name+"'s workspace", before, himp8Files(t, agent.workspace), file)
-	agent.finish(t)
+	// what the run learned may still be on its way to a slow store, and it goes on only while the agent is open
 	entry := self.checkEntry(ctx, t, run, himp9Success, "files parse ("+file+")", "Verified 1 workspace files.\n"+file)
+	agent.finish(t)
 	self.checkSource(ctx, t, entry)
 	self.names = append(self.names, name, prompt, run.id.String())
 	return run

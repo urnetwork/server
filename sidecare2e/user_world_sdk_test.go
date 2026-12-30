@@ -4,12 +4,12 @@ package sidecare2e
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -62,77 +62,12 @@ func openUserSdkPhoneWithApp(ctx context.Context, t testing.TB, space *sdk.Netwo
 	return phone
 }
 
-// Enrolls a phone newUserSdkPhone opened, as its person's one tap does, and sets its network up where nobody has.
+// Enrolls a phone newUserSdkPhone opened, as its person's one tap does. No app starts its network's log by that: a world's
+// person sets it up where nobody has (userVariantWorld.startIsland, startHosted).
 func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	s12SdkResult(ctx, t, "enroll", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(phone.device, callback) })
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
-	setUpUserSdkNetwork(ctx, t, phone)
-}
-
-// How long an app may take to say where its network's log is and whether one stands. A case that keeps its app from the
-// log goes on after it, and says itself what it waits for.
-const userSdkStartLook = 30 * time.Second
-
-// Sets the network up on the app's set-up page, as its person does where nobody has: no app starts a network's log, its
-// own store's either, without that press (DESIGN 7.9, owner decision 1148). Of a hosted network's recovery code the person
-// says "Later". A network that has its log, or keeps it on another device, stays as it is, and so does one whose app
-// follows none, without EVS.
-func setUpUserSdkNetwork(ctx context.Context, t testing.TB, phone *userSdkPhone) {
-	t.Helper()
-	core := phone.app.Core()
-	if core == nil || !phone.settings.Components.Contains(sdk.SidecarComponentEvs) {
-		return
-	}
-	look, cancel := context.WithTimeout(ctx, userSdkStartLook)
-	defer cancel()
-	if err := s5Wait(look, func() error {
-		mode, _ := core.NetworkStartStore()
-		_, err := core.Anchor()
-		if mode == sidecar.StorageModeNetwork || err == nil || core.NetworkStart() == sidecar.SidecarNetworkStartAbsent {
-			return nil
-		}
-		return fmt.Errorf("its storage is %q, and its log is not read: %w", mode, err)
-	}); err != nil {
-		t.Logf("nobody is asked to set the app's network up: %v", err)
-		return
-	}
-	if core.NetworkStart() != sidecar.SidecarNetworkStartAbsent {
-		return
-	}
-
-	page := phone.app.OpenSetUpViewController(userSdkAccountApi(ctx, t, phone.space, phone.root))
-	defer page.Close()
-	page.Start()
-	pressed, later := false, false
-	if err := s5Wait(ctx, func() error {
-		shown := page.GetSnapshot()
-		if shown.ErrorId != "" {
-			t.Fatalf("the set-up page shows %s: %s", shown.StateId, shown.ErrorId)
-		}
-		switch shown.StateId {
-		case sdk.SidecarSetUpIntro:
-			if !pressed {
-				page.SetUp()
-				pressed = true
-			}
-		case sdk.SidecarSetUpWords:
-			if !later {
-				page.Later()
-				later = true
-			}
-		case sdk.SidecarSetUpDone, sdk.SidecarSetUpOtherFirst, sdk.SidecarSetUpOwnerFirst:
-			return nil
-		}
-		return fmt.Errorf("the set-up page shows %s", shown.StateId)
-	}); err != nil {
-		t.Fatalf("set the app's network up: %v", err)
-	}
-	if core.NetworkStart() == sidecar.SidecarNetworkStartReturn {
-		// it started a hosted network on a client of the account's own, and the app takes its own client up again
-		s12SdkResult(ctx, t, "enroll after the start", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(phone.device, callback) })
-		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
-	}
 }
 
 // Signs a phone in to root's account: its parent client, and the device the app runs on it.
@@ -210,6 +145,18 @@ func (self *userSdkPhone) close(t testing.TB) {
 	if err := self.device.CloseAndWait(closeCtx); err != nil {
 		t.Errorf("close the SDK device: %v", err)
 	}
+}
+
+// Signs the phone's person in to root's account where its app reads who that is, for the app's next start. The app has a
+// space of its own from then on, as a space holds one sign-in and the phones of a world share theirs.
+func (self *userSdkPhone) signPersonIn(t testing.TB, root string) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	own := sdk.NewNetworkSpaceWithUrls(t.Context(), self.space.GetApiUrl(), self.space.GetPlatformUrl(), strategy)
+	t.Cleanup(own.Close)
+	sdk.SignSpaceInForTest(t, own, t.TempDir(), strings.TrimPrefix(root, "Bearer "))
+	self.space = own
 }
 
 func openUserSdkApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {

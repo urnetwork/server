@@ -150,7 +150,7 @@ func TestE2eUserStart4(t *testing.T) {
 		for _, answer := range []string{"no", "yes"} {
 			terminal := laptop.Revoke(ctx, t, world.identity.SidecarId.String(), stolenAt)
 			shown := terminal.Await("Revoke it? [y/N] ")
-			if !strings.Contains(shown, world.identity.SidecarId.String()+" as compromise, from entry ") || !strings.Contains(shown, "key     ") {
+			if !strings.Contains(shown, world.identity.SidecarId.String()+userRevokeAsCompromise) || !strings.Contains(shown, "key     ") {
 				t.Fatalf("the laptop does not show which phone goes and the key it registered: %q", shown)
 			}
 			closing.Screens().Showed("laptop", "removal", shown)
@@ -163,7 +163,7 @@ func TestE2eUserStart4(t *testing.T) {
 			closing.Screens().Showed("laptop", "removal answered "+answer, words)
 			removed = words
 		}
-		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as compromise, from entry ")
+		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+userRevokeAsCompromise)
 		world.endSignIn(ctx, t, removed)
 		world.awaitRefused(ctx, t, time.Now().Add(userStart4CloseTimeout))
 
@@ -205,7 +205,7 @@ func TestE2eUserStart4(t *testing.T) {
 			t.Errorf("the removed phone's mail was taken: %+v", sent)
 		}
 		if decided := world.answer(ctx, t, "approve a device on the removed phone", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
-			decideShownApproval(approvals, request, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(approvals, request, sdk.SidecarDecisionApprove, callback)
 		}); decided != nil && decided.Ok {
 			t.Error("the removed phone admitted a device")
 		}

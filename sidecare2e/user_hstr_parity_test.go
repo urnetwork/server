@@ -74,6 +74,8 @@ type hstr17Row struct {
 	entry string
 	// the answer lists every agent there is, or sizes all the vault holds, so only two calls of one response answer alike
 	grows bool
+	// the call reads its own run in the vault, which gets it a moment after the run's first answer
+	recorded bool
 }
 
 // The places and things the commands name.
@@ -271,8 +273,9 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 		{line: "ur harness ls [--enclave <name>] [--live] [--untrusted <withhold|include>]", tier: read,
 			hstr17Step: &hstr17Step{command: "harness ls", name: "harness_list", args: map[string]any{}}, grows: true},
 		{line: "ur harness models [model]", tier: read, taints: true, hstr17Step: &hstr17Step{command: "harness models", name: "harness_models", args: map[string]any{}}},
-		{line: "ur harness runs [--agent <label or id>] [--size]", tier: read, alone: true,
-			hstr17Step: &hstr17Step{command: "harness runs --agent {agent}", name: "harness_runs", args: map[string]any{"agent": "{agent}"}}, grows: true},
+		// its own run is listed by the agent's label, which is a text of the record, beside the totals of every agent
+		{line: "ur harness runs [--agent <label or id>] [--size]", tier: read, alone: true, taints: true, recorded: true, grows: true,
+			hstr17Step: &hstr17Step{command: "harness runs --agent {agent}", name: "harness_runs", args: map[string]any{"agent": "{agent}"}}},
 		{line: "ur listeners", tier: read, hstr17Step: &hstr17Step{command: "listeners", name: "listeners_list", args: map[string]any{}}},
 		{line: "ur connections ls", tier: read, private: true, hstr17Step: &hstr17Step{command: "connections ls", name: "connections_list", args: map[string]any{}}},
 		{line: "ur jobs read <id> [--from <line>] [--lines <count>]", tier: read, alone: true, first: []*hstr17Step{job}, finds: jobId,
@@ -392,7 +395,7 @@ var hstr17FromTool = regexp.MustCompile(`\(from tool [a-z_]+\)`)
 var hstr17Ordinal = regexp.MustCompile(`<own>-[0-9]+"`)
 
 // A session's own name for a hit, a kept result or the message a note is from, and the version a write took, which counts the repo's writes.
-var hstr17Counted = regexp.MustCompile(`"hit_id":"[^"]*"|result_read with id "[0-9a-f]+"|"source":"[0-9a-f]{8}"|"version":[0-9]+,"push_id"`)
+var hstr17Counted = regexp.MustCompile(`"(?:node|blob|vault)_(?:byte_)?count":[0-9]+|"hit_id":"[^"]*"|result_read with id "[0-9a-f]+"|"source":"[0-9a-f]{8}"|"version":[0-9]+,"push_id"`)
 
 // How long ago an agent said how it is, which goes on between two listings. An answer's details leave out no seconds.
 var (
@@ -472,6 +475,10 @@ func (self *hstr17World) worker(ctx context.Context, t testing.TB, row *hstr17Ro
 			t.Fatalf("%s answered %q, and its run is tainted: %t", self.taint.command, result.text, way.agent.Run().Tainted())
 		}
 	}
+	if row.recorded {
+		way.agent.runs(ctx, hstr17Prompt, &hstr16Turn{text: "I began."})
+		self.recorded(ctx, t, way)
+	}
 	if !alone {
 		if self.workers == nil {
 			self.workers = map[hstr17Worker]*hstr17Way{}
@@ -479,6 +486,22 @@ func (self *hstr17World) worker(ctx context.Context, t testing.TB, row *hstr17Ro
 		self.workers[worker] = way
 	}
 	return way, alone
+}
+
+// Waits until the vault lists way's run under its agent.
+func (self *hstr17World) recorded(ctx context.Context, t testing.TB, way *hstr17Way) {
+	t.Helper()
+	storage, err := self.room.core.SessionStorage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, way.agent.Name()+"'s run in the vault", func(ctx context.Context) (bool, error) {
+		if err := self.room.record.Flush(ctx); err != nil {
+			return false, err
+		}
+		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{AgentLabel: way.agent.Name()})
+		return err == nil && len(sizes.Runs) == 1, err
+	})
 }
 
 // Makes a row's call one way in state. Nil where what the row needs first did not come.

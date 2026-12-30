@@ -3,9 +3,9 @@
 // ur.io's files on a stack (DESIGN-COMPUTE 39.11, 39.13 to 39.20; CO-48): the page of a browser the person admitted finds
 // her files, keeps the names it has room for and searches more, shows a card for a path and for a link in a run, and opens
 // ur's own editor. What she saves there is hers byte for byte, a conflict waits for her choice, and what she shares or
-// exports is recorded as what the browser did with it. The screen is the Worker's controller fileEditor, driven as ur.io's own
-// screen drives it (mmm's areas/bot/files; testdata/page/host.mjs), over the page's client, the key origin's frame and its
-// Worker. A case asks for it as:
+// exports is recorded as what the browser did with it. The screen is the sdk's file editor in the page's Worker, asked
+// as ur.io asks it (mmm's areas/bot/files; testdata/page/host.mjs), over the page's client and the key origin's frame. A
+// case asks for it as:
 //
 //	self, ctx := openSitePageFiles(t, closing.join)
 //	self.edits(ctx, t)
@@ -91,6 +91,11 @@ func (self *sitePageFileScreen) card(t testing.TB, address string) *sdk.FileEdit
 	return cards[0]
 }
 
+// Whether the screen lists the file at address, as a card or a name.
+func (self *sitePageFileScreen) lists(address string) bool {
+	return slices.ContainsFunc(self.cards(), func(card *sdk.FileEditorCard) bool { return card.Path == address })
+}
+
 // What the screen says of where it did not look.
 func (self *sitePageFileScreen) coverage() []string {
 	coverage := []string{}
@@ -102,13 +107,17 @@ func (self *sitePageFileScreen) coverage() []string {
 	return coverage
 }
 
-// The lines of a conflict, with both texts' own among them.
-func (self *sitePageFileScreen) conflictText() string {
-	lines := []string{}
-	for index := range self.Conflict.Changes.Len() {
-		lines = append(lines, self.Conflict.Changes.Get(index).Text)
+// Whether the conflict on screen shows words on a line of kind: removed is hers, added the other's.
+func (self *sitePageFileScreen) asks(kind string, words string) bool {
+	if self.Conflict == nil || self.Conflict.Changes == nil {
+		return false
 	}
-	return strings.Join(lines, "\n")
+	for index := range self.Conflict.Changes.Len() {
+		if line := self.Conflict.Changes.Get(index); line.Kind == kind && strings.Contains(line.Text, words) {
+			return true
+		}
+	}
+	return false
 }
 
 // Short enough for a failure.
@@ -397,12 +406,18 @@ func (self *sitePageFiles) finds(ctx context.Context, t testing.TB) {
 	invoice := self.notes.url + "/" + userFile9Path(userFile9Invoice, 0)
 	shown := page.Files(ctx, t, "chat", "show", "invoice-heron-000")
 	if !slices.Contains(shown.coverage(), notSearched) || shown.AwayCount != 1 || shown.AwayLine != notSearched || !shown.CanSearchMore ||
-		slices.ContainsFunc(shown.cards(), func(card *sdk.FileEditorCard) bool { return card.Key == invoice }) {
+		shown.lists(invoice) {
 		t.Errorf("without the third repo's names the page shows %s", shown)
 	}
 	more := page.Files(ctx, t, "chat", "searchMore")
 	if more.card(t, invoice).Name == "" || more.File != nil || more.Failed != "" || more.AwayCount != 0 || slices.Contains(more.coverage(), notSearched) {
 		t.Errorf("Search more shows %s", more)
+	}
+	if all := page.Files(ctx, t, "chat", "showAll"); !all.NamesOnly || !all.lists(invoice) || all.AwayCount != 0 {
+		t.Errorf("all names of the files Search more found are %s", all)
+	}
+	if card := page.Files(ctx, t, "chat", "choose", invoice); card.File != nil || card.NamesOnly || card.card(t, invoice).Path != invoice {
+		t.Errorf("the name Search more found shows %s", card)
 	}
 	if found := page.Files(ctx, t, "chat", "choose", invoice); found.File == nil || found.File.Path != invoice {
 		t.Errorf("the card Search more found opens %s", found)
@@ -462,7 +477,7 @@ func (self *sitePageFiles) edits(ctx context.Context, t testing.TB) {
 	retype("on Friday.", "on Thursday.")
 	saved := page.Files(ctx, t, "chat", "save")
 	wanted := strings.ReplaceAll(text, "\n", "\r\n")
-	if saved.File == nil || saved.File.State != sidecar.HarnessFileSaved || saved.File.ChangedById != sdk.FileEditorByYou || saved.Dirty || saved.Conflict != nil {
+	if saved.File == nil || saved.File.State != sidecar.HarnessFileSaved || saved.File.ChangedById != sdk.FileEditorByYou || saved.Text != text || saved.Dirty || saved.Conflict != nil {
 		t.Fatalf("Save answered %s", saved)
 	}
 	body, info := self.read(ctx, t, self.notes, sitePageFilesNote)
@@ -498,7 +513,7 @@ func (self *sitePageFiles) edits(ctx context.Context, t testing.TB) {
 	theirs := strings.Replace(wanted, "Water the plants", "Water the roses", 1)
 	version := writeUserOpen(ctx, t, self.Phone.app.Core(), self.notes.id, sitePageFilesNote, theirs, info.Version)
 	asked := page.Files(ctx, t, "chat", "save")
-	if asked.Conflict == nil || !strings.Contains(asked.conflictText(), "Water the ferns") || !strings.Contains(asked.conflictText(), "Water the roses") || asked.Editable {
+	if !asked.asks("removed", "Water the ferns") || !asked.asks("added", "Water the roses") || asked.Editable {
 		t.Fatalf("over the phone's change Save answered %s", asked)
 	}
 	if body, _ := self.read(ctx, t, self.notes, sitePageFilesNote); body != theirs {
@@ -583,7 +598,7 @@ func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
 		t.Fatalf("the page's editor opened %s", opened)
 	}
 	page.ShareSheet(ctx, t, "chat", "cancel")
-	if closed := page.Files(ctx, t, "chat", "export", true); len(closed.Kept) != 0 || closed.Handoff {
+	if closed := page.Files(ctx, t, "chat", "export", true); len(closed.Kept) != 0 || closed.Handoff || !closed.CanExport {
 		t.Errorf("a closed sheet left %s with %d files", closed, len(closed.Kept))
 	}
 	page.ShareSheet(ctx, t, "chat", "late")
@@ -616,7 +631,7 @@ func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
 	checkSitePageKept(t, "Share from the card", page.Files(ctx, t, "chat", "handOver", letter, true), "share", "letter.txt", words)
 	left := page.Files(ctx, t, "chat", "handOver", letter, false)
 	checkSitePageKept(t, "Export from the card", left, "download", "letter.txt", words)
-	if left.File != nil || left.Handoff {
+	if left.File != nil || left.Handoff || !left.lists(letter) {
 		t.Errorf("the letter left an editor behind: %s", left)
 	}
 	self.awaitTold(ctx, t, self.notes, sitePageFilesLetter, words, posted.Version, open10ToSheet, sitePageToDownload)
@@ -686,7 +701,8 @@ func TestE2eSitePageFiles(t *testing.T) {
 		}
 		self.keep(page)
 		page.RequireNoKey(ctx, t)
-		revoking := self.Laptop.Revoke(ctx, t, self.pageId.String(), time.Time{})
+		revoking := self.Laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+		revoking.AnswerOrdinaryRemoval()
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
 		revoking.Finish()

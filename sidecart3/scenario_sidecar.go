@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -735,6 +736,11 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	logger := &t3SidecarLogger{name: name, capture: weak.Make(net.Capture()), api: weak.Make(t3Api), maxLevel: t3Settings.MaxLogLevel}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
+	if settings.Ingest.Processes == nil {
+		// The device lives in the test's program, which plays the person at the top of whatever calls the device. A program
+		// that the test starts for an agent is below it, and is still taken for that agent's.
+		settings.Ingest.Processes = sidecartest.ProcessesFrom(os.Getpid())
+	}
 	platform := &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
 	if linked, ok := settings.Connect.Platform.(*t3LinkPlatform); ok {
 		settings.Connect.Platform = linked.over(platform)

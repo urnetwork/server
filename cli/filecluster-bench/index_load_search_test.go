@@ -16,7 +16,7 @@ import (
 // pushes, the indexed leg's carry their writers' index writes, which cost more metadata bytes a push than the off
 // leg's, both drain, and the companion leg, which the driver does not run yet, fails closed with its reason and ends the
 // run there. The index's records pad to at most 16 KiB each, so they ride staged in the push that changes the
-// documents (DESIGN §11.7): the push grows, and no write is added.
+// documents (DESIGN §11.7): the push grows, and no segment is uploaded beside it.
 func TestIndexModeRunsTheSearchNotesLoad(t *testing.T) {
 	newLoad, ok := indexLoads()[indexLoadSearchNotes]
 	if !ok {
@@ -43,23 +43,30 @@ func TestIndexModeRunsTheSearchNotesLoad(t *testing.T) {
 	if off.ContentPushes[IndexContentInRef] == 0 || indexed.ContentPushes[IndexContentInRef] == 0 || indexed.Events[IndexEventIndexedPush] == 0 {
 		t.Fatalf("pushes: off %v, indexed %v %v", off.ContentPushes, indexed.ContentPushes, indexed.Events)
 	}
-	bytesPerPush := func(leg *IndexLeg) float64 {
-		byteCount := int64(0)
+	// what a push costs the metadata clusters: its writes, and their bytes by size class
+	writesPerPush := func(leg *IndexLeg) (count float64, byteCount float64) {
 		for _, operation := range leg.Operations {
 			if operation.Kind == CountedCreate || operation.Kind == CountedOverwrite {
-				byteCount += operation.Count * operation.ObjectByteCount
+				count += float64(operation.Count)
+				byteCount += float64(operation.Count * operation.ObjectByteCount)
 			}
 		}
-		return float64(byteCount) / float64(leg.ContentPushes[IndexContentInRef])
+		pushCount := float64(leg.ContentPushes[IndexContentInRef])
+		return count / pushCount, byteCount / pushCount
 	}
-	if bytesPerPush(indexed) <= bytesPerPush(off) {
-		t.Errorf("the indexed leg wrote %v bytes a push, the off leg %v", bytesPerPush(indexed), bytesPerPush(off))
+	// a push's index writes ride in its own objects and its own head CAS, so they cost bytes and need no write more
+	offCount, offByteCount := writesPerPush(off)
+	indexedCount, indexedByteCount := writesPerPush(indexed)
+	if indexedCount < offCount || indexedByteCount <= offByteCount {
+		t.Errorf("the indexed leg wrote %v writes and %v bytes a push, the off leg %v and %v", indexedCount, indexedByteCount, offCount, offByteCount)
 	}
 	for _, leg := range []*IndexLeg{off, indexed} {
 		if leg.HddPutCount != 0 {
 			t.Errorf("the %s leg uploaded %d segments beside its pushes", leg.Name, leg.HddPutCount)
 		}
 	}
+	t.Logf("a push: indexed %v writes, %v bytes, %d segment puts; off %v writes, %v bytes, %d segment puts", indexedCount, indexedByteCount, indexed.HddPutCount,
+		offCount, offByteCount, off.HddPutCount)
 	if companion := measurement.Leg(IndexClassCompanion); companion == nil || !strings.Contains(companion.Failure, "companion") {
 		t.Errorf("the companion leg's failure: %+v", companion)
 	}

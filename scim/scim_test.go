@@ -79,23 +79,10 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 	if err != nil || created.Error != nil || created.NetworkId == nil {
 		t.Fatalf("team-create: %v %+v", err, created)
 	}
-	// a team with hosted storage, whose authorization log is api's to read: it has not begun, so no role is signed yet and
-	// who may invite is what the memberships say
+	// its authorization log is api's to read, as a team's with hosted storage
 	if err := model.Testing_HoldNetworkLog(ctx, *created.NetworkId); err != nil {
 		t.Fatal(err)
 	}
-	logs, err := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(server.NowUtc()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings()).FirstCluster()
-	if err != nil {
-		t.Fatal(err)
-	}
-	model.SetConfigLogSequencer(model.NewConfigLogSequencer(logs, nil, nil))
-	t.Cleanup(func() { model.SetConfigLogSequencer(nil) })
-	// its plan is paid, and of before seats were sold: nobody who joins waits for a seat
-	t.Cleanup(model.Testing_SetSkuPrices(5, 10*model.Tib, nil))
-	server.Tx(ctx, func(tx server.PgTx) {
-		_, err := model.AddTeamGrantInTx(ctx, tx, *created.NetworkId, server.NowUtc().Add(-time.Hour), server.NowUtc().AddDate(1, 0, 0), 0)
-		server.Raise(err)
-	})
 	self := &scimFixture{
 		ctx:           ctx,
 		teamNetworkId: *created.NetworkId,
@@ -103,6 +90,13 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		tierOn:        true,
 		settings:      DefaultScimSettings(),
 	}
+	// the team's plan, whose seats let in at once whoever joins, with the data that a grant needs whatever this
+	// environment's pro.yml has
+	t.Cleanup(model.Testing_SetSkuPrices(5, 10*model.Tib, nil))
+	server.Tx(ctx, func(tx server.PgTx) {
+		_, err := model.AddTeamGrantInTx(ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(365*24*time.Hour), 0)
+		server.Raise(err)
+	})
 	self.owner = model.GetNetworkMemberOfUser(ctx, self.teamNetworkId, ownerUserId)
 	ownerMemberId := self.owner.MemberId
 	self.ownerSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.teamNetworkId, UserId: ownerUserId, MemberId: &ownerMemberId})
@@ -116,6 +110,13 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		return model.RequireTeamTier(ctx, server.NewId())
 	}))
 	self.router = router.NewRouter(ctx, Routes())
+	// the team's log has not begun: an accept reads it for the invite's maker
+	cluster, err := sidecartest.NewFakeHost(ctx, sidecartest.NewFakeClock(self.now), nil, nil, nil).Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, nil, nil))
+	t.Cleanup(func() { model.SetConfigLogSequencer(nil) })
 	return self
 }
 
@@ -586,7 +587,7 @@ func TestScimGroupsReadBack(t *testing.T) {
 		status, _, _ = self.do(t, "POST", self.path("/Groups"), engineering)
 		connect.AssertEqual(t, status, http.StatusConflict)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)
-		// it outlasts the queue's 7 days, which the entry of its creation does not
+		// it outlasts the queue's 7 days, and its change does not
 		self.advance(8 * 24 * time.Hour)
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 0)
 		status, _, _ = self.do(t, "GET", self.path("/Groups/"+groupId), nil)
@@ -622,7 +623,6 @@ func TestScimGroupsReadBack(t *testing.T) {
 			status, _, _ = self.do(t, method, self.path("/Groups/"+groupId), map[string]any{"displayName": "again"})
 			connect.AssertEqual(t, status, http.StatusNotFound)
 		}
-		// the two changes and the deletion since
 		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 3)
 
 		// a member that is no user id is refused, and nothing is queued for it

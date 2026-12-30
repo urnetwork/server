@@ -13,8 +13,11 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// RTDN's SUBSCRIPTION_CANCELED.
-const testPlaySubscriptionCanceled = 3
+// RTDN's SUBSCRIPTION_CANCELED and SUBSCRIPTION_EXPIRED.
+const (
+	testPlaySubscriptionCanceled = 3
+	testPlaySubscriptionExpired  = 13
+)
 
 // One plan at the fake Play and its month, as its tokens change.
 type testComputePlayRenewal struct {
@@ -64,6 +67,7 @@ func (self *testComputePlayRenewal) replaced(token string, linked string, orderI
 		"externalAccountIdentifiers": map[string]any{"obfuscatedExternalAccountId": self.networkId.String()},
 	}
 	self.fake.subscriptions[linked]["subscriptionState"] = "SUBSCRIPTION_STATE_EXPIRED"
+	self.fake.subscriptions[linked]["canceledStateContext"] = map[string]any{"replacementCancellation": map[string]any{}}
 }
 
 // The change to next from the renewal, as Play makes it: the plan in force to the end of its month, and next with no
@@ -146,16 +150,21 @@ func TestPlayChangeFromTheNextRenewalCreditsOnceEach(t *testing.T) {
 }
 
 // A change that waits is taken back, and chosen anew, within one month: each makes a token, and none credits the month
-// again, which stays the first order's. A refund of that order reverses it whatever token stands.
+// again, which stays the first order's. A refund of that order reverses it whatever token stands. Play tells of the token that
+// is over first, which leaves the plan as it was.
 func TestPlayChangeTakenBackCreditsNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		renewal := newTestComputePlayRenewal(tb, "token_synthetic_first", testComputePro, "GPA.6666-6666-6666-66661")
 		pro, mini := sidecar.ComputeTierPro, sidecar.ComputeTierMini
 		renewal.deferred("token_synthetic_deferred", "token_synthetic_first", testComputePro, testComputeMini)
+		renewal.heard("token_synthetic_first", testComputePro, testPlaySubscriptionExpired)
+		renewal.want("the token before the change", pro, pro, renewal.end, pro)
 		renewal.heard("token_synthetic_deferred", testComputeMini, computePlaySubscriptionPurchased)
 		renewal.want("the change", pro, mini, renewal.end, pro)
 		// WITHOUT_PRORATION keeps the billing date and charges nothing
 		renewal.replaced("token_synthetic_kept", "token_synthetic_deferred", "GPA.6666-6666-6666-66662", renewal.item(testComputePro, "GPA.6666-6666-6666-66662", renewal.end, true))
+		renewal.heard("token_synthetic_deferred", testComputePro, testPlaySubscriptionExpired)
+		renewal.want("the token before the change was taken back", pro, mini, renewal.end, pro)
 		if result := testPlayReport(renewal.store.ctx, renewal.play, renewal.networkId, testComputePro, "token_synthetic_kept"); result.Status != VerifyPurchaseStatusAlreadyCredited {
 			tb.Fatalf("the report of what was taken back: %s", result.Status)
 		}

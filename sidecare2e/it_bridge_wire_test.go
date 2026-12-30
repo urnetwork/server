@@ -60,6 +60,12 @@ type ItBridgeWireSettings struct {
 	// Edits the component's settings, which start as DefaultBridgeComponentSettings with the NAT's dials on the
 	// device's dialer. Nil leaves them.
 	Component func(settings *sidecar.BridgeComponentSettings)
+	// Whether a link asks for a direct way, as a device's does where its network allows direct links. The default keeps
+	// every link on the relay, whose meter the ledgers reconcile (ItBridgeWorld.Reconcile).
+	Direct bool
+	// Whether a link's window clients open no peer connection, as those of a device behind a proxy: a link that asks for
+	// a direct way never gets one, and the relay carries all of it.
+	NoPeerConnections bool
 	// Private DNS suffixes supplied to each bridge component. Empty installs no suffixes.
 	NameZones []string
 	// The packets the stack queues toward the role (connect.TunSettings' channel size): 64.
@@ -233,6 +239,7 @@ func newItBridgeWire(owner *itBridgeDevice) (returnWire *itBridgeWire, returnErr
 	bridgeSettings := device.DefaultBridgeSettings()
 	bridgeSettings.LinkSign = self.sign
 	bridgeSettings.LinkTargetKey = self.targetKey
+	bridgeSettings.LinkAllowDirect = self.settings.Direct
 	if self.settings.Bridge != nil {
 		self.settings.Bridge(bridgeSettings)
 	}
@@ -872,6 +879,7 @@ func (self *itBridgeLinkGenerator) NewClientSettings() *connect.ClientSettings {
 	webRtcSettings.IceServerUrls = nil
 	webRtcSettings.IceServerPoolUrls = nil
 	webRtcSettings.UseLoopbackOnlyIceInterfaces = true
+	webRtcSettings.DisablePeerConnections = self.host.wire.settings.NoPeerConnections
 	settings.WebRtcSettings = &webRtcSettings
 	return settings
 }

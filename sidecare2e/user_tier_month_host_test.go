@@ -476,14 +476,6 @@ func (self *tierMonth) expect() {
 	})
 }
 
-// Turns her network's mail on at the server, as `ur mail enable` ends: a network whose mail is off is offered no mail
-// enclave. The case is about the enclave's money, so no letter and no mailbox stands behind it.
-func (self *tierMonth) turnMailOn(ctx context.Context) {
-	t := self.world.t
-	t.Helper()
-	worldTurnMailOn(ctx, t, self.network.NetworkId)
-}
-
 // A person's network whose laptop is always on, with the mail enclave whose months the case moves through.
 func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth {
 	t := world.t

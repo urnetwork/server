@@ -97,12 +97,16 @@ func networkAwaitsTeamPaymentInTx(ctx context.Context, tx server.PgTx, networkId
 	return
 }
 
-// Whether the network's log and files stay with its own devices after it buys a compute plan: the plan's hosted storage
-// is not used then, which the buyer is told before paying.
+// Whether the network's log and files stay with its own devices after it buys a compute plan, since they always were there
+// or went home from here: the plan's hosted storage is not used then, which the buyer is told before paying.
 func NetworkPlanStorageStaysHome(ctx context.Context, networkId server.Id) (stays bool, returnErr error) {
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT $1::uuid IS NOT NULL AND `+networkLogAtHomeSql(), networkId).Scan(&stays))
+			server.Raise(conn.QueryRow(
+				ctx,
+				`SELECT $1::uuid IS NOT NULL AND (`+networkLogAtHomeSql()+` OR `+networkLogReleasedSql(`$1`)+`)`,
+				networkId,
+			).Scan(&stays))
 		})
 	}); r != nil {
 		return false, errors.New("who holds the network's log did not read")

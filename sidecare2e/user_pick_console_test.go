@@ -232,17 +232,18 @@ func (self *userPickSeat) schedule(t testing.TB, ctx context.Context, cli *userG
 		t.Fatal(err)
 	}
 	approver = approver.ForHost(sidecar.ApprovalHostAppLocal)
-	var shown *sidecar.SidecarRequestItem
+	requestSha256 := ""
 	userRecoveryWait(ctx, t, "the schedule's approval on the phone", func() (bool, error) {
 		items, err := approver.Pending(ctx)
-		if index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+		index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
 			return item.ApprovalId == *pending.ApprovalId && item.Render != nil && item.Render.Whole()
-		}); 0 <= index {
-			shown = items[index]
+		})
+		if 0 <= index {
+			requestSha256 = items[index].RequestSha256
 		}
-		return shown != nil, err
+		return 0 <= index, err
 	})
-	if err := approver.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: shown.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approver.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the schedule on the phone: %v", err)
 	}
 	phone.flush(t, ctx)

@@ -105,7 +105,8 @@ func TestE2eUserAttach3(t *testing.T) {
 		world.converse(t, ctx, slices.Concat([]userFlAnswer{
 			inst7Tier(userFlClaude, "opus", cacheStackMarkedModel), inst7Tier(userFlClaude, "sonnet", teeWorldModel), inst7Tier(userFlClaude, "haiku", teeWorldModel),
 			{question: inst7DisclosureAt, until: attach3NotNow, reply: sidecar.HarnessDisclosureAcknowledgment},
-		}, userFlSearchNotices(), []userFlAnswer{{question: attach3Install, reply: "y"}}), "install", userFlClaude, "--gateway")
+		}, userSearchNoticeAnswers(sidecar.HarnessDisclosureAcknowledgment), []userFlAnswer{{question: attach3Install, reply: "y"}}),
+			"install", userFlClaude, "--gateway")
 		profile := readAttach3State(t, world)
 		if changed := profile.changed(t, world, plain.home); !slices.Equal(changed, []string{".claude/ur-settings.json"}) {
 			t.Fatalf("the gateway's profile changed %v", changed)

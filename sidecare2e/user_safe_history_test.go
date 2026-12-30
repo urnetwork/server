@@ -17,9 +17,9 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The automatic approvals Dana's terminal shows, by approval; the app shows the same bytes. What the check left to her, and
-// why, is there too: it stands in shownAsked.
-func (self *safeDesk) history(ctx context.Context, t testing.TB) map[sidecar.Id]*sidecar.SafetyHistoryItem {
+// The history of automatic approvals that Dana's terminal shows; the app shows the same bytes. What the check left to her
+// stands in it too, under words that call it no approval (safeHistoryApprovals), apart from what it approved.
+func (self *safeDesk) history(ctx context.Context, t testing.TB) *safeDeskHistory {
 	t.Helper()
 	if err := self.laptopRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -51,26 +51,36 @@ func (self *safeDesk) history(ctx context.Context, t testing.TB) map[sidecar.Id]
 	if itemsOf(terminal) != itemsOf(app) {
 		t.Fatalf("the terminal shows\n%s\nwhere the app shows\n%s", output, shown)
 	}
-	automatic, asked := safeHistoryItems(t, terminal)
-	self.shownAsked = asked
-	return automatic
+	return safeHistoryApprovals(t, terminal)
 }
 
-// The automatic approvals of history and what the check left to the person, each by approval.
-func safeHistoryItems(t testing.TB, history *sidecar.SafetyHistory) (automatic, asked map[sidecar.Id]*sidecar.SafetyHistoryItem) {
+// What history shows, by approval. An item that the check left to the person says why and is worded as no approval
+// (DESIGN-COMPUTE §27.5).
+func safeHistoryApprovals(t testing.TB, shown *sidecar.SafetyHistory) *safeDeskHistory {
 	t.Helper()
-	automatic, asked = map[sidecar.Id]*sidecar.SafetyHistoryItem{}, map[sidecar.Id]*sidecar.SafetyHistoryItem{}
-	for _, item := range history.Items {
-		if automatic[item.ApprovalId] != nil || asked[item.ApprovalId] != nil {
+	history := &safeDeskHistory{approved: map[sidecar.Id]*sidecar.SafetyHistoryItem{}, asked: map[sidecar.Id]*sidecar.SafetyHistoryItem{}}
+	for _, item := range shown.Items {
+		if history.approved[item.ApprovalId] != nil || history.asked[item.ApprovalId] != nil {
 			t.Fatalf("the history shows the approval %s twice", item.ApprovalId)
 		}
-		if item.Asked {
-			asked[item.ApprovalId] = item
-		} else {
-			automatic[item.ApprovalId] = item
+		if !item.Asked {
+			history.approved[item.ApprovalId] = item
+			continue
 		}
+		if item.Note == nil || item.Note.Text != "" || len(item.Notes) == 0 {
+			t.Fatalf("the history shows %s, which the check left to Dana, as %+v by %+v", item.ApprovalId, item, item.Note)
+		}
+		history.asked[item.ApprovalId] = item
 	}
-	return automatic, asked
+	return history
+}
+
+// What the history of automatic approvals shows, by the approval.
+type safeDeskHistory struct {
+	// what the check approved
+	approved map[sidecar.Id]*sidecar.SafetyHistoryItem
+	// what it left to Dana
+	asked map[sidecar.Id]*sidecar.SafetyHistoryItem
 }
 
 // Each decision and verdict of Dana's vault as her phone verified it.
@@ -127,8 +137,8 @@ func safeId(t testing.TB, raw []byte) sidecar.Id {
 }
 
 // Holds one of Dana's own decisions in the ledger to the signature of the device she made it on, her phone or her spare
-// computer, and the history that was read last to showing it as left to her, with a reason, where the check read it.
-func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history map[sidecar.Id]*sidecar.SafetyHistoryItem, approvalId sidecar.Id) {
+// computer, and the history to not showing it as the check's: only that the check left it to her, with why, where it did.
+func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history *safeDeskHistory, approvalId sidecar.Id) {
 	t.Helper()
 	decisions, signer := ledger.decisions[approvalId], self.phone.app.Core().Identity().SidecarId
 	if self.atTerminal[approvalId] {
@@ -139,27 +149,28 @@ func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history 
 		!bytes.Equal(decisions[0].Signed.GetSignerId(), signer.Bytes()) {
 		t.Fatalf("Dana's own decision of %s reads as %+v", approvalId, decisions)
 	}
-	if history[approvalId] != nil {
+	if history.approved[approvalId] != nil {
 		t.Fatalf("the history of automatic approvals shows Dana's own decision of %s", approvalId)
 	}
-	item, verdict := self.shownAsked[approvalId], ledger.verdicts[approvalId]
-	left := verdict.GetVerdict() == uint32(sidecar.SafetyVerdictAsk) && verdict.GetReason() != uint32(sidecar.SafetyReasonNotAcknowledged)
-	if (item != nil) != left || left && (len(item.Notes) == 0 || item.Verdict != "held") {
-		t.Fatalf("the history shows %s, which Dana decided herself, as %+v by the check's %v", approvalId, item, verdict)
+	// an ask because she had not acknowledged automatic approvals is none of the check's
+	verdict, item := ledger.verdicts[approvalId], history.asked[approvalId]
+	left := verdict != nil && verdict.GetVerdict() == uint32(sidecar.SafetyVerdictAsk) && verdict.GetReason() != uint32(sidecar.SafetyReasonNotAcknowledged)
+	if (item != nil) != left || item != nil && (len(item.Notes) == 0 || item.Verdict != "held") {
+		t.Fatalf("the history shows what the check left to Dana as %+v, where its verdict on %s is %v", item, approvalId, verdict)
 	}
 }
 
 // Holds each automatic approval the history shows to the laptop's signature, a clean verdict and the hashes of what the
 // check read, which its verdict entry holds too; there are exactly want of them.
-func (self *safeDesk) checkAutomatic(t testing.TB, ledger *safeDeskLedger, history map[sidecar.Id]*sidecar.SafetyHistoryItem, want ...sidecar.Id) {
+func (self *safeDesk) checkAutomatic(t testing.TB, ledger *safeDeskLedger, history *safeDeskHistory, want ...sidecar.Id) {
 	t.Helper()
 	laptopId := self.laptop.Sidecar().Identity().SidecarId
 	model := self.check.manifest.Models[0]
-	if len(history) != len(want) {
-		t.Fatalf("the history shows %d automatic approvals, not %d", len(history), len(want))
+	if len(history.approved) != len(want) {
+		t.Fatalf("the history shows %d automatic approvals, not %d", len(history.approved), len(want))
 	}
 	for _, approvalId := range want {
-		item, decisions, verdict := history[approvalId], ledger.decisions[approvalId], ledger.verdicts[approvalId]
+		item, decisions, verdict := history.approved[approvalId], ledger.decisions[approvalId], ledger.verdicts[approvalId]
 		if item == nil || len(decisions) != 1 || verdict == nil {
 			t.Fatalf("the automatic approval %s: shown %+v, %d decisions, verdict %v", approvalId, item, len(decisions), verdict)
 		}

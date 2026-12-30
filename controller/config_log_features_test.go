@@ -77,13 +77,13 @@ func testFeatureBaseHeader(t testing.TB, world *sidecartest.ConfigLogSuiteWorld,
 func testFeatureNetwork(t testing.TB, ctx context.Context, label string) (*session.ClientSession, server.Id, *sidecartest.ConfigLogSuiteWorld, []byte, []byte, *NetworkConfigPinResult) {
 	t.Helper()
 	clientSession, userId := newSidecarBindTestClient(t, ctx, label)
+	holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 	keys := newSidecarBindTestKeys(t)
 	if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 		t.Fatal(err)
 	}
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 	installTestConfigLogSequencer(t, world.Clock())
-	holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 	signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 	base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
 	if err != nil || base.N != 1 {
@@ -108,13 +108,13 @@ func TestConfigProjectionRefusesUnsupportedFeature(t *testing.T) {
 
 		// base 1 turning a feature on: no service names it, so it is refused before any log exists, with no tip
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-feature-base-one")
+		holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 		keys := newSidecarBindTestKeys(t)
 		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 			t.Fatal(err)
 		}
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
-		holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 		baseOneHeader, baseOneRows, signedGenesis, configPushes := world.BaseOne()
 		genesisChain := bridge.GenesisChain(signedGenesis)
 		featureRows := testFeatureRows(t, baseOneRows, sidecar.AuthFeatureAgentRepos)

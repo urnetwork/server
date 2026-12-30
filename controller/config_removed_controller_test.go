@@ -30,6 +30,7 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "config-removed", session.ByJwt{})
+		holdTestNetworkLog(t, ctx, networkId)
 		mint := func(label string) (string, *session.ClientSession) {
 			result, clientSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{
 				Description: label, DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true,
@@ -60,7 +61,6 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 		model.SetConfigLogSequencer(sequencer)
 		t.Cleanup(func() { model.SetConfigLogSequencer(nil) })
 		t.Cleanup(model.InstallSidecarRevStore(model.NewSidecarRevStore(cluster, nil, nil)))
-		holdTestConfigLog(t, ctx, networkId)
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, ownerSession)
 		if err != nil {

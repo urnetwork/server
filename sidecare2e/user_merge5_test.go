@@ -2,8 +2,8 @@
 
 // MERGE-5 (QD-1620, QD-1622): Cleo's network holds as many sign-ins and clients as a small cap allows. She enrolls one
 // client by an auth key and one by an API key, and each gives its place back when she removes it from her app's devices,
-// while her own sign-in keeps its. A client that serves no egress takes no place of the cap for as long as it lives, but still one of the
-// network's connected sidecars. Then two contracts that ended early wait for their return traffic, and only the one
+// while her own sign-in keeps its. A client that serves no egress takes no place of the cap for as long as it lives, but still counts as
+// one of the devices that her plan lets be connected at once. Then two contracts that ended early wait for their return traffic, and only the one
 // whose deadline passed is swept.
 
 package sidecare2e
@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,12 +133,16 @@ func TestE2eUserMerge5(t *testing.T) {
 		network.remove(ctx, t, again)
 		network.requireSessions(ctx, t, "with the last client removed", 1, 0, 0)
 
-		// the sign-in alone fills the next cap, which no client that serves no egress meets. It is a device like any other,
-		// though, and the network has room for one that is connected (owner decision 1515)
+		// the sign-in alone fills the next cap, which no client that serves no egress meets
 		popCap()
 		popCap = merge5SetCap(1)
-		popLimit := merge5SetDevices(1)
-		defer func() { popLimit() }()
+		// such a client is a device like any other, though, and the plan has room for one connected at a time (owner decision 1515)
+		popEnforced, popDevices := model.Testing_SetEnforceConcurrentClients(true), model.Testing_SetConcurrentClientsLimit(1, 0)
+		popLimit := sync.OnceFunc(func() {
+			popDevices()
+			popEnforced()
+		})
+		defer popLimit()
 		if _, refusal := network.apiKeyClient(ctx, t, apiKey, "exit", false); refusal != "session_limit_reached" {
 			t.Errorf("a client that serves egress, with the cap full, was answered %q", refusal)
 		}
@@ -159,11 +164,10 @@ func TestE2eUserMerge5(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := network.enroll(ctx, t, secondSidecar, false); !controlPlaneClientsRefusedFull(err, 1) {
-			t.Errorf("a second no-egress client past one connected device was answered %v", err)
+			t.Errorf("a second no-egress client past concurrent_clients 1 was answered %v", err)
 		}
 		network.requireSessions(ctx, t, "after the refused client", 1, 1, 1)
 		popLimit()
-		popLimit = func() {}
 
 		// one of two early closes passes its deadline
 		peer, refusal := network.apiKeyClient(ctx, t, apiKey, "peer", true)
@@ -224,15 +228,6 @@ func merge5SetCap(live int) (pop func()) {
 	return session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{
 		Live: live, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true,
 	})
-}
-
-// How many devices a network of her plan may have connected at once, enforced (owner decision 1515).
-func merge5SetDevices(count int) (pop func()) {
-	popEnforced, popLimit := model.Testing_SetEnforceConcurrentClients(true), model.Testing_SetConcurrentClientsLimit(count, 0)
-	return func() {
-		popLimit()
-		popEnforced()
-	}
 }
 
 // Cleo's network, with her signed in by her password and no app.

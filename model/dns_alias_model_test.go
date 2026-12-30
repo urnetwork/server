@@ -392,6 +392,77 @@ func TestDnsAliasReleaseRetiresThenTombstones(t *testing.T) {
 	})
 }
 
+// A network that has the name takes its own retiring alias back: it is live again with no CAA in the way of its next
+// certificate, takes a challenge for it, answers its records once that one is there, and no other network can claim it,
+// before or after.
+func TestDnsAliasRetiringComesBackToItsNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		t.Cleanup(Testing_SetDnsChallengesPerNameHour(10))
+		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.claimAlias(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.releaseAlias(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		alias := name + "." + world.root
+		caa := func() bool {
+			for key := range testDnsSnapshotRows(t, ctx, world.root) {
+				if key.Owner == alias && key.Type == dns.TypeCAA {
+					return true
+				}
+			}
+			return false
+		}
+		if !caa() {
+			t.Fatal("the release wrote no CAA")
+		}
+		view, healthy := world.view(t, ctx)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeCAA, dns.RcodeSuccess, `0 issue ";"`)
+		other, _ := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		if _, err := ClaimDnsAlias(ctx, &DnsAliasRequest{Root: world.root, NetworkId: other.networkId, Name: name, ActorKind: AdminEventActorSystem}); err == nil {
+			t.Fatal("another network took a retiring alias")
+		}
+
+		before := world.serial(t, ctx)
+		back, err := world.claimAlias(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.State != sidecar.DnsAliasStateLive || back.Certified || back.TombstoneTime != nil {
+			t.Fatalf("taking the alias back answered %+v", back)
+		}
+		requireDnsSerial(t, ctx, world.root, before+1)
+		if caa() {
+			t.Error("the alias is live again, and its CAA still keeps every authority from it")
+		}
+		view, healthy = world.view(t, ctx)
+		rcode, issues := testDnsViewAnswer(t, view, healthy, world.apex, dns.TypeCAA)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeCAA, rcode, issues...)
+		if _, err := DnsPutChallenge(ctx, &DnsChallengeArgs{Root: world.root, Name: alias, Values: []string{"again"}}); err != nil {
+			t.Errorf("the alias took no challenge: %v", err)
+		}
+		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		view, healthy = world.view(t, ctx)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeMX, dns.RcodeSuccess, "10 mx."+alias)
+		if count, _, err := TombstoneRetiredDnsAliases(ctx, server.NowUtc().Add(91*24*time.Hour)); err != nil || count != 0 {
+			t.Fatalf("an alias taken back ended with its earlier release: %d, %v", count, err)
+		}
+		if _, err := ClaimDnsAlias(ctx, &DnsAliasRequest{Root: world.root, NetworkId: other.networkId, Name: name, ActorKind: AdminEventActorSystem}); err == nil {
+			t.Fatal("another network took a live alias")
+		}
+	})
+}
+
 // A claim of a new name, after the network's name changed, retires the old alias in the same transaction:
 // one live alias at a time, the old one's certificate marked for revocation.
 func TestDnsAliasChangeRetiresTheOld(t *testing.T) {
@@ -428,54 +499,6 @@ func TestDnsAliasChangeRetiresTheOld(t *testing.T) {
 		zone, err := GetNetworkDns(ctx, world.root, world.networkId)
 		if err != nil || zone.Alias != renamed {
 			t.Fatalf("GET /network/dns shows %+v, %v", zone, err)
-		}
-	})
-}
-
-// A network that keeps its name takes its released alias back while it retires: the alias is live again and no longer
-// under the CAA that kept every authority from it, takes a challenge and a certificate, and no pass ends it.
-func TestDnsAliasOfItsOwnNetworkComesBack(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		t.Cleanup(Testing_SetDnsChallengesPerNameHour(10))
-		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
-		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := world.claimAlias(ctx, name); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := world.releaseAlias(ctx, name); err != nil {
-			t.Fatal(err)
-		}
-		alias := name + "." + world.root
-		view, healthy := world.view(t, ctx)
-		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeCAA, dns.RcodeSuccess, `0 issue ";"`)
-
-		before := world.serial(t, ctx)
-		back, err := world.claimAlias(ctx, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if back.State != sidecar.DnsAliasStateLive || back.TombstoneTime != nil {
-			t.Fatalf("the claim of the network's own released alias answered %+v", back)
-		}
-		requireDnsSerial(t, ctx, world.root, before+1)
-		view, healthy = world.view(t, ctx)
-		rcode, issues := testDnsViewAnswer(t, view, healthy, world.apex, dns.TypeCAA)
-		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeCAA, rcode, issues...)
-		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeMX, dns.RcodeSuccess, "10 mx."+alias)
-		if _, err := DnsPutChallenge(ctx, &DnsChallengeArgs{Root: world.root, Name: alias, Values: []string{"again"}}); err != nil {
-			t.Errorf("the alias took no challenge: %v", err)
-		}
-		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
-			t.Errorf("the alias took no certificate: %v", err)
-		}
-		if count, _, err := TombstoneRetiredDnsAliases(ctx, server.NowUtc().Add(91*24*time.Hour)); err != nil || count != 0 {
-			t.Fatalf("a pass ended %d aliases, %v", count, err)
 		}
 	})
 }

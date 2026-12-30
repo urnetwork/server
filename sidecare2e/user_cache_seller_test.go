@@ -431,9 +431,7 @@ func (self *userCacheFormsDevice) reviewBy(t testing.TB, name string, reviewer *
 // that holds files.
 func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *userCacheFormsModel, tools []string, files map[string]string) sidecar.HarnessAgent {
 	t.Helper()
-	parent := t.TempDir()
-	self.harness.SetHost(userBotFileWorkspace(parent))
-	parent = self.harness.WorkspaceParentForTest()
+	self.harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	spec := map[string]any{"name": name, "model": model.name()}
 	if 0 < len(tools) {
 		spec["tools"] = tools
@@ -447,11 +445,7 @@ func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *use
 		t.Fatalf("start %s from the app: %v", name, err)
 	}
 	agent := userBotFileAgent(t, self.device.Sidecar(), idText)
-	entries, err := agentFolders(parent)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("%s has %d workspaces: %v", name, len(entries), err)
-	}
-	self.workspace = filepath.Join(parent, entries[0].Name())
+	self.workspace = userAgentWorkspace(t, self.device.Sidecar(), agent.Id())
 	for file, text := range files {
 		if err := os.WriteFile(filepath.Join(self.workspace, file), []byte(text), 0600); err != nil {
 			t.Fatal(err)

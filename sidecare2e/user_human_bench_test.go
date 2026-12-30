@@ -110,14 +110,10 @@ func (self *userHumanBench) run(ctx context.Context, t testing.TB, play *userHum
 	if play.signs {
 		// a run that read a page asks the bench's person twice, for the outward call and for the value
 		card := agent.awaitParked(ctx, t, signIn, "K-59")
-		id, err := sdk.ParseId(card.ApprovalId.String())
-		if err != nil {
-			t.Fatal(err)
-		}
 		approvals := dana.phone.app.GetApprovals()
-		awaitUserRecordApprovalItem(ctx, t, approvals, card.ApprovalId)
+		shownCard := awaitUserRecordApprovalItem(ctx, t, approvals, card.ApprovalId)
 		s12SdkResult(ctx, t, "approve "+signIn, func(callback sdk.SidecarResultCallback) {
-			decideListedApproval(approvals, id, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(approvals, shownCard, sdk.SidecarDecisionApprove, callback)
 		})
 		agent.awaitParked(ctx, t, signIn, "K-100")
 		shown := self.dialog.await(ctx, t)

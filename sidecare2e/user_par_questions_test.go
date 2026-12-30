@@ -516,7 +516,7 @@ func (self *userParMachine) runProgram(ctx context.Context, t testing.TB, starte
 		t.Fatalf("open the program's run in the app: %s, %v", id, err)
 	}
 	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
-	agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
+	agent.workspace = userAgentWorkspace(t, self.core, agent.Id())
 	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
 	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
 	if self.desk.closing != nil {

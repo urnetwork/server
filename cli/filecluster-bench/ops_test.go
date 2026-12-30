@@ -15,6 +15,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// How many steps a test moves the clock before it fails rather than hangs: a bound on a broken test, never the proof,
+// since time in these runs moves only on the fake clock.
+const benchTestStepLimit = 1000000
+
 // The fake clock with every callback deferred to an advance: sidecartest.FakeClock calls a callback whose time has
 // already come inside AfterFunc itself, and load's Driver, which schedules each arrival from the one before it, then
 // recurses through every arrival already due, the last ending the run before the others launch. Real time fires such
@@ -28,11 +32,10 @@ func (self queuedClock) AfterFunc(timeout time.Duration, function func()) func()
 	return self.FakeClock.AfterFunc(max(timeout, time.Nanosecond), function)
 }
 
-// Runs run and moves the fake clock by step until it ends, each step once every goroutine of the run waits: on the
-// clock, on another of them, or on nothing any more. So each step fires the arrivals and timers it passes with the run
-// as far as its time goes, however busy the machine is. A clock that moved on without asking passed whole windows
-// before the goroutine that offers their load had run, and the run counted one arrival where a hundred were due.
-func runOnClock(t *testing.T, clock *sidecartest.FakeClock, step time.Duration, run func()) {
+// Runs run on a goroutine of its own and moves the fake clock by step until it returned. The next step waits until
+// all that the last one set off stands still, in a bubble of its own (testing/synctest), so a slow machine never lets
+// the clock run past a window's end while the run still reads its counters.
+func advanceUntil(t *testing.T, clock *sidecartest.FakeClock, step time.Duration, run func()) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		done := make(chan struct{})
@@ -40,18 +43,17 @@ func runOnClock(t *testing.T, clock *sidecartest.FakeClock, step time.Duration, 
 			defer close(done)
 			run()
 		}()
-		for {
+		for range benchTestStepLimit {
 			synctest.Wait()
 			select {
 			case <-done:
 				return
 			default:
 			}
-			if len(clock.PendingTimers()) == 0 {
-				t.Fatal("the run has not ended and waits on nothing the clock can bring")
-			}
 			clock.Advance(step)
+			time.Sleep(step)
 		}
+		t.Fatal("the run did not end")
 	})
 }
 
@@ -194,7 +196,7 @@ func TestOpsRunMeasuresEachClassAloneAndPricesIt(t *testing.T) {
 	settings := testOpsSettings()
 	measurement := &Measurement{BlockByteCount: 1024, DataShardCount: 4, Settings: map[string]string{}}
 	var runErr error
-	runOnClock(t, clock, 100*time.Millisecond, func() {
+	advanceUntil(t, clock, 100*time.Millisecond, func() {
 		runErr = RunOps(context.Background(), target, settings, "filecluster-bench/0123456789abcdef/", measurement)
 	})
 	if runErr != nil {
@@ -249,7 +251,7 @@ func TestOpsRunWithADriveUnreadIsASmokeAndPricesNothing(t *testing.T) {
 	settings.Rate = 0.05
 	measurement := &Measurement{BlockByteCount: 1024, DataShardCount: 4, Settings: map[string]string{}}
 	var runErr error
-	runOnClock(t, clock, 10*time.Second, func() {
+	advanceUntil(t, clock, 10*time.Second, func() {
 		runErr = RunOps(context.Background(), target, settings, "filecluster-bench/fedcba9876543210/", measurement)
 	})
 	if runErr != nil {

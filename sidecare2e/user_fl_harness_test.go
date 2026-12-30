@@ -352,6 +352,7 @@ func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize
 		}
 	}
 	err = cmd.Wait()
+	casePrinted(cmd, output.String())
 	if 0 < len(answers) {
 		problems = append(problems, fmt.Errorf("ur %v never asked %q", args, answers[0].question))
 	}
@@ -373,14 +374,13 @@ func (self *userGatewayCli) setModels(t testing.TB, ctx context.Context, args ..
 	}
 }
 
-// Accepts the notices of the policy's two search engines, in the order that ur install --gateway asks for them: a
-// session on the gateway may search with either, and each asks once while the person is there to read it (owner decision
-// 1557, DESIGN.md §21.7).
-func userFlSearchNotices() []userFlAnswer {
+// The person's reply to the notices of the policy's two search engines, Brave's and then Parallel's. A session on the
+// gateway may search with either, so its install asks each once while the person is there to read it (owner decision 1557,
+// DESIGN.md §21.7).
+func userSearchNoticeAnswers(reply string) []userFlAnswer {
 	answers := []userFlAnswer{}
 	for _, id := range []string{"search:brave", "search:parallel"} {
-		answers = append(answers, userFlAnswer{question: id + " · version 1 · asks before the first search", until: "or anything else for Not now: ",
-			reply: sidecar.HarnessDisclosureAcknowledgment})
+		answers = append(answers, userFlAnswer{question: id + " · version 1 · asks before the first search", until: "or anything else for Not now: ", reply: reply})
 	}
 	return answers
 }
@@ -392,7 +392,7 @@ func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary stri
 	defer cancel()
 	answers := []userFlAnswer{{question: "write these changes to " + binary + "'s files and record its config seal?", reply: "y"}}
 	if slices.Contains(more, "--gateway") {
-		answers = append(userFlSearchNotices(), answers...)
+		answers = append(userSearchNoticeAnswers(sidecar.HarnessDisclosureAcknowledgment), answers...)
 	}
 	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {

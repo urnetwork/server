@@ -253,7 +253,7 @@ func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, component
 	self.admit(ctx, t, phone)
 	awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
 	awaitUserMailKeys(ctx, t, phone.app.Core())
-	awaitUserAppGate(ctx, t, phone.app.Core())
+	awaitAppGate(ctx, t, "the new phone", phone.app.Core())
 	(&userHumanWorld{phone: phone, owner: self.laptop, person: face}).registerPresence(ctx, t)
 	opened = true
 	return phone, func() { phone.close(t) }

@@ -88,7 +88,7 @@ func shareUserDay3Cores(ctx context.Context, t testing.TB, world *World, phone, 
 	if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, &sidecar.DaemonShareAddParams{
 		Path: path, Size: file.Size(), MtimeNanos: file.ModTime().UnixNano(), Sha256: digest[:],
 		Uses: 1, Token: token, Secret: secret,
-	}, true, added); err != nil { // with the person's own yes, as ur share add gives it (DESIGN 5.8, owner decision 1171)
+	}, true, added); err != nil {
 		t.Fatalf("publish the notebook through the daemon's share method: %v", err)
 	}
 	if added.Token != token || added.NetworkLabel != zone.Label || added.SidecarId != publisher.SidecarId ||

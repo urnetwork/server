@@ -70,6 +70,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	if search.db, err = world.env.Db(); err != nil {
 		t.Fatal(err)
 	}
+	passUserSearchGate(t, ctx, search.db, world.clock.Now())
 	if search.base, err = computetest.NewFakeBase(&computetest.FakeBaseArgs{Clock: world.clock, Seed: t.Name()}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,6 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	}
 	payer := sidecar.WebSearchAddressOfKey(payerKey.PubKey())
 	search.base.Fund(computetest.FakeEvmAddress(payer), big.NewInt(userGateSearchFloat))
-	world.openSearchEngine(ctx, search.db)
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
 		Network: search.base.Network(), ChainId: search.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(search.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,

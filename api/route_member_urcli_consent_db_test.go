@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -333,4 +334,127 @@ func TestTeamMemberConsentsToTheirOwnLeavingAlone(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A member reaches the consent of the commands that their role has, and of no other: an Auditor reads the record and invites
+// nobody, a Member does neither, and the holder of an own role with the people right invites. The command under another scope
+// is refused, and so is an OAuth client, whose access is no command.
+func TestTeamMemberConsentsToTheCommandsOfTheirRole(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		t.Setenv("WARP_DOMAIN", "urcli-gate.example")
+		defer oauth.Testing_SetIssuer("https://auth.urcli-gate.example")()
+		apiOrigin, err := session.DpopApiOrigin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		teamId := server.NewId()
+		model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), server.NewId())
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, teamId))
+		})
+		tokenOf := func(role model.NetworkMemberRole) string {
+			userId := server.NewId()
+			model.Testing_CreateNetwork(ctx, server.NewId(), "member-"+userId.String(), userId)
+			server.Tx(ctx, func(tx server.PgTx) {
+				_, err := model.AddNetworkMemberInTx(ctx, tx, &model.AddNetworkMemberArgs{NetworkId: teamId, UserId: userId, Role: role})
+				server.Raise(err)
+			})
+			signIn := model.ResolveNetworkSignIn(ctx, userId, teamId, server.NowUtc())
+			if signIn == nil || signIn.MemberId == nil {
+				t.Fatalf("no sign-in for the %s", role)
+			}
+			return model.NewNetworkSignInByJwt(signIn, false).Testing_Sign()
+		}
+		publicKey, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodyOf := func(clientId string, scope string, command *sidecar.AdminCommand) string {
+			consentCode, err := sidecar.NewAdminConsentCode(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			details, err := sidecar.FormatAdminCommandDetails(command, consentCode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(&oauth.ConsentRequest{
+				ClientId:             clientId,
+				RedirectUri:          "http://127.0.0.1:49152/callback",
+				ResponseType:         "code",
+				Scope:                scope,
+				State:                "synthetic-state",
+				CodeChallenge:        "synthetic-challenge",
+				CodeChallengeMethod:  oauth.PkceMethodS256,
+				Resource:             apiOrigin,
+				DpopJkt:              session.DpopKeyThumbprint(publicKey),
+				AuthorizationDetails: details,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(body)
+		}
+		events := &sidecar.AdminCommand{Method: "GET", Path: "/network/admin-events"}
+		invite := &sidecar.AdminCommand{Method: "POST", Path: "/network/member-invite", Body: []byte(`{"user_auth":"someone@example.com","role":"member"}`)}
+		auditor, member := tokenOf(model.NetworkMemberRoleAuditor), tokenOf(model.NetworkMemberRoleMember)
+		for _, c := range []struct {
+			name    string
+			token   string
+			body    string
+			reached bool
+		}{
+			{"the Auditor's record", auditor, bodyOf(oauth.UrcliClientId, oauth.UrcliScopeAll, events), true},
+			{"the Auditor's invitation", auditor, bodyOf(oauth.UrcliClientId, oauth.UrcliScopeAll, invite), false},
+			{"the Member's record", member, bodyOf(oauth.UrcliClientId, oauth.UrcliScopeAll, events), false},
+			{"the Member's invitation", member, bodyOf(oauth.UrcliClientId, oauth.UrcliScopeAll, invite), false},
+			{"the record under another scope", auditor, bodyOf(oauth.UrcliClientId, oauth.UrcliScopeAuthKeys, events), false},
+			{"another client", auditor, bodyOf("another-client", oauth.UrcliScopeAll, events), false},
+		} {
+			for _, routeKey := range []string{"POST /oauth/consent", "POST /oauth/authorize"} {
+				reached := false
+				route := testRoleGatedRoute(t, routeKey, &reached)
+				_, path, _ := strings.Cut(routeKey, " ")
+				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(c.body))
+				r.RemoteAddr = "198.51.100.46:4000"
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Authorization", "Bearer "+c.token)
+				w := httptest.NewRecorder()
+				routerCtx, cancel := context.WithCancel(ctx)
+				router.NewRouter(routerCtx, []*router.Route{route}).ServeHTTP(w, r)
+				cancel()
+				if reached != c.reached || !reached && w.Code != http.StatusForbidden {
+					t.Errorf("%s on %s: reached %t, want %t (%d %s)", c.name, routeKey, reached, c.reached, w.Code, w.Body.String())
+				}
+			}
+		}
+	})
+}
+
+// Signing out is every member's: the gate lets them end the session their credential is of, and no other.
+func TestTeamMemberSignsOutOfTheirOwnSessionAlone(t *testing.T) {
+	own, other := server.NewId(), server.NewId()
+	bodyOf := func(sessionId server.Id) string {
+		body, err := json.Marshal(&session.RevokeSessionArgs{SessionId: sessionId, OperationId: server.NewId()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for body, names := range map[string]bool{
+		bodyOf(own):   true,
+		bodyOf(other): false,
+		"":            false,
+		"{}":          false,
+		bodyOf(own)[:len(bodyOf(own))-1] + `,"also":"` + strings.Repeat("a", 5000) + `"}`: false,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/network/revoke-session", strings.NewReader(body))
+		if namesOwnSession(r, own) != names {
+			t.Errorf("%.80s names the caller's own session: want %t", body, names)
+		}
+		if left, err := io.ReadAll(r.Body); names && (err != nil || string(left) != body) {
+			t.Errorf("the handler reads %q, %v", left, err)
+		}
+	}
 }

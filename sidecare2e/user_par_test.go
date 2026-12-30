@@ -274,9 +274,8 @@ func TestE2eUserPar6(t *testing.T) {
 	harnessClock := parHarnessClock(clock)
 	settings.Laptop = func(core *sidecar.SidecarSettings) {
 		harnessClock(core)
-		// a run on a desktop has 200 at work (DESIGN-COMPUTE 53.7), more than there are children here, so Dana's takes the
-		// 32 of every other device, and those past them wait for a place
-		core.Harness.AgentDesktopConcurrentCount = 1
+		// a desktop has 200 of one run's agents at work (§53.7): the laptop is set to the 32 that other devices have
+		core.Harness.AgentDesktopConcurrentCount = parBackstopCount
 	}
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
@@ -424,16 +423,15 @@ func TestE2eUserPar10(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parent = agentFoldersParent(t, stack.phone.app.Core())
 		events := watchParEvents(t, view)
 		long := func(name string, body func(ctx context.Context, t testing.TB, stack *parStack, task *parLongTask, directory string)) {
 			task := parPhoneTask(t, stack, view, events, name)
 			task.schedule = run
-			body(ctx, t, stack, task, checkUserBotFileWorkspace(t, parent, true))
+			body(ctx, t, stack, task, userAgentWorkspace(t, stack.phone.app.Core(), task.agent.Id()))
 			if err := view.Close(task.agent.Id().String()); err != nil {
 				t.Fatal(err)
 			}
-			checkUserBotFileWorkspace(t, parent, false)
+			checkUserBotFileWorkspace(t, userWorkspaceParent(t, stack.phone.app.Core()), false)
 		}
 		long("ahead", parSummaryAhead)
 		long("held", parSummaryHeld)
@@ -589,11 +587,11 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
 
-		// queued by choice, with one tap to start it instead
+		// queued by choice, with nothing to start it in instead, since this harness starts no second session either
 		const tidy = "Tidy the notes' index."
 		chosen := desk.phone.start(ctx, t, map[string]any{"model": claude.model, "task": tidy, "when_busy": "queue"})
-		if card := desk.phone.awaitQueued(ctx, t, claude, chosen, 1, userPar12Waits); card.SwitchTo != string(sidecar.HarnessWhenBusyNew) || card.Project != "notes" {
-			t.Fatalf("the queued run's card offers no start in a new session: %+v", card)
+		if card := desk.phone.awaitQueued(ctx, t, claude, chosen, 1, userPar12Waits); card.SwitchTo != "" || card.Project != "notes" {
+			t.Fatalf("the queued run's card offers a session that can't start: %+v", card)
 		}
 
 		// read-only work for the harness that starts no second session, whatever is picked

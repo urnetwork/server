@@ -243,14 +243,9 @@ func (self *enclaveFixtureLaunch) approve(ctx context.Context, world *computeLed
 	if err := self.approval.records[0].Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, request, err := self.approval.records[0].Approvals().VaultRequest(ctx, self.approvalId)
+	_, filed, err := self.approval.records[0].Approvals().VaultRequest(ctx, self.approvalId)
 	if err != nil {
 		t.Fatal(err)
-	}
-	decide := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: request.Sha256Hex()}
-	unverified := self.approval.approvals.WithDisclosureLines(nil)
-	if err := unverified.Decide(ctx, self.approvalId, decide, sidecar.SidecarActConfirmed, nil); !errors.Is(err, sidecar.ErrApprovalUnshown) {
-		t.Fatalf("approval without a verified provider disclosure: %v", err)
 	}
 	verified := self.approval.approvals.WithDisclosureLines(enclaveFixtureDisclosureLines{registry: registry})
 	items, err := verified.Pending(ctx)
@@ -262,12 +257,17 @@ func (self *enclaveFixtureLaunch) approve(ctx context.Context, world *computeLed
 		t.Fatalf("%s's phone did not see the approval request", self.name)
 	}
 	item := items[index]
-	if item.RequestSha256 != decide.RequestSha256 {
+	if item.RequestSha256 != filed.Sha256Hex() {
 		t.Fatalf("%s's phone shows another request than the laptop filed", self.name)
 	}
 	if item.Render == nil || item.Render.Compute == nil || item.Render.Compute.DisclosureId != enclaveFixtureDisclosureId ||
 		item.Render.Compute.Disclosure != line || !item.Render.Opened || !slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove) {
 		t.Fatalf("%s's phone did not show the signed disclosure and open the private create detail: %+v", self.name, item.Render)
+	}
+	decide := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: item.RequestSha256}
+	unverified := self.approval.approvals.WithDisclosureLines(nil)
+	if err := unverified.Decide(ctx, self.approvalId, decide, sidecar.SidecarActConfirmed, nil); !errors.Is(err, sidecar.ErrApprovalUnshown) {
+		t.Fatalf("approval without a verified provider disclosure: %v", err)
 	}
 	if err := verified.Decide(ctx, self.approvalId, decide, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve %s's create on the phone: %v", self.name, err)

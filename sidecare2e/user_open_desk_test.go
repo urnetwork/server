@@ -295,7 +295,7 @@ func (self *userOpenScreen) tried(ctx context.Context, t testing.TB, what string
 		if err := json.Unmarshal([]byte(self.view.GetSnapshot().Json), shown); err != nil {
 			t.Fatalf("read the file screen: %v", err)
 		}
-		// while it reads, what stands is the answer to the press before
+		// the last answer stays on the screen while it looks for the next
 		if !shown.Busy && !shown.Reading {
 			shown.keep(self.on)
 			return shown

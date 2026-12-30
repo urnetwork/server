@@ -9,8 +9,7 @@ package model
 //	role      a member whose role or rights changed loses the invites they made
 //	          and may no longer make (NetworkMemberAccess.InvitesAs)
 //	accept    accepting one ends the team's other open invites to an address of
-//	          the same person, but for one that alone still says by which id the
-//	          team's IdP knows a person whose membership has another
+//	          the same person
 //
 // Deleting them is the tidy half. The guard is accept's own question, whether
 // the inviter may invite people at that moment (offeredNetworkInvite): a
@@ -103,24 +102,13 @@ func endInviterNetworkInvitesInTx(ctx context.Context, tx server.PgTx, networkId
 }
 
 // Ends the team's open invites to email and to the user's other addresses, once
-// the user has joined it by one, which is spent by now and stays. An invite that
-// keeps the id the team's IdP knows the person by stays too: a join under that
-// id has taken it off every invite by now (takeNetworkScimUserIdInTx), so here
-// the membership has another, which a first sign-in through the IdP made, and
-// the IdP's active=false finds the person by the invite alone once the queue has
-// forgotten them (§7.6). It lets nobody in: its person is a member, and their
-// removal ends it.
+// the user has joined it by one, which is spent by now and stays.
 func endJoinedUserNetworkInvitesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email string) {
-	keepsNoIdpId := "true"
-	if server.SidecarInviteScimUserLinked() {
-		keepsNoIdpId = "scim_user_id IS NULL"
-	}
 	server.RaisePgResult(tx.Exec(ctx, `
 		DELETE FROM network_invite
 		WHERE
 			network_id = $1 AND
 			accept_user_id IS NULL AND
-			`+keepsNoIdpId+` AND
 			(email = $3 OR `+networkInviteEmailOfUserSql("network_invite.email", "$2::uuid")+`)
 	`, networkId, userId, email))
 }

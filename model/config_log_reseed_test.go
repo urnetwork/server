@@ -198,227 +198,220 @@ func (self *reseedWorld) forgedTick() []byte {
 // Two members' devices holding the same log: every position adopted, at its own position, through the restored
 // head, ending at the tip.
 func TestAdoptConfigRunTakesWhatTwoMembersHold(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newReseedWorld(t, true)
-		owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
-		adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
-		if err != nil {
-			t.Fatal(err)
+	server.DefaultTestEnv().Start(t)
+	self := newReseedWorld(t, true)
+	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
+	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, adoption.FirstPosition, uint64(1))
+	connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
+	connect.AssertEqual(t, bytes.Equal(adoption.Tip.GetChain(), self.tip.GetChain()), true)
+	connect.AssertEqual(t, adoption.StoppedAt, uint64(0))
+	connect.AssertEqual(t, len(adoption.Entries), len(owner.Entries))
+	for i := range owner.Entries {
+		if !bytes.Equal(adoption.Entries[i], owner.Entries[i]) {
+			t.Fatalf("entry %d is not the bytes devices hold", i+1)
 		}
-		connect.AssertEqual(t, adoption.FirstPosition, uint64(1))
-		connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
-		connect.AssertEqual(t, bytes.Equal(adoption.Tip.GetChain(), self.tip.GetChain()), true)
-		connect.AssertEqual(t, adoption.StoppedAt, uint64(0))
-		connect.AssertEqual(t, len(adoption.Entries), len(owner.Entries))
-		for i := range owner.Entries {
-			if !bytes.Equal(adoption.Entries[i], owner.Entries[i]) {
-				t.Fatalf("entry %d is not the bytes devices hold", i+1)
-			}
-		}
-		if base := adoption.NewestBase(); base == nil || base.GetVersion() != 1 {
-			t.Fatalf("the newest adopted base: %v", base)
-		}
-	})
+	}
+	if base := adoption.NewestBase(); base == nil || base.GetVersion() != 1 {
+		t.Fatalf("the newest adopted base: %v", base)
+	}
 }
 
 // FS-41: one member's forged TICK at the next position takes none; a position only one member's device holds stops
 // the log before it; and with a member's run that does not verify, the other member alone adopts nothing.
 func TestAdoptConfigRunTakesNoPositionOneMemberHoldsAlone(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newReseedWorld(t, true)
-		owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
+	server.DefaultTestEnv().Start(t)
+	self := newReseedWorld(t, true)
+	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
 
-		forged := *owner
-		forged.Entries = append(append([][]byte{}, owner.Entries...), self.forgedTick())
-		adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{&forged, member})
-		if err != nil {
-			t.Fatal(err)
-		}
-		connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
-		connect.AssertEqual(t, adoption.StoppedAt, self.tip.GetVersion()+1)
+	forged := *owner
+	forged.Entries = append(append([][]byte{}, owner.Entries...), self.forgedTick())
+	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{&forged, member})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
+	connect.AssertEqual(t, adoption.StoppedAt, self.tip.GetVersion()+1)
 
-		short := *member
-		short.Entries = member.Entries[:len(member.Entries)-2]
-		adoption, err = AdoptConfigRun(nil, []*ConfigReseedUpload{owner, &short})
-		if err != nil {
-			t.Fatal(err)
-		}
-		connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion()-2)
-		connect.AssertEqual(t, adoption.StoppedAt, self.tip.GetVersion()-1)
+	short := *member
+	short.Entries = member.Entries[:len(member.Entries)-2]
+	adoption, err = AdoptConfigRun(nil, []*ConfigReseedUpload{owner, &short})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion()-2)
+	connect.AssertEqual(t, adoption.StoppedAt, self.tip.GetVersion()-1)
 
-		tampered := *member
-		tampered.Entries = append([][]byte{}, member.Entries...)
-		entry := &bridge.AuthEntry{}
-		connect.AssertEqual(t, proto.Unmarshal(tampered.Entries[2], entry), nil)
-		entry.TimeMs += 1
-		tampered.Entries[2], _ = proto.Marshal(entry)
-		_, err = AdoptConfigRun(nil, []*ConfigReseedUpload{owner, &tampered})
-		if !errors.Is(err, ErrConfigReseedNoRun) {
-			t.Fatalf("one member's run alone: %v", err)
-		}
-	})
+	tampered := *member
+	tampered.Entries = append([][]byte{}, member.Entries...)
+	entry := &bridge.AuthEntry{}
+	connect.AssertEqual(t, proto.Unmarshal(tampered.Entries[2], entry), nil)
+	entry.TimeMs += 1
+	tampered.Entries[2], _ = proto.Marshal(entry)
+	_, err = AdoptConfigRun(nil, []*ConfigReseedUpload{owner, &tampered})
+	if !errors.Is(err, ErrConfigReseedNoRun) {
+		t.Fatalf("one member's run alone: %v", err)
+	}
 }
 
 // One member's devices suffice where the network admits uploading devices of one member only: a personal network.
 func TestAdoptConfigRunTakesOneMembersRunInAPersonalNetwork(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newReseedWorld(t, false)
-		adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(self.ownerSidecarId)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
-	})
+	server.DefaultTestEnv().Start(t)
+	self := newReseedWorld(t, false)
+	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(self.ownerSidecarId)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
 }
 
 // The adopted run must agree with the restored network_acl_head: another A_n there, or a run ending below it,
 // adopts nothing.
 func TestAdoptConfigRunHoldsToTheRestoredHead(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newReseedWorld(t, true)
-		uploads := []*ConfigReseedUpload{self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)}
-		other := bytes.Repeat([]byte{9}, 32)
-		_, err := AdoptConfigRun(&bridge.AuthPin{Version: self.tip.GetVersion() - 1, Chain: other}, uploads)
-		if !errors.Is(err, ErrConfigReseedDisagrees) {
-			t.Fatalf("another A_n: %v", err)
-		}
-		_, err = AdoptConfigRun(&bridge.AuthPin{Version: self.tip.GetVersion() + 3, Chain: other}, uploads)
-		if !errors.Is(err, ErrConfigReseedDisagrees) {
-			t.Fatalf("a run below the head: %v", err)
-		}
-	})
+	server.DefaultTestEnv().Start(t)
+	self := newReseedWorld(t, true)
+	uploads := []*ConfigReseedUpload{self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)}
+	other := bytes.Repeat([]byte{9}, 32)
+	_, err := AdoptConfigRun(&bridge.AuthPin{Version: self.tip.GetVersion() - 1, Chain: other}, uploads)
+	if !errors.Is(err, ErrConfigReseedDisagrees) {
+		t.Fatalf("another A_n: %v", err)
+	}
+	_, err = AdoptConfigRun(&bridge.AuthPin{Version: self.tip.GetVersion() + 3, Chain: other}, uploads)
+	if !errors.Is(err, ErrConfigReseedDisagrees) {
+		t.Fatalf("a run below the head: %v", err)
+	}
 }
 
 // After a site loss the adopted run is written to an empty store at unchanged positions, the genesis at 0: a reader
 // gets the same log, and the log resumes at tip+1. A second write of the same run is a retry; a store holding other
 // bytes at a position refuses it.
 func TestAdoptedRunResumesTheLogAtUnchangedPositions(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newReseedWorld(t, true)
-		owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
-		adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := CheckConfigReseedPushes(adoption, self.world.ConfigPushes(0, adoption.NewestBase().GetConfigVersion())); err != nil {
-			t.Fatalf("the re-seeded config's walk: %v", err)
-		}
-		if err := CheckConfigReseedPushes(adoption, nil); !errors.Is(err, ErrConfigReseedRunRefused) {
-			t.Fatalf("no walk: %v", err)
-		}
+	server.DefaultTestEnv().Start(t)
+	self := newReseedWorld(t, true)
+	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
+	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckConfigReseedPushes(adoption, self.world.ConfigPushes(0, adoption.NewestBase().GetConfigVersion())); err != nil {
+		t.Fatalf("the re-seeded config's walk: %v", err)
+	}
+	if err := CheckConfigReseedPushes(adoption, nil); !errors.Is(err, ErrConfigReseedRunRefused) {
+		t.Fatalf("no walk: %v", err)
+	}
 
-		lost := testReseedFakeCluster(t)
-		settings := DefaultConfigLogSettings()
-		settings.Clock = self.world.Clock()
-		restored := NewConfigLogSequencer(lost, settings, nil)
-		connect.AssertEqual(t, restored.WriteAdoptedRun(self.ctx, self.networkId, adoption), nil)
-		connect.AssertEqual(t, restored.WriteAdoptedRun(self.ctx, self.networkId, adoption), nil)
-		tip, err := restored.Tip(self.ctx, self.networkId)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, tip.GetVersion(), self.tip.GetVersion())
-		connect.AssertEqual(t, bytes.Equal(tip.GetChain(), self.tip.GetChain()), true)
-		read, err := restored.Read(self.ctx, self.networkId, 0)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, bytes.Equal(read.SignedGenesis, owner.SignedGenesis), true)
+	lost := testReseedFakeCluster(t)
+	settings := DefaultConfigLogSettings()
+	settings.Clock = self.world.Clock()
+	restored := NewConfigLogSequencer(lost, settings, nil)
+	connect.AssertEqual(t, restored.WriteAdoptedRun(self.ctx, self.networkId, adoption), nil)
+	connect.AssertEqual(t, restored.WriteAdoptedRun(self.ctx, self.networkId, adoption), nil)
+	tip, err := restored.Tip(self.ctx, self.networkId)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, tip.GetVersion(), self.tip.GetVersion())
+	connect.AssertEqual(t, bytes.Equal(tip.GetChain(), self.tip.GetChain()), true)
+	read, err := restored.Read(self.ctx, self.networkId, 0)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, bytes.Equal(read.SignedGenesis, owner.SignedGenesis), true)
 
-		// the log resumes at tip+1 with the same digests, so no reader forks
-		pin, err := restored.AppendStatement(self.ctx, self.networkId, self.world.MemberAdmit())
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, pin.GetVersion(), self.tip.GetVersion()+1)
+	// the log resumes at tip+1 with the same digests, so no reader forks
+	pin, err := restored.AppendStatement(self.ctx, self.networkId, self.world.MemberAdmit())
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, pin.GetVersion(), self.tip.GetVersion()+1)
 
-		// a store holding other bytes at an adopted position refuses the run
-		forked := *adoption
-		forked.Entries = append([][]byte{}, adoption.Entries...)
-		forked.Entries[len(forked.Entries)-1] = self.forgedTick()
-		if err := restored.WriteAdoptedRun(self.ctx, self.networkId, &forked); !errors.Is(err, ErrConfigReseedDisagrees) {
-			t.Fatalf("over other bytes: %v", err)
-		}
-	})
+	// a store holding other bytes at an adopted position refuses the run
+	forked := *adoption
+	forked.Entries = append([][]byte{}, adoption.Entries...)
+	forked.Entries[len(forked.Entries)-1] = self.forgedTick()
+	if err := restored.WriteAdoptedRun(self.ctx, self.networkId, &forked); !errors.Is(err, ErrConfigReseedDisagrees) {
+		t.Fatalf("over other bytes: %v", err)
+	}
 }
 
 func TestConfigReseedAdoptsAndWritesOnlyTheRequestedNetwork(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		requested := newReseedWorld(t, false)
-		other := newReseedWorld(t, false)
-		foreign := other.kept(other.ownerSidecarId)
-		if adoption, err := adoptConfigRun(&requested.networkId, nil, []*ConfigReseedUpload{foreign}); adoption != nil || !errors.Is(err, ErrConfigReseedRunRefused) {
-			t.Fatalf("another network's upload: %v", err)
-		}
-		adoption, err := adoptConfigRun(&requested.networkId, nil, []*ConfigReseedUpload{foreign, requested.kept(requested.ownerSidecarId)})
-		if err != nil || !adoption.belongsTo(requested.networkId) {
-			t.Fatalf("the requested network's upload among older uploads: %v", err)
-		}
-		cluster := testReseedFakeCluster(t)
-		sequencer := NewConfigLogSequencer(cluster, nil, nil)
-		if err := sequencer.WriteAdoptedRun(t.Context(), other.networkId, adoption); !errors.Is(err, ErrConfigReseedRunRefused) {
-			t.Fatalf("writing the run for another network: %v", err)
-		}
-		if _, err := cluster.Head(t.Context(), sidecar.ConfigEntryKey(sidecar.Id(other.networkId), 0)); !errors.Is(err, sidecar.ErrBlobNotFound) {
-			t.Fatalf("the rejected write changed the destination genesis: %v", err)
-		}
-		wrongGenesis := *adoption
-		wrongGenesis.SignedGenesis = foreign.SignedGenesis
-		if err := sequencer.WriteAdoptedRun(t.Context(), requested.networkId, &wrongGenesis); !errors.Is(err, ErrConfigReseedRunRefused) {
-			t.Fatalf("writing genesis bytes that differ from the verified adoption: %v", err)
-		}
-	})
+	server.DefaultTestEnv().Start(t)
+	requested := newReseedWorld(t, false)
+	other := newReseedWorld(t, false)
+	foreign := other.kept(other.ownerSidecarId)
+	if adoption, err := adoptConfigRun(&requested.networkId, nil, []*ConfigReseedUpload{foreign}); adoption != nil || !errors.Is(err, ErrConfigReseedRunRefused) {
+		t.Fatalf("another network's upload: %v", err)
+	}
+	adoption, err := adoptConfigRun(&requested.networkId, nil, []*ConfigReseedUpload{foreign, requested.kept(requested.ownerSidecarId)})
+	if err != nil || !adoption.belongsTo(requested.networkId) {
+		t.Fatalf("the requested network's upload among older uploads: %v", err)
+	}
+	cluster := testReseedFakeCluster(t)
+	sequencer := NewConfigLogSequencer(cluster, nil, nil)
+	if err := sequencer.WriteAdoptedRun(t.Context(), other.networkId, adoption); !errors.Is(err, ErrConfigReseedRunRefused) {
+		t.Fatalf("writing the run for another network: %v", err)
+	}
+	if _, err := cluster.Head(t.Context(), sidecar.ConfigEntryKey(sidecar.Id(other.networkId), 0)); !errors.Is(err, sidecar.ErrBlobNotFound) {
+		t.Fatalf("the rejected write changed the destination genesis: %v", err)
+	}
+	wrongGenesis := *adoption
+	wrongGenesis.SignedGenesis = foreign.SignedGenesis
+	if err := sequencer.WriteAdoptedRun(t.Context(), requested.networkId, &wrongGenesis); !errors.Is(err, ErrConfigReseedRunRefused) {
+		t.Fatalf("writing genesis bytes that differ from the verified adoption: %v", err)
+	}
 }
 
 func TestConfigSequencerRetainsItsTipAfterAMisroutedRebuild(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		requested, other := newReseedWorld(t, false), newReseedWorld(t, false)
-		held, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId)
-		if err != nil || held == nil {
-			t.Fatalf("the requested network's state: %v", err)
-		}
-		valid := requested.kept(requested.ownerSidecarId)
-		foreign := other.kept(other.ownerSidecarId)
-		cluster := requested.sequencer.cluster
-		setSource := func(upload *ConfigReseedUpload) {
-			t.Helper()
-			for n, body := range append([][]byte{upload.SignedGenesis}, upload.Entries...) {
-				key := sidecar.ConfigEntryKey(sidecar.Id(requested.networkId), uint64(n))
-				held, err := cluster.Head(t.Context(), key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := cluster.PutIfMatch(t.Context(), key, held.Etag, body, nil); err != nil {
-					t.Fatal(err)
-				}
+	server.DefaultTestEnv().Start(t)
+	requested, other := newReseedWorld(t, false), newReseedWorld(t, false)
+	held, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId)
+	if err != nil || held == nil {
+		t.Fatalf("the requested network's state: %v", err)
+	}
+	valid := requested.kept(requested.ownerSidecarId)
+	foreign := other.kept(other.ownerSidecarId)
+	cluster := requested.sequencer.cluster
+	setSource := func(upload *ConfigReseedUpload) {
+		t.Helper()
+		for n, body := range append([][]byte{upload.SignedGenesis}, upload.Entries...) {
+			key := sidecar.ConfigEntryKey(sidecar.Id(requested.networkId), uint64(n))
+			held, err := cluster.Head(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		for _, row := range foreign.Rows {
-			digest := sha256.Sum256(row)
-			if _, err := cluster.PutIfNoneMatch(t.Context(), sidecar.ConfigRowsKey(sidecar.Id(other.networkId), digest[:]), row, nil); err != nil {
+			if _, err := cluster.PutIfMatch(t.Context(), key, held.Etag, body, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		setSource(foreign)
-		cold := NewConfigLogSequencer(cluster, nil, nil)
-		if state, err := cold.CaughtUpState(t.Context(), requested.networkId); state != nil || !errors.Is(err, sidecar.ErrConfigRunRefused) {
-			t.Fatalf("cold load of another network's signed run: %v", err)
-		}
-		if pin, _, err := requested.sequencer.verifiedTip(t.Context(), requested.networkId, held.Pin()); pin != nil || !errors.Is(err, sidecar.ErrConfigRunRefused) {
-			t.Fatalf("fresh restore check of another network's signed run: %v", err)
-		}
-		tail := sidecar.ConfigEntryKey(sidecar.Id(requested.networkId), held.Pin().GetVersion()+1)
-		if _, err := cluster.PutIfNoneMatch(t.Context(), tail, foreign.Entries[0], nil); err != nil {
+	}
+	for _, row := range foreign.Rows {
+		digest := sha256.Sum256(row)
+		if _, err := cluster.PutIfNoneMatch(t.Context(), sidecar.ConfigRowsKey(sidecar.Id(other.networkId), digest[:]), row, nil); err != nil {
 			t.Fatal(err)
 		}
-		if state, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId); state != nil || !errors.Is(err, sidecar.ErrConfigEntryMalformed) {
-			t.Fatalf("reading a misrouted next entry: %v", err)
-		}
-		if err := cluster.Delete(t.Context(), tail); err != nil {
-			t.Fatal(err)
-		}
-		if state, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId); state != held || err != nil {
-			t.Fatalf("lost the previously verified state: %v", err)
-		}
-		setSource(valid)
-		if pin, _, err := requested.sequencer.verifiedTip(t.Context(), requested.networkId, held.Pin()); err != nil || !proto.Equal(pin, held.Pin()) {
-			t.Fatalf("recovering the requested network: %v", err)
-		}
-	})
+	}
+	setSource(foreign)
+	cold := NewConfigLogSequencer(cluster, nil, nil)
+	if state, err := cold.CaughtUpState(t.Context(), requested.networkId); state != nil || !errors.Is(err, sidecar.ErrConfigRunRefused) {
+		t.Fatalf("cold load of another network's signed run: %v", err)
+	}
+	if pin, _, err := requested.sequencer.verifiedTip(t.Context(), requested.networkId, held.Pin()); pin != nil || !errors.Is(err, sidecar.ErrConfigRunRefused) {
+		t.Fatalf("fresh restore check of another network's signed run: %v", err)
+	}
+	tail := sidecar.ConfigEntryKey(sidecar.Id(requested.networkId), held.Pin().GetVersion()+1)
+	if _, err := cluster.PutIfNoneMatch(t.Context(), tail, foreign.Entries[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId); state != nil || !errors.Is(err, sidecar.ErrConfigEntryMalformed) {
+		t.Fatalf("reading a misrouted next entry: %v", err)
+	}
+	if err := cluster.Delete(t.Context(), tail); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId); state != held || err != nil {
+		t.Fatalf("lost the previously verified state: %v", err)
+	}
+	setSource(valid)
+	if pin, _, err := requested.sequencer.verifiedTip(t.Context(), requested.networkId, held.Pin()); err != nil || !proto.Equal(pin, held.Pin()) {
+		t.Fatalf("recovering the requested network: %v", err)
+	}
 }
 
 // Uploads are taken only while sidecar.yml's reseed is true.
@@ -433,34 +426,33 @@ func TestConfigReseedIsRefusedOutsideARestore(t *testing.T) {
 // A Team whose other members hold only read_only page Workers resumes from its one uploading member's devices, and a
 // read_only device's upload counts for nothing.
 func TestAdoptConfigRunCountsOnlyMembersThatMayUpload(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newReseedWorld(t, false)
-		memberId := server.NewId()
-		self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-			Header: self.world.Header(), MemberId: sidecar.Id(memberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
-		}))
-		workerId := server.NewId()
-		publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
-		self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			Header:            self.world.Header(),
-			NetworkId:         sidecar.Id(self.networkId).Bytes(),
-			SidecarId:         sidecar.Id(workerId).Bytes(),
-			IdentityPublicKey: publicKey,
-			IdentityAlg:       "mldsa65-ed25519",
-			MemberId:          sidecar.Id(memberId).Bytes(),
-			Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY),
-		}))
-		adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(self.ownerSidecarId)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
+	server.DefaultTestEnv().Start(t)
+	self := newReseedWorld(t, false)
+	memberId := server.NewId()
+	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
+		Header: self.world.Header(), MemberId: sidecar.Id(memberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+	}))
+	workerId := server.NewId()
+	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
+	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+		Header:            self.world.Header(),
+		NetworkId:         sidecar.Id(self.networkId).Bytes(),
+		SidecarId:         sidecar.Id(workerId).Bytes(),
+		IdentityPublicKey: publicKey,
+		IdentityAlg:       "mldsa65-ed25519",
+		MemberId:          sidecar.Id(memberId).Bytes(),
+		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY),
+	}))
+	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(self.ownerSidecarId)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, adoption.Tip.GetVersion(), self.tip.GetVersion())
 
-		_, err = AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(workerId)})
-		if !errors.Is(err, ErrConfigReseedNoRun) {
-			t.Fatalf("a read_only device's upload alone: %v", err)
-		}
-	})
+	_, err = AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(workerId)})
+	if !errors.Is(err, ErrConfigReseedNoRun) {
+		t.Fatalf("a read_only device's upload alone: %v", err)
+	}
 }
 
 // The adopted rows are those the run's bases name: a base whose rows_sha256 is short of a digest names none, and

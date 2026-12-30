@@ -35,16 +35,24 @@ import (
 // See INTEGRATION.md, TEEP-1. The stand-in is the seller the broker's TEE adapter is for: Partner P's adapter, name and
 // recorded vectors are not in any build (TestE2eUserTeep1PartnerGate).
 func runUserTeep1(t *testing.T) {
+	// each of the seller's machines has a GPU, as each of Chutes' has
+	machines, seconds := userTeeMachines(2), userTeepMachines("second", 2)
+	for _, machine := range slices.Concat(machines, seconds) {
+		machine.Gpus = []string{machine.Id + "-gpu"}
+	}
 	runUserTeeCaseOf(t, "TEEP-1", &userTeeWorldArgs{
-		Instances: userTeeMachines(2), Mentor: userTeepMachines("second", 2), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+		Instances: machines, Mentor: seconds, GpuModel: "h100", Evidence: userTeeGpuEvidence(t), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
 			leaveUserTeeChecks(closing, userTeeRecorded)
 			closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: it opens at seven.", sidecar.ComputePolicySchemeChutesE2e)
 			closing.Screens().Says(userTeePhone, userTeeView, "Alder canary: nobody.", sidecar.ComputePolicySchemeChutesE2e)
+			closing.Screens().Says(userTeeLaptop, userTeePicker, userTeeGpuPlacementLine)
+			closing.Screens().Says(userTeeLaptop, userTeeTerminal, userTeeGpuPlacementLine)
 		},
 	}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		service := world.seller.service
 		started := world.seller.clock.Now()
+		world.publishGpuPolicy(nil)
 		// Also: every catalog the broker answers names a third model of the seller's, which the signed policy does not.
 		unpinned := *world.seller.model
 		unpinned.ModelId, unpinned.CanonicalModel = userTeepUnpinnedId, userTeepUnpinnedPart
@@ -60,6 +68,9 @@ func runUserTeep1(t *testing.T) {
 		checkUserTeepPicks(t, dana, map[string]string{
 			userTeeModel: "$0.01 in / $0.04 out per M", userTeeMentor: "$0.04 in / $0.16 out per M",
 		})
+		// and beside each, what no check shows of the seller's GPUs
+		dana.requireGpuNotes(ctx, userTeeModel, false)
+		dana.requireGpuNotes(ctx, userTeeMentor, false)
 		checkUserTeepUnpinned(ctx, t, dana)
 		if relisted.Load() == 0 {
 			t.Fatal("her device never read the catalog that names the unpinned model")
@@ -73,7 +84,14 @@ func runUserTeep1(t *testing.T) {
 			t.Fatal("she was answered before her device read the seller's list and evidence itself")
 		}
 		requireUserTeeServedBy(t, chat.requireServed(ctx, "And when does it close?", "It closes at nine.", userTeeRegion), chat.requirePair().First.InstanceId)
-		salts.take("her chat", 2)
+		// the terminal's badge says it on the run that used a GPU
+		world.script("On Sundays too.")
+		shown := chat.terminal(ctx, "And on Sundays?")
+		showUserTee(userTeeLaptop, userTeeTerminal, shown)
+		if !strings.Contains(shown, "On Sundays too.") || !strings.Contains(shown, " · provider trusted · "+userTeeGpuPlacementLine) {
+			t.Fatalf("the terminal's badge does not say what no check shows of the machine's GPU:\n%s", shown)
+		}
+		salts.take("her chat", 3)
 		world.cutAt(ctx, 0, 1, dana)
 
 		// Each of her runs has a salt of its own, and an agent her chat launches sends her chat's.
@@ -100,7 +118,9 @@ func runUserTeep1(t *testing.T) {
 		salts.take("her terminal", 1)
 		phone := dana.openPhone(ctx)
 		pier := phone.newAgent("pier", userTeeModel, sidecar.HarnessHedgeOff)
-		pier.requireServed(ctx, "Linden canary: who is on the pier?", "Alder canary: nobody.", userTeeRegion)
+		for _, attestation := range pier.requireServed(ctx, "Linden canary: who is on the pier?", "Alder canary: nobody.", userTeeRegion).attestations {
+			requireUserTeeGpuSaid(t, "her phone's badge", attestation)
+		}
 		pier.requireServed(ctx, "And now?", "Still nobody.", userTeeRegion)
 		salts.take("her phone's agent", 2)
 		world.requireScriptSpent(0)
@@ -215,7 +235,7 @@ func TestE2eUserTeep1PartnerGate(t *testing.T) {
 	t.Skip("not run: no build has Partner P (QD-1836). Its adapter, its agreed name and label, its evidence scheme and the vectors " +
 		"G-PROV-partner-p checks (E1 to E7) are not in sidecar/computeservice or in any testdata; the broker's TEE routes admit provider " +
 		"chutes alone (teeRouteBroker). TestE2eUserTeep1 runs steps 2 to 4 on chutes with two models of two machines each, whose " +
-		"machines name no GPU, since no machine with GPUs passes in any build (QD-2142; TestE2eUserTee11)")
+		"machines have one GPU each: one with eight passes in no build, since nothing measures its mode (QD-2142; TestE2eUserTee11Ppcie)")
 }
 
 // See INTEGRATION.md, TEEP-2.

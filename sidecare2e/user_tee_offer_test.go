@@ -63,8 +63,6 @@ type userTeeOffers struct {
 	stateLock sync.Mutex
 	// The provider the broker names in place of the picked one, empty for none.
 	instead string
-	// The hash of each request her phone showed her, which her answer to it names.
-	shown map[sidecar.Id]string
 	// What the broker answered each create it was sent, and the name each was to have.
 	refusals     []error
 	refusedNames []string
@@ -273,7 +271,7 @@ func (self *userTeePerson) openOffers(ctx context.Context) *userTeeOffers {
 		t.Fatal(err)
 	}
 	offers := &userTeeOffers{
-		dana: self, gate: gate, filed: make(chan sidecar.Id), decided: make(chan struct{}), shown: map[sidecar.Id]string{},
+		dana: self, gate: gate, filed: make(chan sidecar.Id), decided: make(chan struct{}),
 		phone: approver.WithDisclosureLines(enclaveFixtureDisclosureLines{registry: registry}).ForHost(sidecar.ApprovalHostAppLocal),
 		rooms: newPayEnclavesOfShape(self.world.computeLedgerWorld, self.device, userTeeOfferShape, userTeeOfferHourNanoUsd/2),
 	}
@@ -291,11 +289,11 @@ func (self *userTeePerson) openOffers(ctx context.Context) *userTeeOffers {
 	return offers
 }
 
-// The request's card once her phone shows it: the whole action, in the words she decides on.
-func (self *userTeeOffers) card(ctx context.Context, approvalId sidecar.Id) string {
+// The request's card once her phone shows it, the whole action in the words she decides on, and the hash that names it.
+func (self *userTeeOffers) card(ctx context.Context, approvalId sidecar.Id) (string, string) {
 	t := self.dana.world.t
 	t.Helper()
-	card := ""
+	card, requestSha256 := "", ""
 	awaitPassiveVaultT3(t, ctx, "the create's approval on Dana's phone", func(ctx context.Context) (bool, error) {
 		items, err := self.phone.Pending(ctx)
 		if err != nil {
@@ -310,23 +308,17 @@ func (self *userTeeOffers) card(ctx context.Context, approvalId sidecar.Id) stri
 		if kind := items[index].Render.Kind; kind != sidecar.SidecarActionEnclaveCreate {
 			return false, fmt.Errorf("the phone shows a request of kind %d", kind)
 		}
-		card = items[index].Render.Text()
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.shown[approvalId] = items[index].RequestSha256
+		card, requestSha256 = items[index].Render.Text(), items[index].RequestSha256
 		return true, nil
 	})
-	return card
+	return card, requestSha256
 }
 
-// Dana's answer on her phone, carried to the laptop's gate.
-func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, decision string) {
+// Dana's answer on her phone to the card it showed her, carried to the laptop's gate.
+func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, requestSha256 string, decision string) {
 	t := self.dana.world.t
 	t.Helper()
-	self.stateLock.Lock()
-	shown := self.shown[approvalId]
-	self.stateLock.Unlock()
-	if err := self.phone.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision, RequestSha256: shown}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := self.phone.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana answers %s on her phone: %v", decision, err)
 	}
 	answers, err := self.dana.network.Clients[1].Sidecar().Record()
@@ -393,11 +385,11 @@ func (self *userTeeOffers) create(ctx context.Context, decision string, between 
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	card := self.card(ctx, approvalId)
+	card, requestSha256 := self.card(ctx, approvalId)
 	if between != nil {
 		between()
 	}
-	self.answer(ctx, approvalId, decision)
+	self.answer(ctx, approvalId, requestSha256, decision)
 	select {
 	case self.decided <- struct{}{}:
 	case <-ctx.Done():
@@ -630,11 +622,12 @@ func TestE2eUserTee6(t *testing.T) {
 		if err := dana.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		requireCard(offers.card(ctx, parked.ApprovalId), name)
+		shown, requestSha256 := offers.card(ctx, parked.ApprovalId)
+		requireCard(shown, name)
 		plantUserTee("answer", "She declined it.")
 		world.script("She declined it.")
 		after := dana.events.count(agent.id)
-		offers.answer(ctx, parked.ApprovalId, sidecar.SidecarDecisionDeny)
+		offers.answer(ctx, parked.ApprovalId, requestSha256, sidecar.SidecarDecisionDeny)
 		told := agent.await(ctx, after)
 		if resumed := told.parked(sidecar.HarnessEventCallResumed); resumed == nil || resumed.Id != parked.Id || resumed.Outcome != sidecar.HarnessParkedDenied ||
 			told.failure != "" || told.answer != "She declined it." {

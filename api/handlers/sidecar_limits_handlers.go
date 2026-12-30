@@ -43,13 +43,14 @@ type sidecarLimitsResult struct {
 // their lower limits end (NetworkFirstDaysLimits), one row by its key.
 // After a plan's end, what becomes of the network's files (NetworkPlanEndLimits), read by
 // its key too, so that a payment, a move home and the deletion show at the next request.
-// Whether its storage can go home (NetworkStorageHomeLimits), as fresh.
+// Whether its storage can go home (NetworkStorageHomeLimits), as fresh, and whether a log that went home is back
+// (NetworkDeviceQuotaLimits).
 // And, once the database was restored, since when it lacks what was written
 // (DatabaseRestoredSinceMs), from sidecar.yml.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecarLimitsResult, error) {
 		networkId := clientSession.ByJwt.NetworkId
-		counted, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
+		counted, storedByteTime := model.NetworkDeviceQuotaLimits(clientSession.Ctx, networkId)
 		graceReason := model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, counted.GraceKind, clientSession.ByJwt.ClientId)
 		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, counted)
 		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))

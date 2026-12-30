@@ -51,6 +51,12 @@ func Testing_SetMailDnsNetwork(network *MailDnsNetwork) (restore func()) {
 	}
 }
 
+// What a resolver's reply to question shows, for a test stack that answers for its own names. nil for none.
+func Testing_JudgeMailRecord(question MailDnsQuestion, reply *dns.Msg) MailDnsObservation {
+	reader := &mailDnsReader{limits: DefaultMailDnsSettings()}
+	return reader.judgeMailDnsAnswer(question, reply, true)
+}
+
 // Use the configured zone settings to choose the authorities and validating resolvers.
 func NewMailDnsReader(root string) MailDnsReader {
 	return MailDnsReaderFor(root, dnsZoneSettings())

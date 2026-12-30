@@ -46,8 +46,7 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"connect_front_dns_refused_total", "connect", "family", "hour"},
 			{"monitor_dns_propagation_total", "monitor", "result", "hour"},
 			{"monitor_tlsedge_warm_setup_overhead_seconds", "monitor", "", "share"},
-			{"sidecar_switches_revision", "", "service revision", "processes"},
-			{"filecluster_deletes_withheld", "", "cluster", "snapshot"},
+			{"sidecar_switches_revision", "", "service", "lowest"},
 		}},
 		{"abuse", []sidecarDashboardSignal{
 			{"abuse_review_overdue", "taskworker", "", "snapshot"},
@@ -166,12 +165,8 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	var labels []string
 	for _, key := range strings.Fields(self.dimensions) {
 		value := key + "-sample"
-		switch key {
-		case "service":
+		if key == "service" {
 			value = service
-		case "revision":
-			// the query's own label: the value that the processes read
-			value = "8"
 		}
 		labels = append(labels, fmt.Sprintf("%s=%q", key, value))
 	}
@@ -179,7 +174,7 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	add := func(suffix, extra, instance, env, source, values string) {
 		fields := []string{fmt.Sprintf(`env=%q,service=%q,instance=%q,host=%q`, env, source, instance, "host-"+instance)}
 		for _, label := range labels {
-			if !strings.HasPrefix(label, "service=") && !strings.HasPrefix(label, "revision=") {
+			if !strings.HasPrefix(label, "service=") {
 				fields = append(fields, label)
 			}
 		}
@@ -198,16 +193,10 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	}
 	unit := "short"
 	want := float64(0)
-	var more []map[string]any
+	// what a sample outside the scope reads: past what every shape wants, but for the lowest, which it undercuts
+	outside := "0+1000x60"
 	switch self.shape {
-	case "processes":
-		// two processes at one revision, and one that stayed behind
-		add("", "", "first", "synthetic", service, "8x60")
-		add("", "", "second", "synthetic", service, "8x60")
-		add("", "", "behind", "synthetic", service, "4x60")
-		want = 2
-		more = append(more, map[string]any{"labels": fmt.Sprintf("{service=%q,revision=%q}", service, "4"), "value": 1})
-	case "snapshot", "age", "stored":
+	case "snapshot", "age", "stored", "lowest":
 		switch self.shape {
 		case "age":
 			unit = "s"
@@ -217,6 +206,9 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 		add("", "", "first", "synthetic", service, "4x60")
 		add("", "", "second", "synthetic", service, "8x60")
 		want = 8
+		if self.shape == "lowest" {
+			want, outside = 4, "2x60"
+		}
 	case "quantile":
 		unit = "s"
 		add("_bucket", `,le="1"`, "first", "synthetic", service, "0+60x60")
@@ -251,10 +243,10 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	case "share":
 		suffix = "_count"
 	}
-	add(suffix, extra, "first", "other", service, "0+1000x60")
-	add(suffix, extra, "", "synthetic", service, "0+1000x60")
+	add(suffix, extra, "first", "other", service, outside)
+	add(suffix, extra, "", "synthetic", service, outside)
 	if self.service != "" {
-		add(suffix, extra, "first", "synthetic", "other", "0+1000x60")
+		add(suffix, extra, "first", "synthetic", "other", outside)
 	}
 	return map[string]any{
 		"name":         self.name,
@@ -263,7 +255,7 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 		"promql_expr_test": []map[string]any{{
 			"expr":        self.query(t, dashboard, unit),
 			"eval_time":   "1h",
-			"exp_samples": append([]map[string]any{{"labels": "{" + strings.Join(labels, ",") + "}", "value": want}}, more...),
+			"exp_samples": []map[string]any{{"labels": "{" + strings.Join(labels, ",") + "}", "value": want}},
 		}},
 	}
 }

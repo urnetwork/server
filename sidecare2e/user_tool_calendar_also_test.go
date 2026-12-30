@@ -294,7 +294,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 			if !strings.Contains(printed, parked.ApprovalId.String()+"  request calendar_write  approve|deny") {
 				t.Fatalf("ur approve printed\n%s", printed)
 			}
-			// a person's events count from 1 (owner decision 1160), where the request's own count from 0: all but the second event
+			// a person counts them from 1
 			events := map[int]string{3: "1,3", 2: "1"}[len(titles)]
 			terminal := startUserToolTerminal(t, laptop.cli.command(ctx, laptop.cli.executable, "approve", parked.ApprovalId.String(), "--events="+events))
 			before := terminal.expect("approve it? [y/N] ")

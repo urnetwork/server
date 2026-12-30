@@ -73,7 +73,7 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		expectUserStart4Unsent(t, world, desktop)
 		removing := laptop.Revoke(ctx, t, desktopId, time.Now())
 		shown := removing.Await("Revoke it? [y/N] ")
-		if !strings.Contains(shown, desktopId+" as compromise, from entry ") {
+		if !strings.Contains(shown, desktopId+userRevokeAsCompromise) {
 			t.Fatalf("the laptop does not show which device goes: %q", shown)
 		}
 		// with chaos api takes the removal and its answer is lost: the laptop says so, and sends the same statements again,

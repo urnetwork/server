@@ -289,6 +289,10 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		userFindAdmitPhone(ctx, t, ben, benPhone.app)
 		core := benPhone.app.Core()
 		benPhoneId := core.Identity().SidecarId
+		if err := closing.Surprises().Expect("a device drops the session that it began with a phone just let in, as the two move to a stream, and the phone waits its minute for it",
+			sidecartest.CaseSurpriseError, `\[tls\](`+anaPhone.app.Core().Identity().ClientId.String()+"|"+core.Identity().ClientId.String()+`) server c=false `+caseRedisId+caseHandshakeUnanswered, 0, 4); err != nil {
+			t.Fatal(err)
+		}
 		userRevokeWait(ctx, t, "acme's plan on Ben's phone", func() (bool, error) {
 			read := readUserRevokeFile(ctx, t, benPhone.app.GetEvs(), sdkRepo, "plan.md")
 			return read.Ok && string(read.Data) == before, fmt.Errorf("%s %s", read.Code, read.Message)

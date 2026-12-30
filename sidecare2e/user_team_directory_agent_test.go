@@ -411,7 +411,7 @@ func (self *userTeam6Agents) endorsed(ctx context.Context, t testing.TB, session
 		}
 	}
 	s12SdkResult(ctx, t, "endorse the agent's ask", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	phoneRecord, err := self.benPhone.app.Core().Record()
 	if err != nil {
@@ -468,7 +468,7 @@ func (self *userTeam6Agents) decide(ctx context.Context, t testing.TB, requestId
 	}
 	self.closing.Screens().Showed("ana's phone", "the agent's request", string(shown))
 	s12SdkResult(ctx, t, "answer the agent's request", func(callback sdk.SidecarResultCallback) {
-		decideShownApproval(approvals, item, decision, callback)
+		userDecideShown(approvals, item, decision, callback)
 	})
 }
 
