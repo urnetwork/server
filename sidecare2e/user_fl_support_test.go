@@ -54,6 +54,28 @@ type userFlSupportRoute struct {
 	hostless bool
 }
 
+// The line of the notice that names the route's company and the days it keeps what it reads, which a policy with a company
+// on its list must have (DESIGN-COMPUTE 28.13, the companies' form); "" for a route without one.
+func (self *userFlSupportRoute) companyLine() string {
+	if self.company == "" || self.unnamed {
+		return ""
+	}
+	return self.company + " reads it and keeps it 0 days."
+}
+
+// What the notice says could be exposed, as the policy signs it: the route's own list, else the fixture's, and the
+// company's line.
+func (self *userFlSupportRoute) signedExposed() []string {
+	exposed := []string{"The support conversation includes only the submitted fixture."}
+	if self.exposed != nil {
+		exposed = slices.Clone(self.exposed)
+	}
+	if line := self.companyLine(); line != "" {
+		exposed = append(exposed, line)
+	}
+	return exposed
+}
+
 // The release's signed compute policy, as every device here installs it.
 type userFlSupportPolicy struct {
 	release  *computetest.FakeComputePolicy
@@ -82,19 +104,6 @@ func newUserFlSupportPolicy(t testing.TB, seed string, route *userFlSupportRoute
 	self := &userFlSupportPolicy{release: release, store: device.Store, gate: device.Gate, registry: registry, version: 1}
 	self.publish(t, route)
 	return self
-}
-
-// What the notice says is exposed, as it is signed: the route's own lines or the fixture's, and the one that names its
-// company with its days, which a support line's text must hold.
-func (self *userFlSupportRoute) signedExposed() []string {
-	exposed := []string{"The support conversation includes only the submitted fixture."}
-	if self.exposed != nil {
-		exposed = slices.Clone(self.exposed)
-	}
-	if self.company != "" && !self.unnamed {
-		exposed = append(exposed, self.company+" reads it and keeps it 0 days.")
-	}
-	return exposed
 }
 
 // Signs and installs route under the next policy version. Two policies with

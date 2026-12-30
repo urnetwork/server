@@ -354,6 +354,37 @@ func TestRightsStayBesideARoleAndEndWithTheMembership(t *testing.T) {
 	})
 }
 
+// That a role follows a group, and that it no longer does, changes nobody's role or rights. Each stands in the team's
+// admin events all the same, once and by the device that signed it, since people lose the role by themselves meanwhile.
+func TestThatARoleFollowsAGroupIsInTheAdminEvents(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newRightsTeam(t)
+		rights := sidecar.MemberRightRead | sidecar.MemberRightKeys
+		self.setRights(t, rights, true)
+		before := len(testEffectsEvents(t, self.ctx, self.networkId))
+		followedAt := uint64(0)
+		for i, group := range []string{"group:books-0123456789ab@acme.example", ""} {
+			self.land(t, bridge.SignedType_SIGNED_ROLE_FOLLOW, &bridge.RoleFollow{
+				Header: self.world.Header(), RoleId: self.roleId.Bytes(), GroupSha256: sidecar.ConfigFollowGroupSha256(group), ReplacesAt: followedAt,
+			})
+			state, err := self.sequencer.CaughtUpState(self.ctx, self.networkId)
+			if err != nil || state == nil || len(state.RoleFollows()) != 1 {
+				t.Fatalf("the role's group %q did not land: %v", group, err)
+			}
+			followedAt = state.RoleFollows()[0].GetAt()
+			events := testEffectsEvents(t, self.ctx, self.networkId)[before:]
+			if len(events) != i+1 {
+				t.Fatalf("%d admin events after the group %q, want %d", len(events), group, i+1)
+			}
+			if event := events[i]; event.Action != "config.role_follow" || event.ActorKind != AdminEventActorSidecar || event.ActorId == nil || event.TargetKind != AdminEventTargetNetwork {
+				t.Errorf("the admin event of the group %q: %+v", group, event.AdminEvent)
+			}
+			access, ok := MemberRole(self.ctx, self.networkId, self.creator.MemberId)
+			connect.AssertEqual(t, ok && access == NetworkMemberAccess{Role: NetworkMemberRoleMember, Rights: rights}, true)
+		}
+	})
+}
+
 // A change of rights alone lets nobody in who waits for an admin's device; the role the log gives does.
 func TestRightsAloneLetNoPendingMemberIn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

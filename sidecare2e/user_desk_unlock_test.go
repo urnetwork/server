@@ -20,6 +20,7 @@ const userDeskShortIdLength = 8
 type userDeskUnlock struct {
 	stateLock sync.Mutex
 	opening   []string
+	links     []string
 	logins    []sidecar.PersonUnlockPrompt
 	refused   []string
 }
@@ -61,6 +62,7 @@ func (self *userDeskUnlock) Unlock(ctx context.Context, prompt *sidecar.PersonUn
 	defer self.stateLock.Unlock()
 	if index := slices.Index(self.opening, prompt.Device); prompt.Purpose == sidecar.PersonUnlockDeviceLink && 0 <= index {
 		self.opening = slices.Delete(self.opening, index, index+1)
+		self.links = append(self.links, prompt.Device)
 		return nil
 	}
 	login := sidecar.PersonUnlockPrompt{Purpose: prompt.Purpose, Device: prompt.Device, Command: prompt.Command}
@@ -70,6 +72,13 @@ func (self *userDeskUnlock) Unlock(ctx context.Context, prompt *sidecar.PersonUn
 	}
 	self.refused = append(self.refused, fmt.Sprintf("%s of %q: %s", prompt.Purpose, prompt.Device, prompt.Words()))
 	return &sidecar.PersonUnlockRefusal{Reason: sidecar.PersonUnlockDeclined}
+}
+
+// The devices that the person unlocked the computer for a link to, each as its prompt named it, in order.
+func (self *userDeskUnlock) linked() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.links)
 }
 
 // The prompts that the person had no reason to answer.

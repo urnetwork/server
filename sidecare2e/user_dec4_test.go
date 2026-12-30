@@ -478,13 +478,17 @@ func TestE2eUserDec4(t *testing.T) {
 		if !asked.Ok || asked.Unsubscribe == nil || asked.Unsubscribe.State != "pending" || asked.Unsubscribe.ApprovalId == "" {
 			t.Fatalf("an Unsubscribe that waits for nobody answered %s", answer)
 		}
+		// a yes would send nothing by itself, as the app comes back for it, so her card does not say that approving sends it
 		if declined := ana.decline(ctx, t, "phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest"},
-		}); declined.ApprovalId.String() != asked.Unsubscribe.ApprovalId {
-			t.Errorf("Ana declined %s, not the request %s of the Unsubscribe", declined.ApprovalId, asked.Unsubscribe.ApprovalId)
+		}); declined.ApprovalId.String() != asked.Unsubscribe.ApprovalId || strings.Contains(declined.Text, "Approving sends this request.") {
+			t.Errorf("for the request %s of an app that comes back Ana read the card %s: %s", asked.Unsubscribe.ApprovalId, declined.ApprovalId, declined.Text)
 		}
 		tapped := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id)
 		approvalId := tapped.request(ctx, t, "the signed list's Unsubscribe")
+		if approvalId == asked.Unsubscribe.ApprovalId {
+			t.Errorf("the tap asks Ana again by the request %s that she declined", approvalId)
+		}
 		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
 			t.Fatalf("before Ana approved anything the phone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
 		}

@@ -320,6 +320,8 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		if err := network.Sync(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
+		// as ur's daemon binds the client it opens: what an erasure took goes from every copy the laptop keeps
+		laptop.Sidecar().BindEvs(laptop.evs)
 		phoneEvs := phone.app.Core().EvsClient()
 		// every device holds the repos' keys of generation, a phone's by its own client
 		awaitKeys := func(ctx context.Context, generation uint64) {
@@ -382,7 +384,8 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 			}
 			disturbed()
 		}()
-		// the laptop hears of it, and the desktop is off
+		// The laptop hears of it, and the desktop is off. A sync that brings an erasure takes nothing yet: the next one lets
+		// the laptop's own copy go, once evs says that the store's job is done with it.
 		laptop.mirror(ctx, t, configRepoId, drawer.repoId, shelf.repoId)
 		drawer.giveUp(ctx, t, laptop)
 
@@ -395,7 +398,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		site.step(ctx, t, sidecarrestore.StepOps)
 		site.byHand(t, sidecarrestore.StepAbuse, "no abuse mail since the dump")
 		site.byHand(t, sidecarrestore.StepDns, "no zone in this story")
-		site.step(ctx, t, sidecarrestore.StepApi)
+		site.apiStep(ctx, t)
 		site.setGates(false, true)
 		for _, name := range blocks {
 			if err := world.Start(name); err != nil {

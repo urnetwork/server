@@ -483,7 +483,8 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 		shown = append(shown, meter.Text())
 	}
 	var entries []*userBot7Entry
-	awaitPassiveVaultT3(t, ctx, "the whole signed run in the person's record", func(ctx context.Context) (bool, error) {
+	// a hundred turns are some eight hundred reads, one after another: more than half a minute of them on a busy machine
+	awaitPassiveVaultEveryT3(t, ctx, 2*time.Minute, 250*time.Millisecond, "the whole signed run in the person's record", func(ctx context.Context) (bool, error) {
 		var err error
 		if entries, err = readUserBot7Session(ctx, want.reader, want.vaultId, want.runId); entries == nil {
 			return false, err
@@ -507,7 +508,8 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 			}
 		}
 		if len(kept) < len(shown) {
-			return false, nil
+			return false, fmt.Errorf("the record holds %d of the %d meters that the app showed, in %d entries, the last %s", len(kept), len(shown),
+				len(entries), entries[len(entries)-1].entry.Id())
 		}
 		if !slices.Equal(kept, shown) {
 			return false, fmt.Errorf("the record keeps the meters %q, and the app showed %q", kept, shown)

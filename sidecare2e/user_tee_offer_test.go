@@ -177,6 +177,8 @@ func (self *userTeeOffers) Run(ctx context.Context, review sidecar.EnclaveLaunch
 	if copy(request.Authorization.EffectKey[:], effectKey) != len(request.Authorization.EffectKey) {
 		return nil, sidecar.ErrSidecarEffectNotDone
 	}
+	// as the device's own host says before it asks the broker
+	sidecar.EnclaveSellerAsked(ctx)
 	if _, err := self.rooms.rooms.Create(ctx, request); err != nil {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -425,7 +427,7 @@ func (self *userTeeTurn) parked(eventType sidecar.HarnessEventType) *sidecar.Har
 // See INTEGRATION.md, TEE-6.
 func TestE2eUserTee6(t *testing.T) {
 	const name = "juniper-research"
-	runUserTeeCase(t, 6, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+	runUserTeeCase(t, 6, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Mail: true, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "the laptop acts on each answer as it stands in her record, signed on her phone (userTeeOffers.Decide)")
 		screens := closing.Screens()
 		screens.Says(userTeeLaptop, userTeeOfferCreate, userTeeOfferHolder, "choose a provider with --provider", sidecar.ErrEnclaveLaunchChanged.Error())
@@ -564,12 +566,22 @@ func TestE2eUserTee6(t *testing.T) {
 		world.cutAt(ctx, 1, 2, dana)
 
 		// Step 4, her side of it: an indexer there would read every member's mail, says her terminal and her phone, where
-		// she thinks better of it.
-		turnWorldMailOn(ctx, t, dana.running.Identity().NetworkId)
+		// she thinks better of it. None is offered while the network's mail is off, since it would receive nothing.
 		members := confirmed
 		members.question += " " + userTeeOfferMembers
-		card, terminal = offers.create(ctx, sidecar.SidecarDecisionDeny, nil, []userFlAnswer{members}, "juniper-search", "--shape="+userTeeOfferShape,
-			"--provider="+userTeeOfferProvider, "--role=indexer", "--no-reserve-month")
+		indexer := []string{"juniper-search", "--shape=" + userTeeOfferShape, "--provider=" + userTeeOfferProvider, "--role=indexer", "--no-reserve-month"}
+		if off, err := runUserCliWithoutTty(dana.cli.command(ctx, dana.cli.executable, append([]string{"enclave", "create"}, indexer...)...)); err == nil ||
+			!strings.Contains(string(off), sidecar.ErrMailReceiveNetworkOff.Error()) {
+			t.Fatalf("a mail indexer's create while the network's mail is off: %s, %v", off, err)
+		}
+		mail, err := world.StartMail(ctx, dana.device, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.EnableMail(ctx, dana.device, mail, nil); err != nil {
+			t.Fatal(err)
+		}
+		card, terminal = offers.create(ctx, sidecar.SidecarDecisionDeny, nil, []userFlAnswer{members}, indexer...)
 		requireCard(card, "juniper-search", strings.TrimSuffix(userTeeOfferMembers, "."))
 		if terminal.err == nil {
 			t.Fatalf("a declined create ended well:\n%s", terminal.output)

@@ -219,6 +219,7 @@ func TestEnrollMintsTheKeysCreatorsSidecarClient(t *testing.T) {
 func TestEnrollTaggedKeyWaitsForTheGenesis(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newEnrollFixture(t, true)
+		connect.AssertEqual(t, model.Testing_HoldNetworkLog(self.ctx, self.networkId), nil)
 		bearer, authKeyId := self.authKey(t, &model.CreateAuthKeyArgs{Tags: []string{"0123456789abcdef0123456789abcdef"}})
 		args := &model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: newEnrollClientKey(t), DeviceSpec: "test"}
 		start := server.NowUtc().Add(-time.Hour)

@@ -23,6 +23,9 @@ const (
 	cache21DeskPlanWindow = 272_000
 )
 
+// The efforts that the plan's model takes, its default first.
+var cache21DeskPlanEfforts = []string{"low", "high"}
+
 // The plan's issuer, its Responses API and that API's cache.
 type cache21DeskPlan struct {
 	issuer *computetest.FakePlanIssuer

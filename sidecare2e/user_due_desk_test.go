@@ -235,6 +235,7 @@ func (self *dueStack) openDesk(ctx context.Context, t testing.TB, executable str
 		t.Fatal(err)
 	}
 	desk.harness.SetHost(userModelTerminalWorkspace(desk.workspace))
+	desk.workspace = desk.harness.WorkspaceParentForTest()
 
 	home := t.TempDir()
 	desk.daemon, err = sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: self.settings.Instance, Home: home, StateDirectory: home,

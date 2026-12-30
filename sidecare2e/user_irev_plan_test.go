@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,9 @@ type userReviewCompanies struct {
 	code, browser *computetest.FakePlanIssuer
 	grok, chat    *computetest.FakePlanApi
 	name          string
-	// The efforts the signed definition names for ChatGPT's models, whose list says none; nil for none.
+	// what the signed definition says of every model of OpenAI's, whose list gives a name alone
+	chatDefaults sidecar.PlanModelDefaults
+	// the efforts it names where the case gives its models none; nil for the first model's own
 	chatEfforts []string
 }
 
@@ -67,7 +70,25 @@ func newUserPlanCompanies(t testing.TB, world *directComputeWorld, models func(c
 	}
 	people.code, people.grok = issuer(computetest.FakePlanGrok, nil)
 	people.browser, people.chat = issuer(computetest.FakePlanChatGpt, people.code)
+	people.chatDefaults = userPlanChatDefaults(models(computetest.FakePlanChatGpt))
 	return people
+}
+
+// What holds for all the models the person is offered: the least window, and the efforts of the first of them.
+func userPlanChatDefaults(models []computetest.FakePlanModel) sidecar.PlanModelDefaults {
+	defaults := sidecar.PlanModelDefaults{ContextWindow: 65536, MaxOutput: 4096}
+	offered := slices.DeleteFunc(slices.Clone(models), func(model computetest.FakePlanModel) bool { return !model.Visible })
+	for index, model := range offered {
+		if index == 0 || model.ContextWindow < defaults.ContextWindow {
+			defaults.ContextWindow = model.ContextWindow
+		}
+	}
+	if 0 < len(offered) {
+		for _, effort := range offered[0].Efforts {
+			defaults.Efforts = append(defaults.Efforts, sidecar.InferEffort(effort))
+		}
+	}
+	return defaults
 }
 
 // Give each issuer its own disclosure and exact case-sensitive maker
@@ -131,9 +152,12 @@ func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorl
 		}
 		if id == sidecar.PlanIdChatGpt {
 			// its list names no windows and no efforts
-			defaults := map[string]any{"context_window": 65536, "max_output": 4096}
+			defaults := self.chatDefaults
 			if 0 < len(self.chatEfforts) {
-				defaults["efforts"] = self.chatEfforts
+				defaults.Efforts = nil
+				for _, effort := range self.chatEfforts {
+					defaults.Efforts = append(defaults.Efforts, sidecar.InferEffort(effort))
+				}
 			}
 			line["model_defaults"] = defaults
 		}
@@ -426,7 +450,7 @@ func runUserReviewFamilies(t *testing.T, closing *caseClose, directory string, q
 
 		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
 		const name, held = "april-inventory", irevTeeCost
-		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
+		if _, err := beginUserChat(ctx, t, desk.view, fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
 			t.Fatalf("open Dana's agent with its mentor: %v", err)
 		}
 		everything := append([]string{mentor, "chatgpt-judge-off", userPolicyTee}, irevTeeOthers...)

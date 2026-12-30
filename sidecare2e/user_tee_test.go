@@ -39,7 +39,8 @@ var teePlacementPhrases []byte
 // world". In English no prohibited phrase is part of that, as in Arabic and
 // Chinese one is.
 var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方",
-	// UI-170's line on the VPN: the person is anywhere, and hidden from the sites
+	// UI-170's line on the VPN, which the owner chose (DESIGN-UI Q-UI-157): the person is anywhere, and hidden from the
+	// sites, whatever runs a model
 	"the sites you visit, anywhere in the world", "los sitios que visitas, en cualquier parte del mundo", "которые вы посещаете, кто вы, в любой точке мира",
 	"vor den Websites, die du besuchst, verbirgt, wer du bist, überall auf der Welt", "وتخفي هويتك عن المواقع التي تزورها، في أي مكان في العالم"}
 
@@ -442,6 +443,7 @@ func TestTeeLatePlacementClaims(t *testing.T) {
 	}
 	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", teeOtherPhrases[0] + "، في أي مكان في العالم.", teeOtherPhrases[1] + "，世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where.",
 		// the line on the VPN allows neither a claim beside it nor its own end alone
+		teeOtherPhrases[2] + ". Models run anywhere in the world.",
 		teeOtherPhrases[5] + ". Modelle laufen überall auf der Welt.", "wer du bist, überall auf der Welt", teeOtherPhrases[6] + ". تعمل النماذج في أي مكان في العالم.", "المواقع التي تزورها، في أي مكان في العالم"} {
 		if err := teeCheckWords(phrases, text); err == nil {
 			t.Errorf("accepted %q", text)

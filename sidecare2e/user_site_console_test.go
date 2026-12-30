@@ -111,8 +111,9 @@ type site5RecordView struct {
 }
 
 // SITE-5. Ben signs in on ur.io, his phone admits the browser, and he reads the team: its people and roles, its rules,
-// its directory, its drops and a record Cleo shared. He approves another browser of his on the page, as his phone
-// would. Cleo's browser only reads. Ana removes Ben's browser while the page is open.
+// its directory, its drops and a record Cleo shared. He approves his new computer on the page, as his phone would, and his
+// phone admits another browser of his (TestE2eUserSite5OtherBrowser). Cleo's browser only reads. Ana removes Ben's browser
+// while the page is open.
 func TestE2eUserSite5(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-5", "node")
 	closing := newCaseClose(t, "SITE-5", nil)
@@ -151,10 +152,9 @@ func TestE2eUserSite5(t *testing.T) {
 			t.Fatalf("a browser nobody admitted reads the team: %s", view.raw)
 		}
 		console.Enroll(ctx, t, "team")
+		// the team's record says that this device of his runs in a browser (owner decision 1436)
 		benPage := approveSite5(ctx, t, console, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
-		// a full device of his, marked as one that runs in a browser (owner decision 1436)
-		browser := uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER)
-		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, browser)
+		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER))
 
 		// he reads the team there, though one call of his browser to the vault host is refused, or its answer lost
 		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: benSettings.Name, Service: "evs"})
@@ -198,15 +198,21 @@ func TestE2eUserSite5(t *testing.T) {
 			t.Error("a request the page refused moved the team's log")
 		}
 
-		// what his phone may approve, the page may: Ben admits his new laptop on it, and his other browser on the phone
-		benLaptop := team.approveOnPage(ctx, t, console)
-		team.requireDevice(ctx, t, benLaptop, team.ben, benPage, 0)
+		// what his phone may approve, the page may: Ben admits his new computer on it
+		benComputer := team.approveOnPage(ctx, t, console)
+		team.requireDevice(ctx, t, benComputer, team.ben, benPage, 0)
+
+		// his other browser waits, which no page looks at by itself, and his phone admits it
 		other := newSitePage(ctx, t, world, secondSettings)
 		signInSite5(ctx, t, other, team.ben, sidecar.Id(team.NetworkId))
 		other.Open(ctx, t, "team")
 		other.Enroll(ctx, t, "team")
+		waiting := other.awaitNumber(ctx, t, "team")
+		if reply := console.Request(ctx, t, "team", "browser_admission_preview", map[string]any{"target_sidecar_id": waiting.SidecarId, "member_device": true}); reply.Ok {
+			t.Errorf("the page looks at a waiting browser by itself: %s", reply.raw)
+		}
 		otherPage := approveSite5(ctx, t, other, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
-		team.requireDevice(ctx, t, otherPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, browser)
+		team.requireDevice(ctx, t, otherPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER))
 
 		// Cleo's browser blocks storage. The page says it cannot open, and opens once she allows it. Her phone then admits
 		// it to read alone
@@ -287,18 +293,18 @@ func TestE2eUserSite5(t *testing.T) {
 		names := map[sidecar.Id]string{
 			team.ana.Sidecar().Identity().SidecarId: "ana's computer", team.anaPhone.app.Core().Identity().SidecarId: "ana's phone",
 			team.ben.phone.Sidecar().Identity().SidecarId: "ben's phone", team.cleo.phone.Sidecar().Identity().SidecarId: "cleo's phone",
-			benPage: benSettings.Name, benLaptop: "ben's laptop", otherPage: secondSettings.Name, cleoPage: cleoSettings.Name,
-			changedPage: "cleo's changed page",
+			benPage: benSettings.Name, benComputer: "ben's new computer", otherPage: secondSettings.Name, cleoPage: cleoSettings.Name, changedPage: "cleo's changed page",
 		}
 		statements := holdSiteNetwork(closing, team.T3Network, team.ana.Follower().Client(), names)
 		for _, signed := range [][2]string{
 			{"repo_create(directory)", "by ana's computer"}, {"repo_create(team_record)", "by ana's computer"}, {"member_admit", "by ana's computer"},
-			// Ben's phone is in before he is an Admin (join)
+			// Ben's phone, his first device, comes in by his invite before he is an admin (owner decision 1126)
 			{"sidecar_admit", "by ana's computer"}, {"admin_set", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
 			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},
-			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"},
-			{"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
+			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"},
+			// his new computer: only a browser's admission is confirmed as well
+			{"sidecar_admit", "by ben's browser"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
 			{"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"}, {"sidecar_revoke", "by cleo's changed page"},
 			{"sidecar_revoke", "by ana's phone"}, {"sidecar_revoke", "by cleo's browser"},
 		} {
@@ -506,73 +512,72 @@ func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string,
 	return target
 }
 
-// Ben admits his new laptop on his browser's page. The page shows the laptop's own number, and only has the key origin ask
-// him: his press on its sheet, which says that very card, lets the laptop in, and to that number alone (owner decision
-// 1441). No script of ur.io's admits anything by itself.
+// Ben admits his new computer on the page, whose card for it has the number that the computer shows. His yes is to that
+// number alone, and it is the key origin's sheet that asks him for it (owner decision 1441). Answers the computer's id.
 func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage) sidecar.Id {
 	t.Helper()
-	devices, err := self.EnrollMemberDevices(ctx, self.ben.WorldTeamMember, 1, "ben-laptop")
+	devices, err := self.EnrollMemberDevices(ctx, self.ben.WorldTeamMember, 1, "ben-computer")
 	if err != nil {
 		t.Fatal(err)
 	}
+	computer := devices[0].Sidecar()
+	target := computer.Identity().SidecarId
+	// it takes the log that it is shown for the team's, and its number says which that is
 	anchor, err := self.ana.Sidecar().Anchor()
 	if err != nil {
 		t.Fatal(err)
 	}
-	laptop := devices[0].Sidecar()
-	if err := laptop.TrustFirstUse(anchor.GenesisSha256); err != nil {
+	if err := computer.TrustFirstUse(anchor.GenesisSha256); err != nil {
 		t.Fatal(err)
 	}
-	number, err := laptop.SafetyNumber()
+	number, err := computer.SafetyNumber()
 	if err != nil {
-		t.Fatalf("Ben's laptop shows no number to compare: %v", err)
+		t.Fatalf("Ben's computer shows no number: %v", err)
 	}
-	target := laptop.Identity().SidecarId
-	var card *sitePageApproval
-	if err := console.await(ctx, func() bool {
-		items := console.Approvals(ctx, t, "team")
-		if index := slices.IndexFunc(items, func(item *sitePageApproval) bool {
-			return item.Kind == sidecar.SidecarApprovalAdmission && item.SidecarId == target.String()
-		}); 0 <= index {
-			card = items[index]
-		}
-		return card != nil
-	}); err != nil {
-		t.Fatalf("Ben's page does not ask about his laptop: %v\n%s", err, console.diagnosis())
-	}
+	card := console.awaitApproval(ctx, t, "team", "card for Ben's computer", func(item *sitePageApproval) bool {
+		return item.Kind == sidecar.SidecarApprovalAdmission && item.SidecarId == target.String()
+	})
 	if card.MemberId != self.ben.MemberId.String() || card.SafetyNumber != sidecar.FormatSafetyNumber(number) || card.Confirmation == "" ||
 		!slices.Contains(card.Decisions, sidecar.SidecarDecisionApprove) {
-		t.Fatalf("Ben's page shows %+v, and his laptop %q", card, sidecar.FormatSafetyNumber(number))
+		t.Fatalf("Ben's page shows %+v for his computer, which shows %s", card, sidecar.FormatSafetyNumber(number))
 	}
 	before := self.pin(ctx, t)
+	// no script of ur.io's admits anything by itself
 	for _, operation := range []string{"browser_admission_preview", "browser_admission_confirm", "presence_enroll"} {
 		if reply := console.Request(ctx, t, "team", operation, map[string]any{"target_sidecar_id": target.String(), "member_device": true}); reply.Ok || reply.Code != "refused" {
 			t.Errorf("a script of ur.io's got %s from the key origin: %s", operation, reply.raw)
 		}
 	}
-	if reply := console.Call(ctx, t, "team", "decideApproval", map[string]any{"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove,
-		"confirmation": strings.Repeat("0", len(card.Confirmation)), "safetyNumber": card.SafetyNumber}); reply.Ok {
-		t.Errorf("the page admitted a device on a confirmation of no card: %s", reply.raw)
+	confirm := func(number string, confirmation string) *sitePageReply {
+		return console.Press(ctx, t, "team", "decideApproval", []string{sitePageDecisionButtons[sidecar.SidecarDecisionApprove]}, map[string]any{
+			"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove, "safetyNumber": number, "confirmation": confirmation})
 	}
-	for what, number := range map[string]string{"another number": strings.Repeat("0", len(card.SafetyNumber)), "no number": ""} {
-		reply, sheet := console.CallAsked(ctx, t, "team", "decideApproval", map[string]any{"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove,
-			"confirmation": card.Confirmation, "safetyNumber": number}, "", func(sheet *sitePageSheet) {
-			if sheet.Args.Approval == nil || sheet.Args.Approval.SafetyNumber != card.SafetyNumber {
-				t.Errorf("the sheet about %s shows %+v", what, sheet.Args)
-			}
-		})
-		if reply.Ok || sheet.Outcome != "refused" {
-			t.Errorf("the page admitted a device on %s: %s, %s", what, reply.raw, sheet.Outcome)
+	for what, refused := range map[string]*sitePageReply{
+		"another number":             confirm(strings.Repeat("0", len(card.SafetyNumber)), card.Confirmation),
+		"a confirmation of no card":  confirm(card.SafetyNumber, strings.Repeat("0", len(card.Confirmation))),
+		"a card with no safe number": confirm("", card.Confirmation),
+	} {
+		if refused.Ok {
+			t.Errorf("the page admitted a computer on %s: %s", what, refused.raw)
 		}
 	}
 	if after := self.pin(ctx, t); !proto.Equal(before, after) {
 		t.Error("an approval the page refused moved the team's log")
 	}
-	console.Decide(ctx, t, "team", card, sidecar.SidecarDecisionApprove, nil)
-	if err := self.Follow(ctx, devices); err != nil {
-		t.Fatalf("Ben's laptop after his yes on the page: %v", err)
+	if reply := confirm(card.SafetyNumber, card.Confirmation); !reply.Ok || !strings.Contains(sitePageDigits(reply.read()), sitePageDigits(card.SafetyNumber)) {
+		t.Fatalf("Ben's yes on the page: %s\n%s", reply.raw, console.diagnosis())
+	}
+	if err := self.FollowMemberDevice(ctx, self.ben.WorldTeamMember, devices[0]); err != nil {
+		t.Fatalf("Ben's computer after his yes: %v", err)
 	}
 	return target
+}
+
+// What SITE-5 asks of the page beside its new computer (DESIGN-UI TM3, owner decision 1476): Ben's other browser let in on it.
+func TestE2eUserSite5OtherBrowser(t *testing.T) {
+	t.Skip("not run: ur.io has no way to a browser that waits. api's core answer names none (model/sidecar_member_devices_model.go), the group " +
+		"that lists one and opens its request is not built for a page (sdk's sidecar_waiting_devices_view_controller.go), and no sheet of the key " +
+		"origin asks for browser_admission_preview (mmm's sidecar.ur.io/v1/loader.js)")
 }
 
 // The team's log as Ana's computer verified it now.
@@ -1070,6 +1075,10 @@ func requireSite5Unverified(ctx context.Context, t testing.TB, team *site5Team) 
 	name := filepath.Join(folder, "sidecar.wasm")
 	build, err := os.ReadFile(name)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// a new file, since the staged one is a link to the input
+	if err := os.Remove(name); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(name, append(build, 0), 0o600); err != nil {

@@ -474,7 +474,7 @@ func awaitUserTeam1Number(ctx context.Context, t testing.TB, app *sdk.Sidecar, a
 		if snapshot.DeviceId == sdk.SidecarTeamAskIn {
 			return false, errors.New(device + " is in the team before anybody answered")
 		}
-		return snapshot.DeviceId == sdk.SidecarTeamAskWaits, fmt.Errorf("the page says %q, %+v", snapshot.DeviceId, snapshot.Read)
+		return snapshot.DeviceId == sdk.SidecarTeamAskWaits && snapshot.SafetyNumber.Len() == 12, fmt.Errorf("the page says %q, %+v", snapshot.DeviceId, snapshot.Read)
 	})
 	number := ""
 	userRecoveryWait(ctx, t, "the number "+device+" shows while it waits", func() (bool, error) {

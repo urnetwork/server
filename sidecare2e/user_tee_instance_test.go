@@ -67,9 +67,10 @@ func (self *userTeeWorld) refusalCount(status int) int {
 	return count
 }
 
-// Whether every script was taken and no call found none: the app made the calls the case names and no other, and gave up
-// canceledCount of them before an answer, which the seller sees where no broker reads on. It refused none but for a machine's room,
-// and goneCount for a machine it had taken down.
+// Whether every script was taken and no call found none: the app made the calls the case names and no other, and
+// canceledCount of them were broken off before an answer. One the app gives up, as it does a hedge's loser, isn't: the
+// broker reads it on (owner decision 1283). The seller refused none but for a machine's room, and goneCount for a machine
+// it had taken down.
 func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 	self.t.Helper()
 	if remaining := self.seller.service.Remaining(); remaining != 0 {
@@ -84,7 +85,7 @@ func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 		}
 	}
 	if canceled != canceledCount {
-		self.t.Fatalf("the app gave up %d calls, wanted %d", canceled, canceledCount)
+		self.t.Fatalf("%d calls were broken off at the seller, wanted %d", canceled, canceledCount)
 	}
 	if gone := self.refusalCount(http.StatusNotFound); gone != self.goneCount {
 		self.t.Fatalf("%d calls went to a machine the seller had taken down, wanted %d", gone, self.goneCount)
@@ -278,14 +279,13 @@ func runUserTee1(t *testing.T, streams bool) {
 		// second is asked too.
 		first, second := service.Instance(pair.First.InstanceId), service.Instance(pair.Second.InstanceId)
 		base = len(service.Calls())
-		loser := base
-		first.SetFirstToken(time.Hour)
-		opened := make(chan struct{})
-		world.scriptTurn(&computetest.FakeTeeTurn{Text: "Too late.", OnOpen: func([]byte) { close(opened) }})
+		stall := computetest.NewScriptedStall(0)
+		defer stall.Release()
+		world.scriptTurn(&computetest.FakeTeeTurn{Text: "Too late.", Stall: stall})
 		world.script("The second answers.")
 		after := agent.send("Is the book ready?")
 		select {
-		case <-opened:
+		case <-stall.Reached():
 		case <-ctx.Done():
 			world.t.Fatal("the kept instance never opened the call")
 		}
@@ -298,7 +298,13 @@ func runUserTee1(t *testing.T, streams bool) {
 		if kept := agent.requirePair(); *kept != *pair {
 			world.t.Fatalf("a hedge changed the run's pair: %+v, then %+v", pair, kept)
 		}
-		first.SetFirstToken(0)
+		// Her app gave up the call at the kept instance, but a call that was sent costs what is made of it, so the broker
+		// still waits for its answer (owner decision 1283). The answer comes now: no record holds it, and she pays for it.
+		stall.Release()
+		awaitPassiveVaultT3(world.t, ctx, "the answer to the call her app gave up", func(context.Context) (bool, error) {
+			return service.Calls()[base].Usage != nil, nil
+		})
+		world.givenUp = append(world.givenUp, calls[0].InvocationId)
 
 		// The kept instance is full: the call moves to the second, which the run then keeps.
 		refusals := world.refusalCount(http.StatusTooManyRequests)
@@ -395,7 +401,6 @@ func runUserTee1(t *testing.T, streams bool) {
 			world.t.Fatalf("the seller answered %d calls that a machine is gone and served %d", gone, len(service.Calls())-base)
 		}
 		world.reached("the machine taken down")
-		// her device left the hedge's loser, and the broker reads on for what was made of it: the seller sees nobody go
 		world.requireScriptSpent(0)
 
 		runInstances := map[string]bool{}
@@ -408,12 +413,6 @@ func runUserTee1(t *testing.T, streams bool) {
 			replaced.First.InstanceId: true}); !maps.Equal(runInstances, kept) {
 			world.t.Fatalf("the record names machines %v for the run, which kept %v", runInstances, kept)
 		}
-		// the hour of the hedge's loser passes at the seller, by whose clock it waits, and it answers: she pays for that
-		// copy too
-		world.seller.clock.Advance(time.Hour)
-		awaitPassiveVaultT3(world.t, ctx, "the end of the hedge's loser", func(context.Context) (bool, error) {
-			return service.Calls()[loser].Usage != nil, nil
-		})
 		// the broker's recovery comes round to the refused calls
 		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)
@@ -422,14 +421,14 @@ func runUserTee1(t *testing.T, streams bool) {
 	})
 }
 
-// The other devices of people read between them every call the seller answered, each naming the machine that served it.
-// The answer is the calls as they read them.
+// The other devices of people read between them every call the seller answered, but those an app had given up, each naming
+// the machine that served it. The answer is the calls as they read them.
 func (self *userTeeWorld) requireServedRecorded(ctx context.Context, people ...*userTeePerson) []*userTeeModelCall {
 	t, service := self.t, self.seller.service
 	t.Helper()
 	served, recorded := map[string]int{}, map[string]int{}
 	for _, call := range service.Calls() {
-		if call.Usage != nil {
+		if call.Usage != nil && !slices.Contains(self.givenUp, call.InvocationId) {
 			served[call.InstanceId] += 1
 		}
 	}

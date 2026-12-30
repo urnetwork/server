@@ -306,6 +306,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			t.Fatal(err)
 		}
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
+		desk.folder = desk.harness.WorkspaceParentForTest()
 		if settings.Approvals {
 			// no policy document: only the implicit one lets a person's phone attach to their laptop (QD-1417)
 			if desk.gate, err = world.InstallApprovalGate(ctx, owner); err != nil {

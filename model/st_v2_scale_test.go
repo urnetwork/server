@@ -6,7 +6,8 @@
 // commit window, so each input here has a share of that hour. Wall time and
 // peak memory of each phase are logged; v1's per-provider cost is measured on
 // a sample and extrapolated. Run with -tags scale in its own release-gate
-// shard.
+// shard: sn's scripts/test-release-1.0-local.sh runs every TestStV2Scale of
+// this package and of controller.
 package model
 
 import (

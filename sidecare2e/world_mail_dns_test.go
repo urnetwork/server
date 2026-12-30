@@ -188,8 +188,8 @@ type worldDnssec struct {
 	settings *worldDnssecSettings
 	// the world's root, canonical with its final dot
 	root string
-	// over zones, and each parent's childDs, once the world runs
-	stateLock sync.RWMutex
+	// over zones, and each parent's childDs, once the world runs; shared by a copy, as the zones are
+	stateLock *sync.RWMutex
 	// by name, canonical with its final dot
 	zones map[string]*worldDnssecZone
 	// the DNS root's DS: what a validator anchors at
@@ -240,6 +240,7 @@ func newWorldDnssec(world *World, settings *worldDnssecSettings) (*worldDnssec, 
 		world:        world,
 		settings:     settings,
 		root:         root,
+		stateLock:    &sync.RWMutex{},
 		zones:        map[string]*worldDnssecZone{},
 		tcpExchanges: make(chan struct{}, tcpExchangeCount),
 		attached:     &worldDnsAttached{},

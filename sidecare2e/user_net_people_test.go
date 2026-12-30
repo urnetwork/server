@@ -515,9 +515,10 @@ func userNetFreePort(t testing.TB) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// The request a waiting `ur` command names. It says "on this computer or another" where its daemon doesn't list the
-// request yet.
-var userNetPendingLine = regexp.MustCompile(`approval pending: run ur approve ([0-9a-f-]{36}) on (?:another approval-capable device|this computer or another device that can approve it); waiting`)
+// The request a waiting `ur` command names, and where the person approves it: the command tries this computer's own
+// unlock first (owner decision 1151), which these computers can't ask for. It says "on this computer or another" where its
+// daemon doesn't list the request yet.
+var userNetPendingLine = regexp.MustCompile(`approval pending: run ur approve ([0-9a-f-]{36}) on (?:this computer|another approval-capable device|this computer or another device that can approve it); waiting`)
 
 // Waits until a command says it waits for a person, and answers the request it names.
 func awaitUserNetPending(t testing.TB, terminal *userVariantTerminal) string {

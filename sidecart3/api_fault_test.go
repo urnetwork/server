@@ -78,12 +78,19 @@ func TestAFaultMeetsTheRequestsItNames(t *testing.T) {
 	}
 	connect.AssertEqual(t, lost.Stop(), 1)
 
+	away, servedCount := add(T3ApiFault{Service: "evs", PathPrefix: "/push", Unreachable: true, Count: 1}), len(servedPaths)
+	_, err := send(push)
+	if dial := (*net.OpError)(nil); !errors.As(err, &dial) || dial.Op != "dial" || len(servedPaths) != servedCount {
+		t.Fatalf("a service with no route to it came back as %v and served %d requests", err, len(servedPaths)-servedCount)
+	}
+	connect.AssertEqual(t, away.Stop(), 1)
+
 	unmet := add(T3ApiFault{Service: "evs", PathPrefix: "/push", Status: http.StatusServiceUnavailable})
 	connect.AssertEqual(t, unmet.Stop(), 0)
 	if status, err := send(push); err != nil || status != http.StatusOK {
 		t.Fatalf("a request past the fault's end: %d %v", status, err)
 	}
-	for _, wrong := range []T3ApiFault{{Status: 200}, {Nth: -1}, {Service: "nowhere"}} {
+	for _, wrong := range []T3ApiFault{{Status: 200}, {Nth: -1}, {Service: "nowhere"}, {Status: 503, Unreachable: true}} {
 		if _, err := api.AddFault(wrong); err == nil {
 			t.Fatalf("a fault that cannot act was taken: %+v", wrong)
 		}

@@ -209,7 +209,9 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 	self.runOut(ctx, t, self.waits.start(ctx, t, "K-21", "read-guide"))
 	self.runOut(ctx, t, self.waits.start(ctx, t, "K-24", "await-guide"))
 	userProgramIdle(ctx, t, agent)
-	link.set(false, 0)
+	if refused, _ := link.set(false, 0); refused == 0 {
+		t.Fatal("the laptop asked the store for nothing while it was away")
+	}
 	self.clock.Advance(self.harness.Settings().StoreRetryInterval)
 	if end := self.waits.end(ctx, t, store); end.Ended != sidecar.HarnessWaitDone {
 		t.Fatalf("the store's return ended its wait as %s", end.Ended)

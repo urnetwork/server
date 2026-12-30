@@ -62,6 +62,8 @@ type userTool3Models struct {
 	seller   *directComputeWorld
 	attested *userTool3Attested
 	desk     *userToolDesk
+	// What a device that reaches the models has, nil for Sam's desk of TOOL-3.
+	caller func(args *sidecar.EnrolledDirectInferTestArgs)
 }
 
 // The seller lists its model with the room and the tools an agent needs, and
@@ -77,6 +79,10 @@ func (self *userTool3Models) extension() *directComputeExtension {
 			model.ContextWindow, model.MaxOutput, model.Tools = parSellerWindow, parSellerOutput, true
 		},
 		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
+			if self.caller != nil {
+				self.caller(args)
+				return
+			}
 			args.Settlement, args.SettleAtBroker = nil, true
 			args.TeePath, args.Engine, args.Manifest = self.attested, self.desk.model, self.desk.model.Manifest()
 		},

@@ -114,6 +114,7 @@ func runScrubDesk(t *testing.T, scrub *scrubDesk, args *safeDeskArgs, run func(t
 			}
 			scrub.workspaces[computer] = t.TempDir()
 			harness.SetHost(userBotFileWorkspace(scrub.workspaces[computer]))
+			scrub.workspaces[computer] = harness.WorkspaceParentForTest()
 		}
 		run(t, ctx, scrub)
 	})

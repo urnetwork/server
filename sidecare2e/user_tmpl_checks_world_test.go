@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,23 +93,25 @@ type tmplChecksWorld struct {
 type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
+	// What Dana is to be told of a schedule, the first failure in a row or its pause, which comes beside the run's own end
+	// and before or after it (owner decision 1256).
+	tells []sidecar.ProgramScheduleNotice
 	// What the installs of the test's own host came to, apart from the runs that came due.
-	installs []sidecar.ProgramScheduleNotice
-	// What Dana is told of them, once a run of failures or a pause (owner decision 1256): of a run, never its end.
-	tells     []sidecar.ProgramScheduleNotice
+	installs  []sidecar.ProgramScheduleNotice
 	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
 
-// Keeps a notice with the installs or with the runs, and wakes who waits for one.
+// Keeps a notice with the installs, with what Dana is told or with the runs, and wakes who waits for one.
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if notice.Tell != "" {
+	switch {
+	case notice.Tell != "":
 		self.tells = append(self.tells, notice)
-	} else if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
+	case notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err):
 		self.installs = append(self.installs, notice)
-	} else {
+	default:
 		self.notices = append(self.notices, notice)
 	}
 	select {
@@ -123,6 +126,9 @@ func (self *tmplChecksReports) words() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
+	for _, notice := range self.tells {
+		words = append(words, fmt.Sprintf("%s: Dana is told %s of the run due %s, %s", notice.ScheduleId, notice.Tell, notice.Result.Due.UTC(), notice.Result.Reason))
+	}
 	for _, notice := range slices.Concat(self.installs, self.notices) {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
 		if result := notice.Result.Template; result != nil {
@@ -132,9 +138,6 @@ func (self *tmplChecksReports) words() (string, bool) {
 			}
 		}
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
-	}
-	for _, notice := range self.tells {
-		words = append(words, fmt.Sprintf("%s: Dana is told %s of run %s, %s", notice.ScheduleId, notice.Tell, notice.Result.RunId, notice.Result.Reason))
 	}
 	return strings.Join(words, "\n"), refused
 }
@@ -172,27 +175,33 @@ func tmplCauses(err error) string {
 func (self *tmplChecksReports) forget() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.notices = nil
+	self.notices, self.tells = nil, nil
 }
 
-// Waits until build1 reports that a time of schedule ended with nothing run, since no approval covers it as it is now, which
-// pauses the schedule (owner decision 1256).
-func (self *tmplChecksReports) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
+// Waits until build1 reports that schedule's due run ended before it began and that the schedule paused, since the
+// program changed after its approval (DESIGN-COMPUTE 29.10, Appendix K's K-85; owner decision 1256), and until Dana is to
+// be told of the pause.
+func (self *tmplChecksReports) awaitUncovered(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
-	refused := func() bool {
+	uncovered := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
+		paused := func(notice sidecar.ProgramScheduleNotice) bool {
 			return notice.ScheduleId == schedule && notice.Result.Outcome == sidecar.ProgramScheduleStopped && notice.Result.Paused &&
-				notice.Result.Reason == sidecar.ProgramScheduleReasonApproval && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+				notice.Result.Reason == sidecar.ProgramScheduleReasonApproval
+		}
+		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
+			return paused(notice) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+		}) && slices.ContainsFunc(self.tells, func(notice sidecar.ProgramScheduleNotice) bool {
+			return paused(notice) && notice.Tell == sidecar.ProgramFinishReasonSchedulePaused
 		})
 	}
-	for !refused() {
+	for !uncovered() {
 		select {
 		case <-self.noticed:
 		case <-ctx.Done():
 			words, _ := self.words()
-			t.Fatalf("build1 never refused %s: %v\n%s", schedule, ctx.Err(), words)
+			t.Fatalf("build1 never paused %s for the approval that its program's change needs: %v\n%s", schedule, ctx.Err(), words)
 		}
 	}
 }
@@ -273,6 +282,8 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		}
 		awaitWorldRepoKeys(t, ctx, world, self.network, self.vault)
 		laptop, phone := self.network.Owner(), self.network.Clients[1]
+		// what Dana signs in to on the laptop is sealed to its own key
+		awaitPassiveVaultT3(t, ctx, "gkm to take the laptop's ReaderKey", func(context.Context) (bool, error) { return laptop.HoldsReaderKey(), nil })
 		if _, err := phone.Follower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
@@ -290,14 +301,38 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 			}
 		}
 		self.addRunner(ctx, t)
+		started := time.Now()
 		body(ctx, t, self)
+		self.tellHostAsked(t, time.Since(started))
 	})
+}
+
+// Says how often the case asked the git host's API while its body ran for elapsed, what for, how many that would be in an
+// hour, and how much of it the host counts against a person's hourly limit (it answers 304 to the rest,
+// oauth_service_held.go). The host's own log has the world's clock, which says nothing of the pace.
+func (self *tmplChecksWorld) tellHostAsked(t testing.TB, elapsed time.Duration) {
+	t.Helper()
+	asked, all, counted := map[string]int{}, 0, 0
+	for _, request := range self.git.Requests() {
+		if strings.HasPrefix(request.Operation, "git.") || request.Token == "" {
+			// git's own protocol and a public page have no such limit
+			continue
+		}
+		asked[request.Operation]++
+		all++
+		if request.Status != http.StatusNotModified {
+			counted++
+		}
+	}
+	hourly := func(count int) int { return int(float64(count) / elapsed.Hours()) }
+	t.Logf("the git host was asked %d times in %s, %d an hour, and counts %d of them, %d an hour, over %d calls of the models: %v", all, elapsed.Round(time.Second), hourly(all), counted, hourly(counted), len(self.model.Calls()), asked)
 }
 
 // The schedules and their runs alone move: the world gives each device the servers' time, which its signed writes and
 // proofs are held to.
 func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
+	nameEnclaveProvider(settings)
 	settings.Harness.SetClockForTest(self.calendar)
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	settings.Program.ScheduleReadRetryInterval = tmplFaultAgain

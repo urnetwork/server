@@ -16,8 +16,14 @@ package mcp
 // with the catalog's definition only where config/<env>/mcp.yml's catalog
 // gate is on. With the gate off the hosted MCP's list stays as it was.
 //
+// A curated store's client is told how many purchases a day had and nothing
+// about them: what was sold, for how much and in which settlement is a price
+// and an x402 term, which no result shows it (listing_safe.go; §51.25,
+// R-AG-22, D-AG-28). What its usage was charged stays, since that bills the
+// network's balance and is nothing to pay.
+//
 // usageToolDefinition is the same row's definition, for this package's tests;
-// a listing-safe client's description names no payment (listing_safe.go).
+// a listing-safe client's description names no payment.
 
 import (
 	"bytes"
@@ -48,7 +54,7 @@ const usageToolTitle = "Usage per key per day"
 const usageToolDescription = "Usage per agent key per UTC day, counts only: bytes through its proxies and exits, enclave hours, model calls and their charges, searches, and purchases with their x402 settlement ids. Never sites, destinations, content, DNS queries or IP addresses."
 
 // The same, for a listing-safe client: no payment named.
-const usageToolListingSafeDescription = "Usage per agent key per UTC day, counts only: bytes through its proxies and exits, enclave hours, model calls and their charges, searches, and purchases. Never sites, destinations, content, DNS queries or IP addresses."
+const usageToolListingSafeDescription = "Usage per agent key per UTC day, counts only: bytes through its proxies and exits, enclave hours, model calls and their charges, searches, and the number of purchases. Never sites, destinations, content, DNS queries or IP addresses."
 
 // client-facing tool errors. Internal detail is logged, not sent.
 const (
@@ -66,16 +72,17 @@ const (
 // One key's UTC day, as the tool answers it: ids as strings, counts and
 // amounts only.
 type UsageDay struct {
-	Key           string           `json:"key"`
-	Day           string           `json:"day"`
-	ByteCount     int64            `json:"byte_count"`
-	EnclaveHours  float64          `json:"enclave_hours"`
-	ModelCalls    int64            `json:"model_calls"`
-	ChargeUsd     float64          `json:"charge_usd"`
-	Searches      int64            `json:"searches"`
-	PurchaseCount int64            `json:"purchase_count"`
-	PurchaseUsd   float64          `json:"purchase_usd"`
-	Purchases     []*UsagePurchase `json:"purchases,omitempty"`
+	Key           string  `json:"key"`
+	Day           string  `json:"day"`
+	ByteCount     int64   `json:"byte_count"`
+	EnclaveHours  float64 `json:"enclave_hours"`
+	ModelCalls    int64   `json:"model_calls"`
+	ChargeUsd     float64 `json:"charge_usd"`
+	Searches      int64   `json:"searches"`
+	PurchaseCount int64   `json:"purchase_count"`
+	// neither is there for a listing-safe client
+	PurchaseUsd *float64         `json:"purchase_usd,omitempty"`
+	Purchases   []*UsagePurchase `json:"purchases,omitempty"`
 }
 
 // One purchase of the day, by its settlement id.
@@ -92,7 +99,9 @@ type UsageResult struct {
 	Days []*UsageDay `json:"days"`
 }
 
-func usageResultOf(result *model.GetApiKeyUsageResult) *UsageResult {
+// The tool's answer of result: for a listing-safe client the purchases are
+// counted, and nothing else is said of them.
+func usageResultOf(result *model.GetApiKeyUsageResult, listingSafe bool) *UsageResult {
 	out := &UsageResult{
 		From: result.From,
 		To:   result.To,
@@ -108,14 +117,16 @@ func usageResultOf(result *model.GetApiKeyUsageResult) *UsageResult {
 			ChargeUsd:     day.ChargeUsd,
 			Searches:      day.Searches,
 			PurchaseCount: day.PurchaseCount,
-			PurchaseUsd:   day.PurchaseUsd,
 		}
-		for _, purchase := range day.Purchases {
-			usageDay.Purchases = append(usageDay.Purchases, &UsagePurchase{
-				TransactionId: purchase.TransactionId,
-				SkuId:         purchase.SkuId,
-				AmountUsd:     purchase.AmountUsd,
-			})
+		if !listingSafe {
+			usageDay.PurchaseUsd = &day.PurchaseUsd
+			for _, purchase := range day.Purchases {
+				usageDay.Purchases = append(usageDay.Purchases, &UsagePurchase{
+					TransactionId: purchase.TransactionId,
+					SkuId:         purchase.SkuId,
+					AmountUsd:     purchase.AmountUsd,
+				})
+			}
 		}
 		out.Days = append(out.Days, usageDay)
 	}
@@ -246,7 +257,7 @@ func usageTool(ctx context.Context, req *mcpsdk.CallToolRequest, args UsageArgs)
 		return usageErrorResult(result.Error.Message), nil, nil
 	}
 
-	out := usageResultOf(result)
+	out := usageResultOf(result, listingSafeContext(ctx))
 	text := MsgUsageFoundNoDays
 	if 0 < len(out.Days) {
 		text = fmt.Sprintf(MsgUsageFoundDays, len(out.Days))

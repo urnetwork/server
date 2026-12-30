@@ -22,6 +22,8 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -162,6 +164,10 @@ func requireUserHome10Passed(t testing.TB, world *userVariantWorld) {
 		}
 		if call.Service == "sockets" && strings.HasPrefix(call.Path, "/socket/find") && call.Status == http.StatusOK {
 			finds += 1
+		}
+		if call.Service == "api" && call.Path == "/sidecar/let-in" {
+			// no gate: a computer that came by an auth key says that it stands, and api counts no such one (DESIGN 7.10)
+			continue
 		}
 		if call.Status == http.StatusForbidden || call.Status == http.StatusUnauthorized {
 			t.Errorf("a server's gate refused a device: %s %s %s HTTP %d", call.Device, call.Method, call.Path, call.Status)
@@ -461,6 +467,27 @@ func requireUserHome10Cut(t testing.TB, what string, stream userHomeStream) {
 	}
 }
 
+// What `ur devices revoke` says where the device it removed goes on at api, which takes no removal of another device from
+// a computer that came by an auth key (DESIGN 7.10, owner decision 1592).
+const userRevokedStaysSignedIn = "it is still signed in to URnetwork, which this computer may not end: remove it in a URnetwork app or at ur.io too"
+
+// Sam removes the phone from his devices with his own sign-in, as ur.io and the apps' list of devices do.
+func removeUserHome10SignIn(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) {
+	t.Helper()
+	removeUserSignIn(ctx, t, world, server.Id(phone.device.GetClientId().Bytes()))
+}
+
+// The same for any device of the person's, by the client that it signed in as.
+func removeUserSignIn(ctx context.Context, t testing.TB, world *userVariantWorld, clientId server.Id) {
+	t.Helper()
+	status, answer, err := world.World.T3().Api().Call(ctx, http.MethodPost, "/network/remove-client", "Bearer "+world.Credential,
+		&model.RemoveNetworkClientArgs{ClientId: clientId})
+	removed := &model.RemoveNetworkClientResult{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(answer, removed) != nil || removed.Error != nil {
+		t.Fatalf("the person's removal of client %s answered %d %s, %v", clientId, status, answer, err)
+	}
+}
+
 // Holds the close to the lines the services heard, each once: a refused visitor's never came.
 func userHome10Visits(closing *caseClose, lines []string, echoes ...*userHomeEcho) {
 	const visits = "line heard by a service"
@@ -573,24 +600,29 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 		}
 		requireUserHome10Passed(t, world)
 
-		// a lost tablet: Sam removes it on the laptop's terminal, and api refuses its client at once
+		// a lost tablet: Sam removes it on the laptop's terminal, and the laptop refuses it at once. The laptop came by an auth
+		// key, from which api takes no removal of another device (DESIGN 7.10, owner decision 1592): ur says so, and Sam ends
+		// the tablet's sign-in with his own, as ur.io does. From then on api refuses its client too
 		api := world.World.T3().Api()
 		bearer := "Bearer " + api.ClientToken(tablet.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, true)
-		removing := laptop.Terminal(ctx, t, "devices", "revoke", tabletId.String())
-		removing.AnswerOrdinaryRemoval()
+		removing := laptop.Revoke(ctx, t, tabletId.String(), time.Now())
 		removing.Await("Revoke it? [y/N] ")
 		removing.Answer("yes")
 		words := removing.Finish()
 		if !strings.Contains(words, "device "+tabletId.String()+" revoked at entry ") {
 			t.Errorf("ur devices revoke does not say the tablet is gone: %q", words)
 		}
-		requireUserLife4Identity(ctx, t, api, tabletId, bearer, false)
+		if !strings.Contains(words, userRevokedStaysSignedIn) {
+			t.Errorf("ur devices revoke does not say that the tablet's sign-in goes on: %q", words)
+		}
 		requireUserHome10Cut(t, "the removed tablet's stream to the laptop", tabletWorkshop)
 		if again, err := tablet.app.Core().DialTokenPathForTest(ctx, t, userHome10Workshop, tabletPaths[userHome10Workshop], laptopId); err == nil {
 			again.Close()
 			t.Error("the removed tablet opened a new stream")
 		}
+		removeUserHome10SignIn(ctx, t, world, tablet)
+		requireUserLife4Identity(ctx, t, api, tabletId, bearer, false)
 
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("an island's content went to the hosted services: %+v", calls)

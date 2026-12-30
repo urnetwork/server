@@ -52,6 +52,17 @@ func updJoin(ctx context.Context, t testing.TB, world *userDocWorld, on *userOff
 	world.Admit(ctx, t, on, on.Name)
 }
 
+// updJoin for a computer whose clock runs ahead of everyone else's. It gives up a session that it is opening by its own
+// clock, and the peer, one of Dana's two devices or a service's client, waits a minute of its own for the answer.
+func updJoinAhead(ctx context.Context, t testing.TB, world *userDocWorld, on *userOffComputer) {
+	t.Helper()
+	updJoin(ctx, t, world, on)
+	if err := world.closing.Surprises().Expect("a session with the "+on.Name+" was being opened as its clock moved", sidecartest.CaseSurpriseError,
+		`\[tls\]`+caseRedisId+` (server|client) c=(true|false) `+on.Binding.ClientId.String()+caseHandshakeUnanswered, 0, 6); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Ends a computer before its case does and removes its files, once the close has what its daemon logged and has looked
 // through what ur kept there.
 func updDiscard(t testing.TB, world *userDocWorld, on *userOffComputer) {

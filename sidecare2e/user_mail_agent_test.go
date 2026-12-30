@@ -122,6 +122,10 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
 		// host starts ur is REC-1's to time
 		harness.startAllowance = userRecordHarnessStart
+		// the laptop's own daemon has the method too, and refuses it to the agent's shell below
+		if err := harness.cli.daemon.RegisterMethod(userMail4RecipientsMethod(laptopMail)); err != nil {
+			t.Fatal(err)
+		}
 		harness.install(ctx, t)
 		const sessionId = "dana-stage-mail"
 		harness.writeTranscript(t, sessionId, "I will write to the stage manager.")
@@ -241,7 +245,12 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		if output, err := runUserCliWithoutTty(terminal.command(ctx, executable, forget...)); err == nil {
 			t.Errorf("an approved recipient was removed with nobody at a terminal: %s", output)
 		}
-		output, err := answerUserCliPrompt(t, terminal.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)
+		// a record is a person's to remove, so an agent's shell cannot, whatever it types (owner decision 280)
+		output, err := answerUserCliPrompt(t, harness.cli.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)
+		if err == nil || !strings.Contains(err.Error(), sidecar.ErrDaemonMethodPersonOnly.Error()) {
+			t.Errorf("an approved recipient removed from the agent's shell: %v\n%s", err, output)
+		}
+		output, err = answerUserCliPrompt(t, terminal.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)
 		if err != nil || !strings.Contains(string(output), "waits on a person again") {
 			t.Fatalf("ur %s: %v\n%s", strings.Join(forget, " "), err, output)
 		}

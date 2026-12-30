@@ -103,6 +103,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`auth_attempt\.\{[a-z]+_(`+caseRedisHash+`|`+caseRedisId+`)\}\.[a-z]+(\.`+caseRedisHash+`)?`)
 	earlier("model/network_client_data_cap_model.go: the bytes each paying client's contracts settled in one half minute, until they "+
 		"are added to its month in Postgres", `client_data_usage\.[0-9]+\.[0-9]+`)
+	earlier("controller/subscription_stripe_card_hold.go and controller/subscription_stripe_pro_checkout.go: who started a card "+
+		"purchase, a session and a network, the caller's address by its keyed hash, and a network's Pro checkouts, for 48 hours",
+		`stripe-card-origin-fields:\{(network:`+caseRedisId+`|pro-checkouts:`+caseRedisId+`|session:cs_[A-Za-z0-9_]+)\}`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
 	earlier("model/onboarding_rate_limit.go: the calls to an onboarding or checkout route, from an address, by its hash, and in all",
 		`onboarding\.[a-z_]+\.\{[a-z_]+\}\.(address\.`+caseRedisHash+`|global)`)
@@ -113,7 +116,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
 	earlier("model/subscription_payer_due_close.go: that a network asked in the last two minutes to have its overdue contracts closed, "+
 		"by its id", `payer_due_contract_close_`+caseRedisId)
-	// the platform's main has each of these three and none of Sidecar
+	// the platform's main has each of these and none of Sidecar
 	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
 		`http_idempotency:\{`+caseRedisHash+`\}`)
 	earlier("model/auth_verify_code_limit.go: the wrong codes of a sign-up, an address and a network, by id and hash",
@@ -122,6 +125,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`\{acdom_[0-9a-f]{32}\}w[0-9]+_[0-9]+`)
 	earlier("ip_ratelimit.go: the calls of an address, by its keyed hash, to the routes of one limit in a window",
 		`\{ratelimit_[a-z_]+_`+caseRedisHash+`\}[a-z_]+_[0-9]+`)
+	earlier("model/account_code.go: the codes that an account waits for to change its email address or remove its payout wallet, by "+
+		"their digests, with the addresses, until the request ends", `\{account_code:[a-z_]+:`+caseRedisId+`\}request`)
 	earlier("model/network_client_location_model.go: the list of every provider location, which each search begins with", `\{cl\}i`)
 	earlier("oauth/code_replay.go and oauth/refresh_replay.go: the sealed answer of a code's or a refresh token's exchange, for a resend, "+
 		"by a digest", `oauth_(code|refresh)_replay:\{`+caseRedisHash+`\}`)

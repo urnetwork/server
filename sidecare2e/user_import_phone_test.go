@@ -23,8 +23,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Says in the policy what the pinned room image holds: its payload root, its end and its skills, as the policy's authors do
-// for an image that hosts imports.
+// Says in the policy what the pinned room image boots by, its payload root and its end, without which the policy's builder
+// signs none, as no enclave could start (attest_policy_build_values.go); and in a world that starts them as shipped its
+// skills, as the policy's authors do for an image that hosts imports.
 func (self *userImportRoomWorld) pinImports(policy *sidecar.ComputePolicy) {
 	line, err := sidecar.ParseEnclavePolicyLine(policy.Enclaves, nil)
 	if err != nil {
@@ -34,7 +35,9 @@ func (self *userImportRoomWorld) pinImports(policy *sidecar.ComputePolicy) {
 	for _, image := range line.Cathedral.RoomImages {
 		if image.Version == made.Version {
 			image.PayloadRootSha256, image.ExpiresMs = hex.EncodeToString(made.PayloadRootSha256[:]), made.ProfileExpiresMs
-			image.Imports = &sidecar.EnclaveRoomImportsPin{Skills: append([]string{}, self.ImportImage().Skills...)}
+			if self.settings.Shipped {
+				image.Imports = &sidecar.EnclaveRoomImportsPin{Skills: append([]string{}, self.ImportImage().Skills...)}
+			}
 		}
 	}
 	if policy.Enclaves, err = json.Marshal(line); err != nil {
@@ -232,6 +235,7 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Fatalf("Continue on %s: %v", id, err)
 			}
 		}
+		world.takeCards(t)
 		// the app as it ships asks her itself, behind the gate it hosts
 		awaitAppGate(ctx, t, "Dana's phone", phone.Core())
 		if page, rooms := world.onPhone(t, stack.Name), len(world.enclaves.rooms.all()); page != nil || rooms != 0 {

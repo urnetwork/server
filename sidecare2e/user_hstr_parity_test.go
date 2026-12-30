@@ -72,7 +72,7 @@ type hstr17Row struct {
 	alone bool
 	// the command answers this one entry of the typed tool's list
 	entry string
-	// the answer lists every agent there is, so only two calls of one response answer alike
+	// the answer lists every agent there is, or sizes all the vault holds, so only two calls of one response answer alike
 	grows bool
 	// the call reads its own run in the vault, which gets it a moment after the run's first answer
 	recorded bool
@@ -754,9 +754,26 @@ func parityHstr17(t *testing.T, name string, state hstr17State, part int) {
 	})
 }
 
+// Has Dana's laptop hold the text of all her sessions. A find looks there too, and reads what the laptop lacks for two
+// seconds at most, so the first of two finds may say that some history was not searched where the second needs not
+// (DESIGN-COMPUTE 39.10).
+func (self *hstr17World) holdSessions(ctx context.Context, t testing.TB) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the text of Dana's sessions on her laptop", func(step context.Context) (bool, error) {
+		found, err := self.desk.device.Sidecar().FindRepoFiles(step, sidecar.FileFindArgs{Query: hstr17Quay}, nil, time.Now(), false)
+		if err != nil {
+			return false, err
+		}
+		return !slices.ContainsFunc(found.Coverage, func(line string) bool { return strings.Contains(strings.ToLower(line), "session history") }), nil
+	})
+}
+
 // Runs one row both ways in state and holds them to each other and to the design's table.
 func compareHstr17(ctx context.Context, t testing.TB, self *hstr17World, row *hstr17Row, state hstr17State) {
 	t.Helper()
+	if _, asked := row.args["query"]; asked && row.hstr17Step.name == "find" {
+		self.holdSessions(ctx, t)
+	}
 	command, typed := self.way(ctx, t, row, state, false), self.way(ctx, t, row, state, true)
 	if command == nil || typed == nil {
 		return

@@ -68,14 +68,24 @@ func TestE2eHome8LogStays(t *testing.T) {
 			journey.requireStays(ctx, network)
 			says := []string{"mode:       hosted"}
 			if network == sam {
-				says = append(says, "URnetwork keeps what you stored until "+sam.planEnd.day.UTC().Format("Jan 2, 2006"))
+				says = append(says, "ended. URnetwork keeps what you stored until "+sam.planEnd.day.UTC().Format("Jan 2, 2006")+" (",
+					"You can still read everything. New mail and files need a plan or credit.")
 			}
 			words := journey.storageStatus(ctx, binary, network)
-			if network == ada && strings.Contains(words, "plan:") {
+			if network == ada && (strings.Contains(words, "plan:") || strings.Contains(words, "grace:")) {
 				t.Fatalf("ur storage status tells Ada, who never paid, of a plan's end:\n%s", words)
 			}
 			closing.Screens().Showed(laptopOf(network), "storage status", words)
 			closing.Screens().Says(laptopOf(network), "storage status", says...)
+		}
+		if kept := sam.Owner().Sidecar().StorageStatus().PlanEnd; kept == nil || !kept.Chosen || kept.State != sidecar.QuotaPlanEndStateKept {
+			t.Errorf("Sam ended his plan himself, and his laptop has it as %+v", kept)
+		}
+		closing.Screens().Showed("laptop", "ur storage status", journey.storageStatus(ctx, binary, sam))
+		closing.Screens().Says("laptop", "ur storage status", "ended. URnetwork keeps what you stored until "+sam.planEnd.day.UTC().Format("Jan 2, 2006")+" (",
+			"You can still read everything. New mail and files need a plan or credit.")
+		if shown := journey.storageStatus(ctx, binary, ada); !strings.Contains(shown, "hosted") || strings.Contains(shown, "plan:") || strings.Contains(shown, "grace:") {
+			t.Errorf("Ada, for whom no day counts, reads on her laptop:\n%s", shown)
 		}
 
 		// 2. Sam reads what he has, and a new file is refused. Ada writes and reads.
@@ -101,6 +111,7 @@ func TestE2eHome8LogStays(t *testing.T) {
 				t.Fatalf("%s's log takes no statement: %v", network.Name, err)
 			}
 			journey.requireSettingsStay(ctx, network, before.GetVersion()+1)
+			journey.requireRead(ctx, network)
 		}
 
 		expected := []*caseNetwork{}

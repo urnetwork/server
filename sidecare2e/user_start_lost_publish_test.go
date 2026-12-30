@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -53,7 +55,6 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		closing, laptop := world.closing, world.Laptop
 		desktop := world.AddNative(ctx, t, "desktop")
 		closing.joined(world, desktop)
-		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
 
@@ -70,15 +71,15 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 
 		desktopId := desktop.Binding.SidecarId.String()
 		expectUserStart4Unsent(t, world, desktop)
-		removing := laptop.Terminal(ctx, t, "devices", "revoke", desktopId)
-		removing.AnswerOrdinaryRemoval()
+		removing := laptop.Revoke(ctx, t, desktopId, time.Now())
 		shown := removing.Await("Revoke it? [y/N] ")
-		if !strings.Contains(shown, desktopId+userRevokeAs) {
+		if !strings.Contains(shown, desktopId+userRevokeAsCompromise) {
 			t.Fatalf("the laptop does not show which device goes: %q", shown)
 		}
 		// with chaos api takes the removal and its answer is lost: the laptop says so, and sends the same statements again,
-		// of which the log holds one. On a store of Dana's own the removal is in that store's log at once, and api, which ends
-		// what the desktop served, is away as the laptop tells it: the laptop has to tell it again
+		// of which the log holds one. On a store of Dana's own the removal is in that store's log at once, and api is away as
+		// the laptop tells it. The laptop came by an auth key, so api would take the removal from it at no time: Dana ends
+		// what the desktop served there herself, at ur.io (DESIGN.md 7.10; owner decision 1592)
 		signed, fault := "device "+desktopId+" revoked at entry ", userLostConfigDelta()
 		switch {
 		case run.Variant == userVariantStore:
@@ -93,6 +94,9 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 			t.Fatalf("the laptop answers Dana's yes with %q", words)
 		}
 		disturbed()
+		if run.Variant == userVariantStore {
+			removeUserSignIn(ctx, t, world.userVariantWorld, server.Id(desktop.Binding.ClientId))
+		}
 		closing.statements = append(closing.statements, "sidecar_revoke by "+laptop.Name)
 		closing.Screens().Showed(laptop.Name, "removal", shown+words)
 		closing.Screens().Says(laptop.Name, "removal", desktopId)

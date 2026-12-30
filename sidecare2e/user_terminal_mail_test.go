@@ -38,18 +38,15 @@ import (
 
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
-	"github.com/urnetwork/server/smtpedgehost"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
+// The password of the account the test runs as, for the computer's unlock. It is made for one run.
+const userTerminalPasswordEnv = "UR_E2E_UNLOCK_PASSWORD"
+
 const (
-	// The password of the account the test runs as, for the computer's unlock. It is made for one run.
-	userTerminalPasswordEnv = "UR_E2E_UNLOCK_PASSWORD"
-	// sidecar/smtpproof/cmd/smtpproofcheck, built: what smtpedge checks a proof with.
-	userTerminalProofCheckEnv = "UR_E2E_PROOF_CHECK"
-	userTerminalConfirm       = " [y/N] "
-	userTerminalUnlock        = "Password: "
+	userTerminalConfirm = " [y/N] "
+	userTerminalUnlock  = "Password: "
 )
 
 type userTerminalSettings struct {
@@ -57,13 +54,15 @@ type userTerminalSettings struct {
 	// The account is as old as mail to the internet asks and has paid once, and ur is built with testdata/terminalmail
 	// added.
 	internet bool
+	// what the world's smtpedge checks mail proofs with, for mail to the internet (e2eProofVerifier); nil is the world's own
+	proofVerifier func(ctx context.Context) sidecar.SmtpProofVerifier
 	// the DNS root's key, for programs that hold its DS themselves
 	rootKey *ecdsa.PrivateKey
 	// Changes the world before it starts; nil changes nothing.
 	world func(*WorldSettings)
 	// Runs with the started world, before the account and the computer are there; nil does nothing.
 	started func(*World)
-	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
+	// more of the world's sidecar.yml, after its own lines (WorldSettings.SidecarYamlLines)
 	sidecarYamlLines []string
 }
 
@@ -83,16 +82,16 @@ type userTerminalAnswer struct {
 	optional bool
 }
 
-func TestE2eUserTerminalMailInsideTheNetworkOnCommunity(t *testing.T) {
-	testE2eUserTerminalMailInsideTheNetwork(t, &userTerminalSettings{})
+func TestE2eTerminalMailInsideTheNetworkOnCommunity(t *testing.T) {
+	testE2eTerminalMailInsideTheNetwork(t, &userTerminalSettings{})
 }
 
-func TestE2eUserTerminalMailInsideTheNetworkOnPro(t *testing.T) {
-	testE2eUserTerminalMailInsideTheNetwork(t, &userTerminalSettings{pro: true})
+func TestE2eTerminalMailInsideTheNetworkOnPro(t *testing.T) {
+	testE2eTerminalMailInsideTheNetwork(t, &userTerminalSettings{pro: true})
 }
 
 // Makes an address, sends a message to it and reads, searches, answers and deletes it, all inside the network.
-func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTerminalSettings) {
+func testE2eTerminalMailInsideTheNetwork(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
@@ -132,24 +131,19 @@ func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTermina
 			t.Fatalf("the answer lacks its text or the text it answers: %q", read)
 		}
 
-		terminal.mail(t, ctx, "delete", message)
+		terminal.enter(t, ctx, nil, "mail", "delete", message)
 		if listed := terminal.mail(t, ctx, "ls"); strings.Contains(listed, message) {
 			t.Fatalf("a deleted message is still listed: %q", listed)
 		}
 
-		// The computer can send to the internet itself, with nothing fetched first (owner decision 1214).
-		status := &struct {
-			Enabled bool `json:"enabled"`
-			Sender  struct {
-				Running bool `json:"running"`
-			} `json:"sender"`
-		}{}
-		if err := json.Unmarshal([]byte(terminal.mail(t, ctx, "status", "--json")), status); err != nil || !status.Enabled || !status.Sender.Running {
-			t.Fatalf("the network's mail should be on and its sender should run: %+v, %v", status, err)
-		}
-		// A new network can't mail the internet yet, and ur says from when it can.
-		if shown := terminal.mail(t, ctx, "status"); !strings.Contains(shown, "internet:   mail to addresses outside the network can go out ") {
-			t.Fatalf("ur mail status doesn't say when mail to the internet can go out: %q", shown)
+		// The computer can send to the internet itself, with nothing fetched first (owner decision 1214), and a new network
+		// can't mail the internet yet: ur says from when it can.
+		shown = terminal.mail(t, ctx, "status")
+		for _, line := range []string{"mail:       on\n", "sender:     sending\n",
+			"internet:   mail to addresses outside the network can go out "} {
+			if !strings.Contains(shown, line) {
+				t.Fatalf("ur mail status lacks %q: %q", line, shown)
+			}
 		}
 	})
 }
@@ -163,20 +157,11 @@ func requireUserTerminal(t *testing.T) (binary string, password string) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	requireOnlyLoopback(t)
+	requireLoopbackOnly(t, "a real ur at its own addresses")
 	return binary, password
 }
 
-func requireOnlyLoopback(t testing.TB) {
-	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("this test requires a network namespace with only loopback up")
-	}
-}
-
 // A server at the real ur's own addresses, with no network yet, and the listener of its one TLS ingress.
-// With terminalSettings.internet its smtpedge checks mail proofs with the real check program.
 func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) (*World, *sidecar.SidecarSettings, net.Listener) {
 	t.Helper()
 	table, err := sidecar.SidecarHostListV1()
@@ -204,12 +189,17 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
-	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
+	settings.SidecarYamlLines = append(settings.SidecarYamlLines, terminalSettings.sidecarYamlLines...)
+	// one root for the networks' names, as production has it: mxedge knows an address by the name that dns gives it, and
+	// smtpedge takes a sender under it
 	settings.Hosts.DnsRoot = client.UserRoot + "."
-	// the mail edges take the networks' names under the root the DNS gives them
 	settings.Hosts.TlsEdgeRoot, settings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
 	settings.Hosts.MxPlatformRoot, settings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
+	if !terminalSettings.pro {
+		// an account that signs up has no plan (the world gives each one a compute plan by itself)
+		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+	}
 	settings.T3.Domain = strings.TrimPrefix(api.Host, "api.")
 	settings.T3.Sidecar.ApiOrigin = client.ApiUrl
 	settings.T3.Sidecar.AuthOrigin = client.AuthUrl
@@ -217,25 +207,14 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	// the host table's user root stands right under example.
 	settings.Dnssec.ParentZones = []string{".", "example."}
 	settings.Dnssec.RootKey = terminalSettings.rootKey
-	if terminalSettings.internet {
-		check := os.Getenv(userTerminalProofCheckEnv)
-		if !filepath.IsAbs(check) {
-			t.Fatal(userTerminalProofCheckEnv + " must be the absolute path of a built smtpproofcheck")
-		}
-		settings.SmtpFixtureVerifier = func(ctx context.Context) sidecar.SmtpProofVerifier {
-			config := &smtpedgeservice.SmtpEdgeConfig{Settings: smtpedgeservice.DefaultSmtpEdgeSettings()}
-			verifier, err := smtpedgehost.NewProofVerifier(ctx, config, check)
-			if err != nil {
-				panic(err)
-			}
-			return verifier
-		}
+	if terminalSettings.proofVerifier != nil {
+		settings.SmtpFixtureVerifier = terminalSettings.proofVerifier
 	}
 	if terminalSettings.world != nil {
 		terminalSettings.world(settings)
 	}
 	world := NewWorld(t, settings)
-	t.Cleanup(world.Close)
+	userVariantCleanup(t, world.Close)
 	return world, client, listener
 }
 
@@ -274,7 +253,7 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	session := signInUserTerminalAccount(t, ctx, world, network)
 
 	ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil, environment...)
-	t.Cleanup(ur.close)
+	userVariantCleanup(t, ur.close)
 	if err := ur.waitReady(ctx); err != nil {
 		t.Fatalf("ur daemon did not start: %v", err)
 	}
@@ -286,16 +265,25 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	return &userTerminal{world: world, network: network, ur: ur, password: password}
 }
 
-// The account's real password sign-in, as the person's browser makes it: its session.
-func signInUserTerminalAccount(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) string {
+// The password of every account that a test signs up (T3.AddNetwork), which is not the computer's (userTerminalPasswordEnv).
+const userTerminalPassword = "password"
+
+// What the account's owner signs in with, beside the password.
+func userTerminalLogin(t testing.TB, ctx context.Context, network *WorldNetwork) string {
 	t.Helper()
 	_, login, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
 	if !ok {
 		t.Fatal("the account has no owner")
 	}
+	return login
+}
+
+// The account's real password sign-in, as the person's browser makes it: its session.
+func signInUserTerminalAccount(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) string {
+	t.Helper()
 	var signedIn model.AuthLoginWithPasswordResult
 	site1LoginCall(t, ctx, world.T3().Api(), http.MethodPost, "/auth/login-with-password", "",
-		&model.AuthLoginWithPasswordArgs{UserAuth: login, Password: "password"}, &signedIn)
+		&model.AuthLoginWithPasswordArgs{UserAuth: userTerminalLogin(t, ctx, network), Password: userTerminalPassword}, &signedIn)
 	if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
 		t.Fatal("the account did not sign in")
 	}

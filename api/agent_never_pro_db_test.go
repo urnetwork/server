@@ -67,6 +67,8 @@ func agentNeverProTestX402(t testing.TB, teamSold bool) *atomic.Int64 {
 		team = &model.TeamX402Prices{MonthUsd: 10, SeatUsd: 10, IncludedSeats: 3}
 	}
 	t.Cleanup(model.Testing_SetTeamX402Prices(team))
+	// an agent-only account buys a Team month here, a person's network makes itself a Team first
+	t.Cleanup(model.Testing_SetTeamX402AgentOnly(func(ctx context.Context, tx server.PgTx, networkId server.Id) bool { return true }))
 	// the plans' features as pro.yml ships them: no OpenVPN on the free plan
 	t.Cleanup(model.Testing_SetEnforceFeatures(true))
 	openVpn := model.Pro().Free.OpenVpnProxy
@@ -90,8 +92,6 @@ type agentNeverProProbe struct {
 	noAccount bool
 	// a plan lifts the refusal it is answered with
 	planRefusal bool
-	// what a network that is no Team is answered, 403, where the call is one for a Team
-	teamRefusal string
 	// the caller's network has something to spend compute credit on (computeApiCheckout)
 	creditOnSale bool
 }
@@ -197,7 +197,7 @@ func noAgentRouteOffersUrPro(t *testing.T, partOfPro bool, teamSold bool) {
 			"POST /x402/agent/([^/]+)": {
 				{name: "a data pack", path: "/x402/agent/data_1tib"},
 				{name: "compute credit", path: "/x402/agent/compute_credit_5", creditOnSale: true},
-				{name: "the Team month", path: "/x402/agent/team_1month", teamRefusal: model.ErrTeamX402NotTeam.Error()},
+				{name: "the Team month", path: "/x402/agent/team_1month"},
 				{name: "the Pro month by its id", path: "/x402/agent/pro_1month"},
 				{name: "no account, the Pro month by its id", path: "/x402/agent/pro_1month", noAccount: true},
 			},
@@ -234,8 +234,7 @@ func noAgentRouteOffersUrPro(t *testing.T, partOfPro bool, teamSold bool) {
 		for _, probe := range probes {
 			w := probe.serve(t, self)
 			what := fmt.Sprintf("%s %s (%s), hosted proxies part of Pro = %t", probe.method, probe.path, probe.name, partOfPro)
-			notTeam := probe.teamRefusal != "" && w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), probe.teamRefusal)
-			if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden && !notTeam || w.Code == http.StatusNotFound || http.StatusInternalServerError <= w.Code {
+			if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden || w.Code == http.StatusNotFound || http.StatusInternalServerError <= w.Code {
 				t.Errorf("%s was not reached: %d %s", what, w.Code, w.Body.String())
 			}
 			text := w.Body.String()

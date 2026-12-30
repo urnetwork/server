@@ -51,7 +51,7 @@ func TestE2eUserNotice1AttachedSessionsPage(t *testing.T) {
 		view := page.OpenView(ctx, t, tab, "attachedRuns", map[string]any{})
 		screen := func(what string, done func(shown *noticeAttachedScreen) bool) string {
 			t.Helper()
-			return view.Await(ctx, t, what, func(raw string) bool {
+			return view.awaitShown(ctx, t, what, func(raw string) bool {
 				shown := &noticeAttachedScreen{}
 				if err := json.Unmarshal([]byte(raw), shown); err != nil || shown.Read == nil || shown.Send == nil {
 					t.Fatalf("the runs' screen reads %.400s: %v", raw, err)
@@ -65,7 +65,7 @@ func TestE2eUserNotice1AttachedSessionsPage(t *testing.T) {
 		capture := closing.currentCapture()
 		task := userFlFixText + " " + capture.CanaryText("a task no session took")
 		closing.Plant(capture, "a task no session took", task)
-		view.Act(ctx, t, "send", map[string]any{"offer_id": "", "model": "opus 5.5", "effort": "", "when_busy": sdk.SidecarAttachedAuto, "task": task})
+		view.act(ctx, t, "send", map[string]any{"offer_id": "", "model": "opus 5.5", "effort": "", "when_busy": sdk.SidecarAttachedAuto, "task": task})
 		none := screen("that no session has the model", func(shown *noticeAttachedScreen) bool {
 			return shown.Send.Step == sdk.SidecarAttachedSendNoSession && shown.Send.Task == task && shown.Send.SessionCount == 0
 		})

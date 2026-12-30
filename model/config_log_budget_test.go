@@ -70,7 +70,7 @@ func (self *testConfigLogBudgetCluster) putCount(key string) int {
 }
 
 // T2's fake first cluster behind BudgetedBlobs, its PUTs counted, and the queue its faults are armed on.
-func newTestConfigLogBudgetCluster(t *testing.T) (*testConfigLogBudgetCluster, *sidecartest.FaultQueue) {
+func newTestConfigLogBudgetCluster(t testing.TB) (*testConfigLogBudgetCluster, *sidecartest.FaultQueue) {
 	faults := sidecartest.NewFaultQueue()
 	blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), faults, nil, sidecartest.DefaultFakeBlobsSettings())
 	budgeted, err := evsservice.NewBudgetedBlobs(blobs).FirstCluster()
@@ -82,7 +82,7 @@ func newTestConfigLogBudgetCluster(t *testing.T) (*testConfigLogBudgetCluster, *
 
 // What the proj/ and projrows/ objects the cluster holds for the network price at as created: the P0 the budgets of
 // the sequencers that wrote them must sum to.
-func testConfigLogBudgetHeldPrice(t *testing.T, cluster sidecar.BlobCluster, networkId sidecar.Id) int64 {
+func testConfigLogBudgetHeldPrice(t testing.TB, cluster sidecar.BlobCluster, networkId sidecar.Id) int64 {
 	t.Helper()
 	heldPrice := int64(0)
 	for _, prefix := range []string{sidecar.ConfigEntryKeyPrefix(networkId), configLogRowsKeyPrefix(networkId)} {
@@ -105,7 +105,7 @@ func testConfigLogBudgetHeldPrice(t *testing.T, cluster sidecar.BlobCluster, net
 }
 
 // The P0 of kind log the budgets hold, summed, and any violation of the interface one saw.
-func testConfigLogBudgetSpent(t *testing.T, clusterId string, budgets ...*sidecartest.FakeWriteBudget) int64 {
+func testConfigLogBudgetSpent(t testing.TB, clusterId string, budgets ...*sidecartest.FakeWriteBudget) int64 {
 	t.Helper()
 	spent := int64(0)
 	for _, budget := range budgets {
@@ -119,14 +119,14 @@ func testConfigLogBudgetSpent(t *testing.T, clusterId string, budgets ...*sideca
 
 // One network's log for the budget's tests: its signers, the counted cluster and its faults.
 type testConfigLogBudgetWorld struct {
-	t       *testing.T
+	t       testing.TB
 	cluster *testConfigLogBudgetCluster
 	faults  *sidecartest.FaultQueue
 	world   *sidecartest.ConfigLogSuiteWorld
 }
 
 // A fresh network over a fresh counted cluster.
-func newTestConfigLogBudgetWorld(t *testing.T) *testConfigLogBudgetWorld {
+func newTestConfigLogBudgetWorld(t testing.TB) *testConfigLogBudgetWorld {
 	cluster, faults := newTestConfigLogBudgetCluster(t)
 	return &testConfigLogBudgetWorld{t: t, cluster: cluster, faults: faults, world: sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)}
 }

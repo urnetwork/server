@@ -454,7 +454,8 @@ func (self *scope7Desk) working(ctx context.Context, t testing.TB, task string) 
 			t.Fatalf("two reminders are %v apart", gap)
 		}
 	}
-	// a reminder says nothing of what the run does, so the card has no last words
+	// the phone holds all three, and they say nothing of what the run does: its card keeps the last tool and words, which
+	// are none (DESIGN-UI.md's T19)
 	if card := self.phone.await(ctx, t, session, run, "the run at work", func(card *sidecar.DaemonRunCard) bool { return card.State == "started" }); card.LastWords != "" || card.Tool != "" {
 		t.Fatalf("the working run's card reads %+v", card)
 	}

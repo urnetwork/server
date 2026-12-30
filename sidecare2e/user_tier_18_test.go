@@ -13,9 +13,11 @@ import (
 	"image/draw"
 	"image/png"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -47,6 +49,20 @@ func (self *tierSheetPlan) price() string {
 		return fmt.Sprintf("$%d", self.cents/100)
 	}
 	return fmt.Sprintf("$%d.%02d", self.cents/100, self.cents%100)
+}
+
+// Gives pro.yml the prices of the plans on either side of the compute plans (owner decision 922), which api's sheet reads
+// there as the checkouts do and which the test stack's pro.yml lacks, until the returned pop. For a world that says by
+// itself what its plans store: tierStoresSellPlans sells them with their storage.
+func tierInstallPlanPrices() func() {
+	config := model.Pro()
+	pro, team := config.Pro, config.Team
+	config.Pro.PriceMonthlyUsd, config.Pro.PriceYearlyUsd = 5, 40
+	config.Team.PriceBaseUsd, config.Team.PriceBaseYearUsd, config.Team.IncludedSeats = 10, 80, 3
+	config.Team.PriceSeatUsd, config.Team.PriceSeatYearUsd = 10, 80
+	return func() {
+		config.Pro, config.Team = pro, team
+	}
 }
 
 // Holds an app's or the terminal's sheet to the six plans.
@@ -86,8 +102,60 @@ func requireTierSheetText(t testing.TB, printed string) {
 	}
 }
 
-// Holds the products page's hero, cards, comparison and claims to the design.
-func (self *tierPagePlans) requirePlans(t testing.TB) {
+// The page's plans once it has read the live list, which holds every compute price and Team's.
+func (self *tierPage) plans() *tierPagePlans {
+	self.site.t.Helper()
+	self.evaluate(`tierPage.until(() => tierPage.prices().listed)`, nil)
+	plans := &tierPagePlans{}
+	self.evaluate(`tierPage.plans()`, plans)
+	return plans
+}
+
+// A page that can't read the live list shows none of its prices and no purchase button, says why, and offers another
+// try (DESIGN-UI.md, "Website states"); Pro's price is the site's own. Once the list answers, one press brings it.
+func (self *tierSite) requireUnread(t testing.TB) {
+	t.Helper()
+	self.setDown(true)
+	page := self.open(1280, 900, true)
+	page.evaluate(`tierPage.until(() => tierPage.plans().notice)`, nil)
+	plans, prices := &tierPagePlans{}, page.prices(t, false, "")
+	page.evaluate(`tierPage.plans()`, plans)
+	if plans.Notice != "The compute and Team prices couldn't be read. We keep trying. Try again" {
+		t.Fatalf("without its live read the page says %q", plans.Notice)
+	}
+	want := tierSheetPlans()
+	if len(plans.Cards) != len(want) || len(plans.Columns) != len(want) {
+		t.Fatalf("without its live read the page has %d cards and %d columns, want %d of each", len(plans.Cards), len(plans.Columns), len(want))
+	}
+	for i, plan := range want {
+		card, column := plans.Cards[i], plans.Columns[i]
+		live := 0 < plan.credits || plan.plan == "team"
+		if unread := strings.Contains(card.Words, "Price not available"); card.Name != plan.site || unread != live || (column.Price == "—") != live || live && (card.Button != "" || strings.Contains(card.Words, "$")) {
+			t.Fatalf("without its live read card %d reads %q %q with the button %q, over the column's %q", i+1, card.Name, card.Words, card.Button, column.Price)
+		}
+	}
+	if len(prices.Models) != 0 || prices.Local != nil || prices.Frontier != nil || prices.Storage != "— per GB a month" || prices.Search != "— per search" {
+		t.Fatalf("without its live read the page lists %d models, the local one %+v, the comparison %+v, storage %q and a search %q", len(prices.Models), prices.Local, prices.Frontier, prices.Storage, prices.Search)
+	}
+	for _, shape := range prices.Shapes {
+		if !slices.Equal(shape.Cells, []string{"—", "—"}) {
+			t.Fatalf("without its live read the page prices %q at %q", shape.Words, shape.Cells)
+		}
+	}
+	if answered, dropped := self.feedReads(); answered != 0 || dropped == 0 {
+		t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
+	}
+	self.setDown(false)
+	page.evaluate(`tierPage.again()`, nil)
+	if plans := page.plans(); plans.Notice != "" {
+		t.Fatalf("with its live read the page still says %q", plans.Notice)
+	}
+	page.close()
+}
+
+// Holds the products page's hero, cards, comparison and claims to the design, and what each plan stores with URnetwork
+// to the sheet that the app reads.
+func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTiers) {
 	t.Helper()
 	if self.Heading != "Post-AI Privacy" || !strings.Contains(self.Words, "One app for your network, mail, storage, and AI, and only you hold the keys.") {
 		t.Fatalf("the hero reads %q", self.Heading)
@@ -104,24 +172,30 @@ func (self *tierPagePlans) requirePlans(t testing.TB) {
 		}
 		if card.Name != plan.site || column.Name != plan.site || !strings.Contains(card.Words, strings.ReplaceAll(price, " / ", "/ ")) && !strings.Contains(card.Words, price) ||
 			!strings.HasPrefix(column.Price, price) {
-			t.Fatalf("card %d reads %q %q over column %q at %q, want %s at %s", i+1, card.Name, card.Words, column.Name, column.Price, plan.site, price)
+			t.Errorf("card %d reads %q %q over column %q at %q, want %s at %s", i+1, card.Name, card.Words, column.Name, column.Price, plan.site, price)
 		}
 		included := slices.Contains(card.Lines, "Includes Pro")
 		credits := slices.Contains(card.Lines, fmt.Sprintf("%d compute credits each month", plan.credits))
 		if compute := 0 < plan.credits; included != compute || credits != compute {
-			t.Fatalf("%s's card lists %q", plan.site, card.Lines)
+			t.Errorf("%s's card lists %q", plan.site, card.Lines)
 		}
 		// A compute plan is always named with "Compute": what is left names Pro
 		// only as what the plan includes.
 		if rest := strings.NewReplacer("Compute Pro", "", "Includes Pro", "").Replace(card.Words); 0 < plan.credits && strings.Contains(rest, "Pro") {
-			t.Fatalf("%s's card says Pro alone: %q", plan.site, card.Words)
+			t.Errorf("%s's card says Pro alone: %q", plan.site, card.Words)
 		}
 	}
 
 	yes := []string{"yes", "yes", "yes", "yes", "yes", "yes"}
 	for _, name := range []string{"IP routing", "TLS edge", "Mail", "Connected harnesses", "Compute credits and pay as you go"} {
 		if cells := self.row(t, name); !slices.Equal(cells, yes) {
-			t.Fatalf("the comparison's %s reads %q", name, cells)
+			t.Errorf("the comparison's %s reads %q", name, cells)
+		}
+	}
+	// Every plan has its own domains, and the site says how many addresses on them.
+	for i, cell := range self.row(t, "Addresses on your own domains") {
+		if count, _ := strconv.Atoi(strings.TrimSuffix(cell, " per seat")); count <= 0 {
+			t.Errorf("the comparison gives %s %q addresses on its own domains", plans[i].site, cell)
 		}
 	}
 	// How many addresses on its own domains a plan has: some, on every one.
@@ -138,6 +212,17 @@ func (self *tierPagePlans) requirePlans(t testing.TB) {
 		monthly = "From monthly compute"
 		search  = "Per search, on credits"
 	)
+	// What a plan includes of storage with URnetwork, which costs no credits (owner decisions 1341 and 1365), as the page
+	// and the sheet of the app both have it; a plan without any keeps its files on the person's own devices.
+	for i, plan := range plans {
+		want := int64(0)
+		if 0 < plan.credits || plan.plan == "team" {
+			want = tierStoresStorageByteCount
+		}
+		if included := sheet.Plans[i].StorageByteCount; included != want {
+			t.Errorf("the app's sheet includes %d bytes in %s, want %d", included, plan.site, want)
+		}
+	}
 	hosted := fmt.Sprintf("%d GB hosted", tierStoresStorageByteCount/1_000_000_000)
 	for name, want := range map[string][]string{
 		"Mail and indexing enclave": {cloud, cloud, always, always, always, "From the shared balance"},
@@ -146,12 +231,12 @@ func (self *tierPagePlans) requirePlans(t testing.TB) {
 		"Web search":                {search, search, monthly, monthly, monthly, "Billed by usage"},
 	} {
 		if cells := self.row(t, name); !slices.Equal(cells, want) {
-			t.Fatalf("the comparison's %s reads %q, want %q", name, cells, want)
+			t.Errorf("the comparison's %s reads %q, want %q", name, cells, want)
 		}
 	}
 	team := self.Cards[len(plans)-1]
 	if !slices.Contains(team.Lines, "One compute balance for everyone") || !slices.Contains(team.Lines, "Compute billed by usage, monthly") {
-		t.Fatalf("Team's card lists %q", team.Lines)
+		t.Errorf("Team's card lists %q", team.Lines)
 	}
 	for _, words := range []string{
 		"Every plan can buy credits for enclaves and models, and local models and self-hosting in your own cloud work on every plan.",
@@ -159,7 +244,7 @@ func (self *tierPagePlans) requirePlans(t testing.TB) {
 		"Credits are added as you use them, on any plan.",
 	} {
 		if !strings.Contains(self.Words, words) {
-			t.Fatalf("the page does not say %q", words)
+			t.Errorf("the page does not say %q", words)
 		}
 	}
 
@@ -204,38 +289,8 @@ func (self *tierStackPose) room(keys []string, key string) float64 {
 	}
 }
 
-// Holds a page whose read of the plans was lost: it says so and asks again, and
-// shows no price that the API did not answer.
-func (self *tierPage) requireUnread(t testing.TB) {
-	t.Helper()
-	shown := &tierPagePlans{}
-	self.evaluate(`tierPage.plans()`, shown)
-	if !strings.Contains(shown.Notice, "The compute and Team prices couldn't be read. We keep trying.") {
-		t.Fatalf("without its live read the page says %q", shown.Notice)
-	}
-	plans := tierSheetPlans()
-	if len(shown.Cards) != len(plans) {
-		t.Fatalf("without its live read the page has %d cards, want %d", len(shown.Cards), len(plans))
-	}
-	for i, plan := range plans {
-		words, live := shown.Cards[i].Words, 0 < plan.credits || plan.plan == "team"
-		if strings.Contains(words, "Price not available") != live || live && strings.Contains(words, "$") {
-			t.Fatalf("without its live read %s's card reads %q", plan.site, words)
-		}
-	}
-	prices := self.prices(t, false, "")
-	if len(prices.Models) != 0 || prices.Local != nil || prices.Frontier != nil || prices.Storage != "— per GB a month" {
-		t.Fatalf("without its live read the page's price list is %+v", *prices)
-	}
-	for _, shape := range prices.Shapes {
-		if shape.Cells[0] != "—" {
-			t.Fatalf("without its live read an enclave costs %q", shape.Cells)
-		}
-	}
-}
-
-// Holds the stack to its eight layers, the selections, the beam and the
-// phone's tabs, on one open page.
+// Holds the stack to its eight layers (DESIGN-UI.md, "The privacy page and the products page's new stack"), the
+// selections, the beam and the phone's tabs, on one open page.
 func (self *tierPage) requireStack(t testing.TB) {
 	t.Helper()
 	var captions []struct{ Key, Number, Title string }
@@ -280,8 +335,8 @@ func (self *tierPage) requireStack(t testing.TB) {
 				t.Fatalf("with %s open %s stands at %.0f, not under %s at %.0f", key, keys[j], pose.Heights[keys[j]], keys[j-1], pose.Heights[keys[j-1]])
 			}
 		}
-		// L5 to L2 have a picture on their face, which nothing may cover.
-		if 3 <= i && i <= 6 && !slices.Equal(pose.Face, []string{key, key, key, key, key}) {
+		// L5 to L2 have a screen or a picture on their face, which nothing may cover.
+		if 3 <= i && i < len(keys)-1 && !slices.Equal(pose.Face, []string{key, key, key, key, key}) {
 			t.Fatalf("with %s open its face shows %q", key, pose.Face)
 		}
 	}

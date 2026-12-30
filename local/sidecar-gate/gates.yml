@@ -333,7 +333,7 @@ gates:
     - item: 'format 2''s reserved numbers and format 1''s refusal vectors (§22.10''s M2 entry; D-PHASE-9; owner decision 163): EvsPush''s flags 256 and 512 and fields 33 and 34, EvsHead''s index_epoch, window bit 5, the read states drop_pending and dropped, and every number testdata/evs/reserved_numbers.yml holds; the directory''s kind, acl.proto''s autogroup:dst-owner atom, EvsShare.expires and config.proto''s ServiceSettings.directory'
       tests:
         - {repo: sidecar, package: ./protocol, names: [TestEvsReservesOnlyTheListedNumbers, TestEvsDeclaresTheListedFields, TestEvsDeclaresTheListedValues, TestEvsListHoldsTheDecidedReservations, TestPhaseReservations]}
-        - {repo: sidecar, package: ./sidecartest, names: [TestEvsFormat2ConstructsRefusedAtAFormat1Evs, TestEvsFormat2ConstructsAtAFormat1Reader, TestEvsFormat1EvsServesAFormat2RepoAndTakesNoPush, TestEvsFormat2WritesRefusedAtAFormat1Writer, TestEvsFormat2BatchLeftByAFormat1Evacuator, TestEvsSlotRuleRefusedAtAFormat1Evs, TestEvsFormat2RefusalVectorsCoverTheReservations]}
+        - {repo: sidecar, package: ./sidecartest, names: [TestEvsFormat2ConstructsRefusedAtAFormat1Evs, TestEvsFormat2ConstructsAtAMaxFormat1Reader, TestEvsFormat1EvsServesAFormat2RepoAndTakesNoPush, TestEvsFormat2WritesRefusedAtAMaxFormat1Writer, TestEvsFormat2BatchLeftByAFormat1Evacuator, TestEvsSlotRuleRefusedAtAFormat1Evs, TestEvsFormat2RefusalVectorsCoverTheReservations]}
     - item: 'acl.proto''s RepoPrefixRules (SignedType 0x1111) and AclRepo.prefix_rules: every log takes a repo admin''s set at its position and folds it, a base''s tail included (DESIGN-DETAILS 16.8''s line for D-PHASE-9; QD-212; ACL-M2-18; owner decision 1593)'
       tests:
         - {repo: sidecar, package: ./protocol, names: [TestPhaseReservations]}
@@ -1478,7 +1478,7 @@ gates:
         - {repo: server, package: ./api, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs124TeamOnT3]}
     - row: FS-126
       tests:
-        - {repo: sidecar, package: ./sidecartest, names: [TestP2pOffByDefault, TestP2pPairMovesAndBackUnderALiveRpcAndStream, TestP2pForgedControlIdStaysDroppedWithP2pOn]}
+        - {repo: sidecar, package: ./sidecartest, names: [TestP2pOnByDefault, TestP2pPairMovesAndBackUnderALiveRpcAndStream, TestP2pForgedControlIdStaysDroppedWithP2pOn]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs126OnT3]}
     - row: FS-135
       case: team
@@ -1507,9 +1507,9 @@ gates:
         - {repo: sidecar, package: ./sidecartest, names: [TestTlsNoCertificateRestsOnAKeyUrnetworkHolds]}
     - item: '§22.7''s directory-plaintext assertion (RECORD-M6-26): the directory''s plaintext, decrypted with a member''s keys, holds no canary'
       tests:
-        - {repo: sidecar, package: ./sidecartest, names: [TestDirectoryPlaintextHoldsNoCanary]}
-        - {repo: sidecar, package: ./sidecartest, names: [TestDirectoryACanaryPastAPromptsFirstLineInAnEntryFails]}
-        - {repo: sidecar, package: ./sidecartest, names: [TestDirectoryARevokedNameStillReadableFails]}
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestDirectoryPlaintextHoldsNoCanary]}
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestDirectoryACanaryPastAPromptsFirstLineInAnEntryFails]}
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestDirectoryARevokedNameStillReadableFails]}
     - item: T3's store clock controls (QD-264, TEST-M2-07) check that LastModified and Redis expiries use schedule time and that FS-114 never does. The named T3 tests for FS-86's announce-entries, FS-86's cards, FS-111's team-record each require their own observed translation.
       tests:
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestT3StoreClockReadsAgesOnTheScheduleClock, TestT3AnAdvancePassesATtl, TestT3EachNetHasItsOwnStoreClock]}

@@ -59,6 +59,19 @@ func (self *userBot4VariantApp) open(ctx context.Context, t testing.TB, vaultId 
 	})
 	self.harness = userBot4Harness(t, core, self.model)
 	self.view = userBot4PhoneView(t, self.phone.app)
+	storage, err := core.SessionStorage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// until its first look at the size of Dana's own store the device keeps a part past a node, as the list of its tools
+	// is, by hash and size alone, and rebuilds no call that holds one exactly (DESIGN-COMPUTE §24.10, D-CTXH-13)
+	awaitPassiveVaultT3(t, ctx, "the device's first look at the size of its store", func(ctx context.Context) (bool, error) {
+		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{})
+		if err != nil {
+			return false, err
+		}
+		return sizes.Caps != nil && !sizes.Caps.Capped(), nil
+	})
 }
 
 // Prompts the agent through the app, and closes it once its turns are in the vault.
@@ -282,9 +295,9 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		if onStore {
 			deviceNames[world.Nas.Binding.SidecarId], deviceNames[world.Laptop.Binding.SidecarId], deviceNames[desk.id()] = "nas", "laptop", "desk"
 			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk",
-				// the laptop's own admin row of the vault, for its erasure (RECORD.md 8)
-				"repo_admin by laptop"}
+				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk"}
+			// an admin of the vault erases there (RECORD.md 8)
+			requireVaultAdmins(t, phoneCore.ConfigFollower().Client(), world.Laptop)
 		}
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phoneCore.ConfigFollower().Client(), community: true, deviceNames: deviceNames, statements: statements,

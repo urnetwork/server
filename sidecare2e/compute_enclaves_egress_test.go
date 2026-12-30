@@ -195,14 +195,14 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 		change(sidecar.EnclaveEgressAuto, sidecar.EnclaveEgressNone, "", true)
 		applied(sidecar.EnclaveEgressNone, false, false)
 		// nothing ran there meanwhile, and the room says so
-		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address", true)
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct reaches the internet from the enclave's own address. Its provider can observe connection metadata.", true)
 		applied(sidecar.EnclaveEgressDirect, false, true)
 		// the network's statement still says none, as the phone approved it: the desk only takes the direct back
 		change(sidecar.EnclaveEgressDirect, sidecar.EnclaveEgressNone, "", false)
 		applied(sidecar.EnclaveEgressNone, false, false)
 
 		// a direct ends with the machine its approval named: the start is signed at auto, and the statement still says none
-		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address", true)
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct reaches the internet from the enclave's own address. Its provider can observe connection metadata.", true)
 		applied(sidecar.EnclaveEgressDirect, false, true)
 		laptop.change(ctx, target, false)
 		laptop.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)

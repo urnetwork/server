@@ -66,6 +66,11 @@ type testComputeStripeFake struct {
 	detaches     []string
 	refunds      map[string][]map[string]any
 	refundForms  []url.Values
+	// a charge's disputes, and whether Stripe fails to list any
+	disputes      map[string][]map[string]any
+	disputesError bool
+	// run once, between the next read of an intent and its answer, which tells the intent as it was read
+	afterRetrieve func()
 	// the code each refund is refused with, "" for none
 	refundError string
 	calls       map[string]int
@@ -80,6 +85,7 @@ func newTestComputeStripeFake(t testing.TB) *testComputeStripeFake {
 		captureKeys:  map[string]int{},
 		cancelKeys:   map[string]int{},
 		refunds:      map[string][]map[string]any{},
+		disputes:     map[string][]map[string]any{},
 		calls:        map[string]int{},
 	}
 	writeJson := func(w http.ResponseWriter, status int, object any) {
@@ -190,7 +196,14 @@ func newTestComputeStripeFake(t testing.TB) *testComputeStripeFake {
 			notFound(w)
 			return
 		}
-		writeJson(w, http.StatusOK, intent)
+		read, _ := json.Marshal(intent)
+		if after := fake.afterRetrieve; after != nil {
+			fake.afterRetrieve = nil
+			fake.stateLock.Unlock()
+			after()
+			fake.stateLock.Lock()
+		}
+		writeJson(w, http.StatusOK, json.RawMessage(read))
 	})
 	count("POST /v1/payment_intents/{intentId}/capture", func(w http.ResponseWriter, r *http.Request) {
 		fake.stateLock.Lock()
@@ -235,6 +248,19 @@ func newTestComputeStripeFake(t testing.TB) *testComputeStripeFake {
 		data := []any{}
 		for _, refund := range fake.refunds[r.URL.Query().Get("charge")] {
 			data = append(data, refund)
+		}
+		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+	})
+	count("GET /v1/disputes", func(w http.ResponseWriter, r *http.Request) {
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		if fake.disputesError {
+			writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "synthetic"}})
+			return
+		}
+		data := []any{}
+		for _, dispute := range fake.disputes[r.URL.Query().Get("charge")] {
+			data = append(data, dispute)
 		}
 		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
 	})
@@ -797,7 +823,8 @@ func TestComputeDisputeReversesTheLot(t *testing.T) {
 }
 
 // A refund made outside the ledger reverses the lot when the charge is refunded in full and alarms when in part; a
-// refund the ledger made itself books nothing more.
+// refund the ledger made itself books nothing more. Only a dispute has compute wait for a person's review, also one of a
+// payment that was refunded.
 func TestComputeRefundOutsideTheLedgerReversesTheLot(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
@@ -830,6 +857,205 @@ func TestComputeRefundOutsideTheLedgerReversesTheLot(t *testing.T) {
 		compute.deliver(refunded(full, 1000, map[string]any{}))
 		if compute.lot(full).ReversedTime == nil {
 			tb.Fatal("a full refund outside the ledger left the lot")
+		}
+		// a refund is no chargeback, but the bank may still take back a payment that was refunded (DESIGN-COMPUTE §9.11)
+		requireReview := func(when string, want bool) {
+			tb.Helper()
+			suspended, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId)
+			if err != nil || suspended != want {
+				tb.Fatalf("%s: waits for a review %t, want %t, %v", when, suspended, want, err)
+			}
+		}
+		requireReview("after the full refund", false)
+		object, _ := json.Marshal(map[string]any{"id": "dp_synthetic_refunded", "charge": "ch_synthetic_" + full, "payment_intent": full, "amount": 1000, "status": "needs_response"})
+		compute.deliver(&StripeWebhookArgs{Id: "evt_synthetic_dispute_refunded", Type: "charge.dispute.created", Data: &StripeEventData{Object: object}})
+		requireReview("after a dispute of the refunded payment", true)
+		again, _ := json.Marshal(map[string]any{"id": "ch_synthetic_" + full, "payment_intent": full, "amount": 1000, "amount_refunded": 1000})
+		compute.deliver(&StripeWebhookArgs{Id: "evt_synthetic_refunded_again", Type: "charge.refunded", Data: &StripeEventData{Object: again}})
+		requireReview("after the refund told of again", true)
+	})
+}
+
+// A payment whose lot is credited only after its money went back, the credit having failed until then: the refund's and
+// the dispute's own events found no lot. The lot is reversed as it is credited, and a chargeback suspends compute also
+// where the payment was refunded too, which by itself suspends nothing (DESIGN-COMPUTE §9.11, §9.12). Where Stripe cannot
+// say what the bank did, the event fails and the next delivery reverses the lot. An inquiry and a dispute won took
+// nothing.
+func TestComputePaymentThatWentBackBeforeItsLotStood(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		compute := newTestComputeStripeEnv(tb)
+		for _, c := range []struct {
+			name           string
+			amountRefunded int64
+			disputeStatus  string
+			// Stripe fails to list the disputes at the first delivery
+			listFails bool
+			reversed  bool
+			review    bool
+		}{
+			{name: "refunded", amountRefunded: 1000, reversed: true},
+			{name: "charged back", disputeStatus: "needs_response", reversed: true, review: true},
+			{name: "charged back and lost", disputeStatus: "lost", listFails: true, reversed: true, review: true},
+			{name: "refunded and charged back", amountRefunded: 1000, disputeStatus: "needs_response", reversed: true, review: true},
+			{name: "refunded and charged back, told late", amountRefunded: 1000, disputeStatus: "under_review", listFails: true, reversed: true, review: true},
+			{name: "an inquiry", disputeStatus: "warning_needs_response"},
+			{name: "a dispute won", disputeStatus: "won"},
+		} {
+			networkId, memberId := compute.network()
+			checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
+			intentId := compute.fake.pay(checkoutSession.SessionId, "fp_synthetic_late")
+			chargeId := "ch_synthetic_" + intentId
+			compute.fake.stateLock.Lock()
+			intent := compute.fake.intents[intentId]
+			intent["status"] = "succeeded"
+			charge := intent["latest_charge"].(map[string]any)
+			charge["amount_refunded"] = c.amountRefunded
+			charge["disputed"] = c.disputeStatus != ""
+			if 0 < c.amountRefunded {
+				compute.fake.refunds[chargeId] = []map[string]any{{"id": "re_synthetic_" + intentId, "object": "refund", "amount": c.amountRefunded, "metadata": map[string]any{}}}
+			}
+			if c.disputeStatus != "" {
+				compute.fake.disputes[chargeId] = []map[string]any{{"id": "dp_synthetic_" + intentId, "object": "dispute", "charge": chargeId, "status": c.disputeStatus}}
+			}
+			compute.fake.disputesError = c.listFails
+			compute.fake.stateLock.Unlock()
+
+			// their own events come first, and find no lot
+			if 0 < c.amountRefunded {
+				object, _ := json.Marshal(map[string]any{"id": chargeId, "payment_intent": intentId, "amount": 1000, "amount_refunded": c.amountRefunded})
+				compute.deliver(&StripeWebhookArgs{Id: "evt_synthetic_refunded_" + intentId, Type: "charge.refunded", Data: &StripeEventData{Object: object}})
+			}
+			if c.disputeStatus != "" {
+				object, _ := json.Marshal(map[string]any{"id": "dp_synthetic_" + intentId, "charge": chargeId, "payment_intent": intentId, "amount": 1000, "status": c.disputeStatus})
+				compute.deliver(&StripeWebhookArgs{Id: "evt_synthetic_dispute_" + intentId, Type: "charge.dispute.created", Data: &StripeEventData{Object: object}})
+			}
+			if compute.lot(intentId) != nil {
+				tb.Fatalf("%s: a lot before the payment's own event", c.name)
+			}
+
+			if c.listFails {
+				if handled, _, err := compute.instance.Webhook(compute.ctx, compute.fake.intentEvent("payment_intent.succeeded", intentId)); !handled || err == nil {
+					tb.Fatalf("%s: with the disputes unread the event was taken, handled %t", c.name, handled)
+				}
+				compute.fake.stateLock.Lock()
+				compute.fake.disputesError = false
+				compute.fake.stateLock.Unlock()
+			}
+			for range 2 {
+				compute.deliver(compute.fake.intentEvent("payment_intent.succeeded", intentId))
+				lot := compute.lot(intentId)
+				if lot == nil || (lot.ReversedTime != nil) != c.reversed {
+					tb.Fatalf("%s: the lot is %+v, want it reversed %t", c.name, lot, c.reversed)
+				}
+				review, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId)
+				if err != nil || review != c.review {
+					tb.Fatalf("%s: waits for a review %t, want %t, %v", c.name, review, c.review, err)
+				}
+			}
+		}
+	})
+}
+
+// A payment that goes back while its lot is being credited, after Stripe was asked for the payment and before the lot
+// stands: its refund's or its dispute's own event finds no lot, and the payment's event comes no second time. The lot is
+// reversed all the same, since Stripe is asked what went back once the lot stands (DESIGN-COMPUTE §9.11, §9.12).
+func TestComputePaymentThatWentBackWhileItsLotWasCredited(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		compute := newTestComputeStripeEnv(tb)
+		for _, chargeback := range []bool{false, true} {
+			networkId, memberId := compute.network()
+			checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
+			intentId := compute.fake.pay(checkoutSession.SessionId, "fp_synthetic_meanwhile")
+			chargeId := "ch_synthetic_" + intentId
+			compute.fake.stateLock.Lock()
+			compute.fake.intents[intentId]["status"] = "succeeded"
+			compute.fake.stateLock.Unlock()
+			succeeded := compute.fake.intentEvent("payment_intent.succeeded", intentId)
+
+			told := false
+			var toldErr error
+			compute.fake.stateLock.Lock()
+			compute.fake.afterRetrieve = func() {
+				event := &StripeWebhookArgs{Id: "evt_synthetic_meanwhile_" + intentId, Type: "charge.refunded", Data: &StripeEventData{}}
+				compute.fake.stateLock.Lock()
+				charge := compute.fake.intents[intentId]["latest_charge"].(map[string]any)
+				if chargeback {
+					dispute := map[string]any{"id": "dp_synthetic_" + intentId, "object": "dispute", "charge": chargeId, "payment_intent": intentId, "amount": 1000, "status": "needs_response"}
+					charge["disputed"] = true
+					compute.fake.disputes[chargeId] = []map[string]any{dispute}
+					event.Type = "charge.dispute.created"
+					event.Data.Object, _ = json.Marshal(dispute)
+				} else {
+					charge["amount_refunded"] = 1000
+					compute.fake.refunds[chargeId] = []map[string]any{{"id": "re_synthetic_" + intentId, "object": "refund", "amount": 1000, "metadata": map[string]any{}}}
+					event.Data.Object, _ = json.Marshal(map[string]any{"id": chargeId, "payment_intent": intentId, "amount": 1000, "amount_refunded": 1000})
+				}
+				compute.fake.stateLock.Unlock()
+				told, _, toldErr = compute.instance.Webhook(compute.ctx, event)
+			}
+			compute.fake.stateLock.Unlock()
+
+			compute.deliver(succeeded)
+			if !told || toldErr != nil {
+				tb.Fatalf("chargeback %t: its own event was taken %t, %v", chargeback, told, toldErr)
+			}
+			if lot := compute.lot(intentId); lot == nil || lot.ReversedTime == nil {
+				tb.Fatalf("chargeback %t: the payment went back and its lot stands: %+v", chargeback, lot)
+			}
+			if review, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId); err != nil || review != chargeback {
+				tb.Fatalf("chargeback %t: waits for a review %t, %v", chargeback, review, err)
+			}
+		}
+	})
+}
+
+// A top-up whose payment goes back before its lot stands, its credit late or failed until then: the refund's and the
+// dispute's own events find no lot. The top-up's event reverses the lot as it credits it, as a purchase's does, and a
+// chargeback suspends compute (DESIGN-COMPUTE §9.11, §9.12).
+func TestComputeTopUpThatWentBackBeforeItsLotStood(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		compute := newTestComputeStripeEnv(tb)
+		for _, chargeback := range []bool{false, true} {
+			networkId, memberId := compute.network()
+			intentId := fmt.Sprintf("pi_synthetic_top_up_%t", chargeback)
+			chargeId := "ch_synthetic_" + intentId
+			charge := map[string]any{"id": chargeId, "object": "charge", "amount": 1000, "amount_refunded": 0, "disputed": chargeback}
+			event := &StripeWebhookArgs{Id: "evt_synthetic_back_" + intentId, Type: "charge.refunded", Data: &StripeEventData{}}
+			compute.fake.stateLock.Lock()
+			if chargeback {
+				dispute := map[string]any{"id": "dp_synthetic_" + intentId, "object": "dispute", "charge": chargeId, "payment_intent": intentId, "amount": 1000, "status": "needs_response"}
+				compute.fake.disputes[chargeId] = []map[string]any{dispute}
+				event.Type = "charge.dispute.created"
+				event.Data.Object, _ = json.Marshal(dispute)
+			} else {
+				charge["amount_refunded"] = 1000
+				compute.fake.refunds[chargeId] = []map[string]any{{"id": "re_synthetic_" + intentId, "object": "refund", "amount": 1000, "metadata": map[string]any{}}}
+				event.Data.Object, _ = json.Marshal(map[string]any{"id": chargeId, "payment_intent": intentId, "amount": 1000, "amount_refunded": 1000})
+			}
+			compute.fake.intents[intentId] = map[string]any{
+				"id": intentId, "object": "payment_intent", "status": "succeeded", "amount": 1000, "amount_received": 1000, "currency": "usd",
+				"metadata": map[string]any{
+					"urnetwork_compute": "1", "compute_renewal": "threshold", "compute_pack_credits": "10",
+					"compute_network_id": networkId.String(), "compute_member_id": memberId.String(),
+				},
+				"payment_method": map[string]any{"id": "pm_synthetic_" + intentId, "object": "payment_method", "type": "card", "card": map[string]any{"fingerprint": "fp_synthetic_top_up"}},
+				"latest_charge":  charge,
+			}
+			compute.fake.stateLock.Unlock()
+
+			compute.deliver(event)
+			if compute.lot(intentId) != nil {
+				tb.Fatalf("chargeback %t: a lot before the top-up's own event", chargeback)
+			}
+			for range 2 {
+				compute.deliver(compute.fake.intentEvent("payment_intent.succeeded", intentId))
+				if lot := compute.lot(intentId); lot == nil || lot.ReversedTime == nil {
+					tb.Fatalf("chargeback %t: the top-up's payment went back and its lot stands: %+v", chargeback, lot)
+				}
+				if review, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId); err != nil || review != chargeback {
+					tb.Fatalf("chargeback %t: waits for a review %t, %v", chargeback, review, err)
+				}
+			}
 		}
 	})
 }

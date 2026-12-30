@@ -1,8 +1,10 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// SCRUB-10 between a phone and ur.io, on the page's own build (DESIGN-COMPUTE 37.11, 37.12; DESIGN-UI.md T39): a value no
-// rule finds, redacted on one of the two, is gone from the run that the other has open. The page's run view and its Redact
-// are drawn from the sdk's controllers in the page's Worker, which the case drives as the screen does (mmm's areas/bot/run).
+// SCRUB-10 between a phone and ur.io, on the page's own build (DESIGN-COMPUTE 37.11, 37.12; DESIGN-UI.md T39), over a run of
+// ur.io's own bot: a value no rule finds, redacted on one of the two, is gone from the run that ur.io has open, and what a
+// tool of the bot answers later reaches it as the marker. TestE2eUserScrub10 (user_scrub_redact_page_test.go) has a run of
+// the phone's open on both. The page's run view and its Redact are drawn from the sdk's controllers in the page's Worker,
+// which the case drives as the screen does (mmm's areas/bot/run).
 
 package sidecare2e
 
@@ -34,16 +36,16 @@ const (
 // sheet counts where it stands first: the run open at ur.io is drawn again with the marker, his record on the phone holds the
 // key no more, and a later result with it reaches the bot as the marker. The key of another note he redacts at ur.io itself,
 // and his phone has that decision too.
-func TestE2eUserScrub10(t *testing.T) {
+func TestE2eUserScrub10BotAtUrIo(t *testing.T) {
 	run := newUserVariantRun(t, "SCRUB-10", "default")
 	requireUserSdkFixture(t)
 	closing := newSiteDialogClose(t, "SCRUB-10")
-	e2eTestEnv().Run(t, func(t testing.TB) { runUserScrub10(t, run, closing) })
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserScrub10BotAtUrIo(t, run, closing) })
 	run.Complete()
 }
 
 // See the file's comment.
-func runUserScrub10(t testing.TB, run *userVariantRun, closing *caseClose) {
+func runUserScrub10BotAtUrIo(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app := self.Phone.app
 	services, repoId := self.connectNotes(ctx, t)
@@ -65,7 +67,7 @@ func runUserScrub10(t testing.TB, run *userVariantRun, closing *caseClose) {
 	page.AwaitSaid(ctx, t, "chat", bot, siteRedactAnswered+siteRedactDoor)
 	page.AwaitRest(ctx, t, "chat", bot)
 	thread := page.OpenView(ctx, t, "chat", "sessionThread", map[string]any{"agent_id": bot.Agent, "run_id": ""})
-	before := thread.Await(ctx, t, "the key in the run at ur.io", func(shown string) bool { return strings.Contains(shown, siteRedactAnswered+siteRedactDoor) })
+	before := thread.awaitShown(ctx, t, "the key in the run at ur.io", func(shown string) bool { return strings.Contains(shown, siteRedactAnswered+siteRedactDoor) })
 
 	// 2. Sam selects it on his phone and taps Redact, once the sheet says where it stands
 	record, err := app.Core().Record()
@@ -79,7 +81,7 @@ func runUserScrub10(t testing.TB, run *userVariantRun, closing *caseClose) {
 	t.Logf("the phone's sheet counts %d places in %d runs", sheet.PlaceCount, sheet.RunCount)
 
 	// ur.io draws the open run again, and the record on the phone holds the key no more
-	after := thread.Await(ctx, t, "the run at ur.io without the key", func(shown string) bool {
+	after := thread.awaitShown(ctx, t, "the run at ur.io without the key", func(shown string) bool {
 		return len(door.in(shown)) == 0 && strings.Contains(shown, userRedactMarker)
 	})
 	userRecoveryWait(ctx, t, "the record on Sam's phone without the key", func() (bool, error) {
@@ -92,7 +94,7 @@ func runUserScrub10(t testing.TB, run *userVariantRun, closing *caseClose) {
 	page.AwaitRest(ctx, t, "chat", bot)
 	calls := self.browser.Calls()
 	door.checkMasked(t, "the later result the bot read", userHumanLastMessage(t, calls[len(calls)-1]))
-	door.checkMasked(t, "the later run at ur.io", thread.Read(ctx, t))
+	door.checkMasked(t, "the later run at ur.io", thread.snapshot(ctx, t))
 
 	// 3. the key at the gate, which Sam redacts in the run at ur.io
 	asked := userTool4Call(t, &computetest.ScriptedMatch{UserText: siteRedactAskGate}, "gate", siteDialogConnection, http.MethodGet,
@@ -103,9 +105,9 @@ func runUserScrub10(t testing.TB, run *userVariantRun, closing *caseClose) {
 	page.Prompt(ctx, t, "chat", bot, siteRedactAskGate)
 	page.AwaitSaid(ctx, t, "chat", bot, siteRedactGateSaid+siteRedactGate)
 	page.AwaitRest(ctx, t, "chat", bot)
-	before += thread.Await(ctx, t, "the second key in the run at ur.io", func(shown string) bool { return strings.Contains(shown, siteRedactGateSaid+siteRedactGate) })
+	before += thread.awaitShown(ctx, t, "the second key in the run at ur.io", func(shown string) bool { return strings.Contains(shown, siteRedactGateSaid+siteRedactGate) })
 	self.redactOnPage(ctx, t, page.Agent(ctx, t, "chat", bot.Name), siteRedactGate)
-	after += thread.Await(ctx, t, "the run at ur.io without the second key", func(shown string) bool { return len(gate.in(shown)) == 0 })
+	after += thread.awaitShown(ctx, t, "the run at ur.io without the second key", func(shown string) bool { return len(gate.in(shown)) == 0 })
 	listed := awaitUserRedactList(ctx, t, app, "both keys as redacted, on Sam's phone", func(listed *sidecar.RedactionListView) bool {
 		return len(listed.Entries) == 2 && !slices.ContainsFunc(listed.Entries, func(entry *sidecar.RedactionEntry) bool { return entry.State != sidecar.RedactionStateRedact })
 	})
@@ -162,19 +164,19 @@ func (self *userSite3) redactOnPage(ctx context.Context, t testing.TB, bot *site
 	read := func(what string, done func(shown *sitePagePrivacy) bool) *sitePagePrivacy {
 		t.Helper()
 		shown := &sitePagePrivacy{}
-		view.Await(ctx, t, what, func(raw string) bool {
+		view.awaitShown(ctx, t, what, func(raw string) bool {
 			*shown = sitePagePrivacy{}
 			return json.Unmarshal([]byte(raw), shown) == nil && !shown.Loading && !shown.Busy && 0 < shown.Version && done(shown)
 		})
 		return shown
 	}
 	shown := read("what ur.io says of the run's keys", func(shown *sitePagePrivacy) bool { return !shown.ListUnavailable })
-	view.Act(ctx, t, "previewText", map[string]any{"version": shown.Version, "text": value})
+	view.act(ctx, t, "previewText", map[string]any{"version": shown.Version, "text": value})
 	shown = read("ur.io's sheet over the key", func(shown *sitePagePrivacy) bool { return shown.Preview != nil })
 	if shown.Preview.PlaceCount == 0 || shown.Preview.RunCount != 1 {
 		t.Fatalf("ur.io's sheet counts %+v, want the places of the one run", shown.Preview)
 	}
-	view.Act(ctx, t, "confirmPreview", map[string]any{"version": shown.Version, "confirm": true})
+	view.act(ctx, t, "confirmPreview", map[string]any{"version": shown.Version, "confirm": true})
 	read("ur.io's answer to Redact", func(shown *sitePagePrivacy) bool { return shown.Preview == nil && !shown.ListUnavailable })
 }
 
@@ -190,53 +192,24 @@ type sitePagePrivacy struct {
 	} `json:"preview"`
 }
 
-// One of the sdk's controllers in the page's Worker, open for a screen of tab.
-type sitePageView struct {
-	page       *sitePage
-	tab        string
-	controller string
-	id         string
-}
-
-// What the Worker answers for a view.
-type sitePageViewAnswer struct {
-	View struct {
-		Id       string          `json:"id"`
-		Snapshot json.RawMessage `json:"snapshot"`
-	} `json:"view"`
-}
-
-// Opens a controller for a screen of tab, by its name in the page's table.
-func (self *sitePage) OpenView(ctx context.Context, t testing.TB, tab string, controller string, args map[string]any) *sitePageView {
-	t.Helper()
-	opened := &sitePageViewAnswer{}
-	self.Do(ctx, t, tab, "view_open", map[string]any{"controller": controller, "args": args}, opened)
-	if opened.View.Id == "" {
-		t.Fatalf("%s opened no %s", tab, controller)
-	}
-	return &sitePageView{page: self, tab: tab, controller: controller, id: opened.View.Id}
-}
-
-// One thing the person does on the screen.
-func (self *sitePageView) Act(ctx context.Context, t testing.TB, action string, args map[string]any) {
-	t.Helper()
-	self.page.Do(ctx, t, self.tab, "view_act", map[string]any{"view": self.id, "controller": self.controller, "action": action, "args": args}, nil)
-}
-
 // What the screen draws, whole.
-func (self *sitePageView) Read(ctx context.Context, t testing.TB) string {
+func (self *sitePageView) snapshot(ctx context.Context, t testing.TB) string {
 	t.Helper()
-	answer := &sitePageViewAnswer{}
-	self.page.Do(ctx, t, self.tab, "view_read", map[string]any{"view": self.id}, answer)
+	answer := struct {
+		View struct {
+			Snapshot json.RawMessage `json:"snapshot"`
+		} `json:"view"`
+	}{}
+	self.read(ctx, t, &answer)
 	return string(answer.View.Snapshot)
 }
 
 // Waits until the screen draws what done looks for, and answers it.
-func (self *sitePageView) Await(ctx context.Context, t testing.TB, what string, done func(shown string) bool) string {
+func (self *sitePageView) awaitShown(ctx context.Context, t testing.TB, what string, done func(shown string) bool) string {
 	t.Helper()
 	shown := ""
 	if err := self.page.await(ctx, func() bool {
-		shown = self.Read(ctx, t)
+		shown = self.snapshot(ctx, t)
 		return done(shown)
 	}); err != nil {
 		t.Fatalf("%s shows no %s: %v\nit shows %.4000s\n%s", self.tab, what, err, shown, self.page.diagnosis())

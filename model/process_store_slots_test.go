@@ -10,7 +10,7 @@ package model
 // write failed as unsigned, the issuer's tick handoffs handed off again, and the worker's removal cleared what api
 // installed. Before QD-1420 the sweep read api's store, and the later of two hold/ writers stood in for both, so the
 // sweep, and the hold pass after api's mount came later than taskworker's start, sent their DELETEs as api's user,
-// which refuses them. No Postgres.
+// which refuses them. No Postgres but for the tick handoffs, which ask it whether the log went home.
 
 import (
 	"context"

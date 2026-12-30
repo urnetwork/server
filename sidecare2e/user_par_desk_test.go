@@ -144,6 +144,7 @@ func newParDesk(t testing.TB, ctx context.Context, executable string, core *side
 	}
 	workspaces := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(workspaces))
+	workspaces = harness.WorkspaceParentForTest()
 	t.Setenv("XDG_RUNTIME_DIR", directory)
 	settings := sdk.DefaultSidecarSettings()
 	settings.Instance = parDeskInstance

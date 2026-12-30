@@ -98,15 +98,15 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"controller/email_unsubscribe.go": {
 		"emailUnsubscribePost": {count: 1, class: adminUserIdOwner, why: "unsubscribe uses the account's current mail address and schedules the account's product update sync"},
 	},
+	"controller/network_storage_devices_controller.go": {
+		"NetworkStorageMoveGetDevices": {count: 1, class: adminUserIdMember, why: "which device is told of every device of the network and when it was heard: a personal network's owner's own. A team fails closed, asked beside the read (NetworkIsTeam), since the one credential that names its owner of record is a tagged lineage's, no person's device (QD-1194)"},
+	},
 	"controller/product_updates_controller.go": {
 		"mirrorProductUpdatesNetworkAdmins":        {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
 		"scheduleSyncProductUpdatesForNetworkInTx": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
 	},
 	"controller/reengagement_suppress.go": {
 		"SuppressNetworksMarketing": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail, suppressed"},
-	},
-	"controller/network_storage_devices_controller.go": {
-		"NetworkStorageMoveGetDevices": {count: 1, class: adminUserIdMember, why: "the names of the devices go to a personal network's owner alone; a team answers no member with them, since none is its owner of record"},
 	},
 	"db_migrations.go": {
 		"<decl>": {count: 5, class: adminUserIdOwner, why: "the column and its indexes"},
@@ -229,7 +229,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"CensusNetworkNameIndex":        {count: 1, class: adminUserIdOwner, why: "the census classifies names by the owning account's presence and sign-in kind"},
 	},
 	"model/network_names_model.go": {
-		"networkNameActs": {count: 1, class: adminUserIdMember, why: "who may change the name: a personal network's owner; in a team its live Owner or Admin (memberRenamesNetwork), never the owner of record, who signs in nowhere"},
+		"networkNameActs": {count: 1, class: adminUserIdMember, why: "who acts for the network in what concerns its name: a personal network's owner; in a team a live member whose role holds the Admin permission, read from network_member (memberRenamesNetwork). A client's credential is refused before the read, so a tagged lineage's, which names a team's owner of record, acts for nobody"},
 	},
 	"model/network_plan_end_notice.go": {
 		"returnedMailAddressesInTx": {count: 1, class: adminUserIdNetwork, why: "the networks a mail's reader owns, and by NetworkOfOwnSignInSql the team that theirs converted into, whose campaign mail came back"},

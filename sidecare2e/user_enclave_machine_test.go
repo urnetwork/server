@@ -257,7 +257,7 @@ func TestE2eUserEnc1(t *testing.T) {
 			if done.err != nil {
 				t.Fatalf("change the egress to %s: %v\n%s", change.mode, done.err, done.output)
 			}
-			if warned := strings.Contains(done.output, "Direct uses the provider's address."); warned != (change.mode == "direct") {
+			if warned := strings.Contains(done.output, "Direct reaches the internet from the enclave's own address. Its provider can observe connection metadata."); warned != (change.mode == "direct") {
 				t.Errorf("the change to %s warned of the provider's address %t", change.mode, warned)
 			}
 			var state *sidecar.EnclaveEgressState
@@ -825,7 +825,7 @@ func TestE2eUserEnc1MapsListener(t *testing.T) {
 		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second
 		device.Listeners.AskMinInterval, device.Listeners.AcknowledgmentRecheckInterval = 100*time.Millisecond, time.Second
 	}
-	settings.Timeout, settings.Computer, settings.Guest, settings.SaysRoomImage = 8*time.Minute, listens, listens, true
+	settings.Timeout, settings.Computer, settings.Guest = 8*time.Minute, listens, listens
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, publish = "atlas-bench", "Publish this device's list to the network?"
 		desk := world.desk

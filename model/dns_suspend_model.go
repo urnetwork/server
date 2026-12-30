@@ -449,6 +449,41 @@ func insertWithheldDnsRowInTx(ctx context.Context, tx server.PgTx, root string, 
 	))
 }
 
+// Puts sets in place of the rows at managed that a suspension withholds, with no journal row, since no edge holds them:
+// what a removal changes of a suspended zone or host (I-15), so that the lift serves the records without the device it
+// removed. Nothing changes unless a row of kind stands withheld there, as of a zone that holds no such record or whose
+// row edges serve. In tx, which takes the zone's lock.
+func replaceWithheldDnsRowsInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, kind dnsservice.DnsRecordKind, managed []dnsservice.DnsRecordKey, sets []dnsservice.DnsRecordSet) {
+	lockDnsZoneInTx(ctx, tx, root, networkId)
+	if !slices.ContainsFunc(getDnsZoneRowsInTx(ctx, tx, root, networkId), func(row *dnsStoredRow) bool {
+		return row.withheld && row.set.Kind == kind && slices.Contains(managed, row.set.Key())
+	}) {
+		return
+	}
+	now := server.NowUtc()
+	replaced := map[dnsservice.DnsRecordKey]bool{}
+	for index := range sets {
+		set := &sets[index]
+		replaced[set.Key()] = true
+		insertWithheldDnsRowInTx(ctx, tx, root, networkId, set, now)
+		rdata := set.Rdata
+		if rdata == nil {
+			rdata = []string{}
+		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_dns_record SET kind = $5, ttl = $6, rdata = $7
+				WHERE root = $1 AND owner = $2 AND rrtype = $3 AND network_id = $4 AND withheld_time IS NOT NULL
+			`,
+			root, set.Owner, int32(set.Type), networkId, string(set.Kind), int64(set.Ttl), rdata,
+		))
+	}
+	removeWithheldDnsRowsInTx(ctx, tx, root, networkId, slices.DeleteFunc(slices.Clone(managed), func(key dnsservice.DnsRecordKey) bool {
+		return replaced[key]
+	}))
+}
+
 // One zone's change, in its own transaction: the suspension it asks for, as
 // the visible rows it leaves and the copy rows they need, diffed against what
 // edges hold now.

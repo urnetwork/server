@@ -223,7 +223,7 @@ func TestE2eUserUpd5(t *testing.T) {
 		for i, test := range upd5Computers {
 			world.release = kit.promote(t, old)
 			on := world.NewComputer(ctx, tb, test.name, test.method, &computer.Args{ClockMoves: true})
-			updJoin(ctx, tb, world, on)
+			updJoinAhead(ctx, tb, world, on)
 			test.Installed(ctx, tb, on, updRelease2)
 			kit.promote(t, next)
 			name := computetest.FakeReleaseArtifactName(updRelease3, test.form, "linux", runtime.GOARCH)
@@ -459,5 +459,5 @@ func TestE2eUserUpd6(t *testing.T) {
 // UPD-6's device leg: a Mac with install.sh's ur.app and a Windows computer with the zip's folder. The Linux worker has
 // neither; TestE2eUserUpd6 runs what ur does on a computer laid out as a Mac.
 func TestE2eUserUpd6Devices(t *testing.T) {
-	t.Skip("not run: UPD-6's device leg needs a Mac with install.sh's signed ur.app and a Windows computer with the release's zip, each reaching the stand-in for ur.io, and a signed test release of both systems")
+	t.Skip("not run: UPD-6's device leg needs a Mac with install.sh's signed ur.app and a Windows computer with the release's zip, each reaching the stand-in for GitHub, and a signed test release of both systems")
 }

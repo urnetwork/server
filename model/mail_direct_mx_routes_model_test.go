@@ -15,6 +15,8 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/netip"
@@ -27,6 +29,8 @@ import (
 	"github.com/urnetwork/sidecar/mxedgeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/task"
 )
 
 // The store's gate as api's route answers it, in process: the route's format check, then api's record in root. The
@@ -439,6 +443,168 @@ func TestMailDirectMxRemovalDropsTheReceiversAddress(t *testing.T) {
 		remove(world.second)
 		if rows := testDirectMxRows(t, ctx, world.testDnsRecordsWorld); rows[1] != routers[1] || len(ListMailDirectMx(ctx, world.networkId)) != 0 {
 			t.Fatalf("mx after both removals %v, routers %v", rows, routers)
+		}
+	})
+}
+
+// A receiver removed while abuse suspends the zone, or the mail host alone, is not in the direct MX that the lift serves
+// (§12.9, I-15): mx answers with the other receiver, then with the routers once none is left.
+func TestMailDirectMxRemovalDuringASuspensionOutlastsTheLift(t *testing.T) {
+	for name, host := range map[string]string{"the zone": "", "the mail host": "mx"} {
+		t.Run(name, func(t *testing.T) {
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				ctx := context.Background()
+				world := newTestMailDirectMxWorld(t, ctx)
+				defer Testing_SetDnsUserRoot(world.root)()
+				routers := testDirectMxRows(t, ctx, world.testDnsRecordsWorld)
+				if _, err := NameMailDirectMx(ctx, world.networkId, []*MailDirectMxReceiver{
+					{ReceiverSidecarId: world.first, Address: testDirectMxFirst}, {ReceiverSidecarId: world.second, Address: testDirectMxSecond},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				store := NewMxDirectMxStore(world.root, &testMailDirectMxApiGate{root: world.root})
+				for _, receiverId := range []server.Id{world.first, world.second} {
+					if err := store.RecordDirectMxProbe(ctx, world.listed(t, ctx, receiverId), true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				removeWhileSuspended := func(receiverId server.Id) map[uint16]string {
+					t.Helper()
+					var err error
+					if host == "" {
+						err = SuspendZone(ctx, world.networkId, "case", nil)
+					} else {
+						err = SuspendHost(ctx, world.networkId, host)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					removal := &Removal{Subjects: []*RemovalSubject{{NetworkId: world.networkId, Kind: sidecar.RevocationKindSidecar, SubjectId: receiverId}}}
+					if err := dnsCatchRefusal(func() {
+						server.Tx(ctx, func(tx server.PgTx) {
+							if err := applyMailDirectMxRemovalEffectInTx(ctx, tx, removal); err != nil {
+								panic(dnsWriteRefusal{err: err})
+							}
+						}, server.TxReadCommitted)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if rows := testDirectMxRows(t, ctx, world.testDnsRecordsWorld); rows[1] != "" {
+						t.Errorf("the removal served mx of what is suspended: %v", rows)
+					}
+					if err := Restore(ctx, world.networkId, host); err != nil {
+						t.Fatal(err)
+					}
+					return testDirectMxRows(t, ctx, world.testDnsRecordsWorld)
+				}
+				if rows := removeWhileSuspended(world.first); strings.Contains(rows[1], testDirectMxFirst.String()) || !strings.Contains(rows[1], testDirectMxSecond.String()) {
+					t.Errorf("mx after the lift, the first receiver removed: %v", rows)
+				}
+				if rows := removeWhileSuspended(world.second); !maps.Equal(rows, routers) {
+					t.Errorf("mx after the lift, both receivers removed: %v, routers %v", rows, routers)
+				}
+			})
+		})
+	}
+}
+
+// A receiver removed while the root is being restored, as by a removal that taskworker's queue brought back from the
+// backup, commits without its records, which take no write then. Once the root takes writes the task that the removal
+// left takes the receiver's key out of the TLSA and its address out of the direct MX (I-15). It changes nothing before.
+func TestMailReceiverRemovedWhileTheRootRestoresLeavesItsRecordsAfterwards(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestMailDirectMxWorld(t, ctx)
+		defer Testing_SetDnsUserRoot(world.root)()
+		if _, err := NameMailDirectMx(ctx, world.networkId, []*MailDirectMxReceiver{
+			{ReceiverSidecarId: world.first, Address: testDirectMxFirst}, {ReceiverSidecarId: world.second, Address: testDirectMxSecond},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		store := NewMxDirectMxStore(world.root, &testMailDirectMxApiGate{root: world.root})
+		for _, receiverId := range []server.Id{world.first, world.second} {
+			if err := store.RecordDirectMxProbe(ctx, world.listed(t, ctx, receiverId), true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inTx := func(callback func(tx server.PgTx) error) {
+			t.Helper()
+			if err := dnsCatchRefusal(func() {
+				server.Tx(ctx, func(tx server.PgTx) {
+					if err := callback(tx); err != nil {
+						panic(dnsWriteRefusal{err: err})
+					}
+				}, server.TxReadCommitted)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inTx(func(tx server.PgTx) error {
+			_, err := DnsPutTlsaInTx(ctx, tx, world.networkId, world.root, mailRouteHost, nil)
+			return err
+		})
+		value := func(receiverId server.Id) string {
+			return "3 1 1 " + strings.ToUpper(hex.EncodeToString(world.spki[receiverId]))
+		}
+		tlsa := func() []string {
+			return testDnsTlsaValues(t, ctx, world.root, world.networkId, world.apex)
+		}
+		if values := tlsa(); len(values) != 2 || !slices.Contains(values, value(world.first)) {
+			t.Fatalf("tlsa with both receivers: %v", values)
+		}
+
+		if err := SetDnsRestoring(ctx, world.root, true); err != nil {
+			t.Fatal(err)
+		}
+		removal := &Removal{Subjects: []*RemovalSubject{{NetworkId: world.networkId, Kind: sidecar.RevocationKindSidecar, SubjectId: world.first}}, Time: server.NowUtc()}
+		inTx(func(tx server.PgTx) error {
+			if err := applyDnsTlsaRemovalEffectInTx(ctx, tx, removal); err != nil {
+				return err
+			}
+			return applyMailDirectMxRemovalEffectInTx(ctx, tx, removal)
+		})
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+		run := func() (count int, returnErr error) {
+			t.Helper()
+			for _, pending := range task.GetTasks(ctx, task.ListPendingTasks(ctx)...) {
+				args := &WriteRemovedMailRecordsArgs{}
+				if !strings.HasSuffix(pending.FunctionName, "WriteRemovedMailRecordsTask") {
+					continue
+				}
+				if err := json.Unmarshal([]byte(pending.ArgsJson), args); err != nil {
+					t.Fatal(err)
+				}
+				if args.NetworkId == world.networkId {
+					count += 1
+					_, returnErr = WriteRemovedMailRecordsTask(args, clientSession)
+				}
+			}
+			return
+		}
+		if count, err := run(); count != 0 && !errors.Is(err, errRemovedMailRecordsRestoring) {
+			t.Errorf("the task while the root restores: %v", err)
+		}
+		if values := tlsa(); len(values) != 2 {
+			t.Errorf("tlsa while the root restores: %v", values)
+		}
+
+		if err := SetDnsRestoring(ctx, world.root, false); err != nil {
+			t.Fatal(err)
+		}
+		count, err := run()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if values := tlsa(); !slices.Equal(values, []string{value(world.second)}) {
+			t.Errorf("tlsa after the restore, with %d tasks left by the removal: %v, want the other receiver's key alone", count, values)
+		}
+		if rows := testDirectMxRows(t, ctx, world.testDnsRecordsWorld); rows[1] != "direct "+testDirectMxSecond.String() {
+			t.Errorf("mx after the restore, with %d tasks left by the removal: %v, want the other receiver's address alone", count, rows)
+		}
+		serial := world.serial(t, ctx)
+		if _, err := run(); err != nil || world.serial(t, ctx) != serial {
+			t.Errorf("the task again: %v, from serial %d to %d", err, serial, world.serial(t, ctx))
 		}
 	})
 }

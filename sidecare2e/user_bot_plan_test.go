@@ -56,6 +56,7 @@ func (self *userBot7Plan) open(t testing.TB, ctx context.Context, name, model st
 	}
 	parent := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(parent))
+	parent = harness.WorkspaceParentForTest()
 	view, err := self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
@@ -146,12 +147,21 @@ func requireUserBot7PlanOnce(t testing.TB, name string, calls []computetest.Fake
 	}
 }
 
-// What the company was sent of a request: the names of its tools, and whether it opens as a weak harness does.
+// What the company was sent of a request: the names of its tools, which OpenAI takes in one namespace, and whether it opens
+// as a weak harness does.
 func readUserBot7PlanRequest(t testing.TB, request computetest.FakePlanRequest) (tools []string, weak bool) {
 	t.Helper()
 	declared, err := userPlanTools(request.Body)
 	if err != nil {
 		t.Fatalf("read the request the company took: %v", err)
+	}
+	sent := struct {
+		Tools []struct {
+			Type string `json:"type"`
+		} `json:"tools"`
+	}{}
+	if err := json.Unmarshal(request.Body, &sent); err != nil || len(sent.Tools) != 1 || sent.Tools[0].Type != "namespace" {
+		t.Fatalf("the company took its tools as %+v, not in one namespace: %v", sent.Tools, err)
 	}
 	for _, tool := range declared {
 		tools = append(tools, tool.Name)

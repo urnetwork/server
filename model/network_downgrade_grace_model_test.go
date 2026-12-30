@@ -195,31 +195,33 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		}
 		connect.AssertEqual(t, listed.Kind, NetworkDowngradeGraceKindLapse)
 		connect.AssertEqual(t, *listed.Refusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: 0, Used: 6000, Upgrade: true})
-		t.Cleanup(Testing_SetNetworkStoragePlanRules(false))
-		for _, c := range []struct {
-			price    float64
-			limit    int64
-			mailRoom bool
-		}{
-			// unpriced: Team's `storage`, 5000, under which 6000 is not
-			{price: 0, limit: 5000, mailRoom: false},
-			// priced: storage_overage_max, 9000
-			{price: 0.05, limit: 9000, mailRoom: true},
-		} {
-			team.overageStorageGibMonthUsd = c.price
-			grace := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
-			if grace == nil {
-				t.Fatalf("price %v: not listed", c.price)
+		for _, planRules := range []bool{true, false} {
+			t.Cleanup(Testing_SetNetworkStoragePlanRules(planRules))
+			for _, c := range []struct {
+				price    float64
+				limit    int64
+				mailRoom bool
+			}{
+				// unpriced: Team's `storage`, 5000, under which 6000 is not
+				{price: 0, limit: 5000, mailRoom: false},
+				// priced: storage_overage_max, 9000
+				{price: 0.05, limit: 9000, mailRoom: true},
+			} {
+				team.overageStorageGibMonthUsd = c.price
+				grace := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
+				if grace == nil {
+					t.Fatalf("plan rules %t, price %v: not listed", planRules, c.price)
+				}
+				connect.AssertEqual(t, grace.Kind, NetworkDowngradeGraceKindLapse)
+				connect.AssertEqual(t, grace.MailRefusal == nil, c.mailRoom)
+				if !c.mailRoom {
+					connect.AssertEqual(t, *grace.MailRefusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: c.limit, Used: 6000, Upgrade: true})
+				}
+				teamGrace, err := GetNetworkDowngradeGrace(ctx, teamNetwork)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, teamGrace.FromTier, NetworkTierTeam)
+				connect.AssertEqual(t, teamGrace.PaidStorageLimitByteCount, c.limit)
 			}
-			connect.AssertEqual(t, grace.Kind, NetworkDowngradeGraceKindLapse)
-			connect.AssertEqual(t, grace.MailRefusal == nil, c.mailRoom)
-			if !c.mailRoom {
-				connect.AssertEqual(t, *grace.MailRefusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: c.limit, Used: 6000, Upgrade: true})
-			}
-			teamGrace, err := GetNetworkDowngradeGrace(ctx, teamNetwork)
-			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, teamGrace.FromTier, NetworkTierTeam)
-			connect.AssertEqual(t, teamGrace.PaidStorageLimitByteCount, c.limit)
 		}
 	})
 }

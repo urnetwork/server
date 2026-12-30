@@ -185,8 +185,8 @@ type userOpenShown struct {
 
 // What the screen shows, for a failure, without a long file's text.
 func (self *userOpenShown) String() string {
-	return fmt.Sprintf("cards %+v, revision %.400s, conflict %.400s, text %.200q, busy %t, failed %t, dirty %t, editable %t",
-		self.Cards, fmt.Sprintf("%+v", self.Revision), fmt.Sprintf("%+v", self.Conflict), self.Text, self.Busy, self.Failed, self.Dirty, self.Editable)
+	return fmt.Sprintf("cards %+v, revision %.400s, conflict %.400s, text %.200q, busy %t, reading %t, failed %t, dirty %t, editable %t",
+		self.Cards, fmt.Sprintf("%+v", self.Revision), fmt.Sprintf("%+v", self.Conflict), self.Text, self.Busy, self.Reading, self.Failed, self.Dirty, self.Editable)
 }
 
 // Keeps what the screen on device shows for the case's shared close.

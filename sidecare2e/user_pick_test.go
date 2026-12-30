@@ -1549,7 +1549,7 @@ func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Conte
 			t.Fatal(err)
 		}
 	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: userPickAsks + "Chat? [y/N] ", answer: "y"})
-	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, sidecar.ErrDaemonMethodPersonOnly.Error()) {
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || userPersonOnlyRefusals(shown) == 0 {
 		t.Errorf("under a harness ur %v: %v\n%s", args, err, shown)
 	}
 	session, _, _, closeMcp := userCalendarMcp(ctx, t, self.device.T3Device)
@@ -2022,7 +2022,7 @@ func TestE2eUserPick10(t *testing.T) {
 		for _, id := range view.Recommendations {
 			order = append(order, view.Entry(id))
 		}
-		order = append(order, view.Rows...)
+		order = append(order, userPickByTier(view)...)
 		last := slices.IndexFunc(order, func(row *sidecar.InferPickerRow) bool { return row.Id == userPickQwen })
 		if last < 0 {
 			t.Fatalf("Files and data lists %v", userPickIds(view.Rows))

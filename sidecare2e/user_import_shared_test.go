@@ -73,7 +73,7 @@ func (self *userImportRoomWorld) openShares(ctx context.Context, t testing.TB) *
 	return shares
 }
 
-// Shares the program from the desktop's app: its review, Dana's yes on the phone, kind 28, then the page served.
+// Shares the program from the desktop's app with any URnetwork account: its review, Dana's yes on the phone, kind 28, then the page served.
 func (self *userImportRoomWorld) share(ctx context.Context, t testing.TB, shares *programShareWorld, program sidecar.Id, description string) *sidecar.ProgramShareReview {
 	t.Helper()
 	programs := self.desk.app.Programs()
@@ -84,7 +84,8 @@ func (self *userImportRoomWorld) share(ctx context.Context, t testing.TB, shares
 	raw, err := programs.ReviewShare(program.String(), string(options))
 	review := decodeUserImport[sidecar.ProgramShareReview](t, "the share's sheet", raw, err)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
-	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Description != description || review.History {
+	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Description != description ||
+		review.Audience != sidecar.ProgramShareAudienceNameAnyone || review.History {
 		t.Fatalf("the share's sheet: %s", raw)
 	}
 	raw, err = programs.Share(review.ReviewId)

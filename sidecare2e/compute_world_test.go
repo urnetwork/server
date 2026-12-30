@@ -153,6 +153,8 @@ func newComputeLedgerWorldOnDomain(t testing.TB, domain string) *computeLedgerWo
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.CaseClose = caseCloseRunning.Load()
+	// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads
+	settings.EvsPurgeDrainTimeout = time.Second
 	configureComputeLedgerWorld(settings, domain)
 	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 	if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -272,7 +274,7 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,
@@ -282,7 +284,7 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
 		WarpStatus:     &router.WarpStatusState{},
-	}, 0)
+	}), 0)
 }
 
 // Points a device's broker client at the world's host table.

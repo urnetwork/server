@@ -693,6 +693,16 @@ func TestAclEdgeEndpointGrant(t *testing.T) {
 		snapshot: &sidecar.AclGateSnapshot{Config: &sidecar.ConfigState{}, Acl: state},
 	})
 	networkId := server.NewId()
+	// the network's log is api's, whose grants alone publish; the names of one that keeps its own log are
+	// TestEdgeLoginCommunityEndpointSignsInOnItsNamesAlone's
+	previousLogLocal := edgeLoginNetworkLogLocal
+	edgeLoginNetworkLogLocal = func(ctx context.Context, asked server.Id) (bool, bool, error) {
+		if asked != networkId {
+			return false, false, errors.New("another network")
+		}
+		return false, false, nil
+	}
+	t.Cleanup(func() { edgeLoginNetworkLogLocal = previousLogLocal })
 	membersOff := &EdgeEndpoint{Audience: members, VisitorPays: off}
 	for _, c := range []struct {
 		host     string

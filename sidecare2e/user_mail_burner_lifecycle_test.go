@@ -897,19 +897,21 @@ func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 		t.Fatal(err)
 	}
 	owner := dns.CanonicalName(dns.Fqdn(domain))
-	nullMx := false
+	nullMx, copied := false, false
 	for _, record := range zone.RecordSets {
 		name := dns.CanonicalName(dns.Fqdn(record.Name))
-		if !dns.IsSubDomain(owner, name) || name == owner && record.Kind == string(dnsservice.DnsRecordKindCopy) {
-			continue
-		}
-		if name != owner || record.Type != "MX" || !slices.Equal(record.Values, []string{"0 ."}) {
+		switch {
+		case !dns.IsSubDomain(owner, name):
+		case name == owner && record.Type == "MX" && slices.Equal(record.Values, []string{"0 ."}):
+			nullMx = true
+		case name == owner && record.Kind == string(dnsservice.DnsRecordKindCopy):
+			copied = true
+		default:
 			t.Fatalf("the burned label still has a %s record at %s", record.Type, record.Name)
 		}
-		nullMx = true
 	}
-	if !nullMx {
-		t.Fatal("the burned label has no null MX")
+	if !nullMx || !copied {
+		t.Fatalf("the burned label has its null MX: %t, and a copy of the wildcard's other records: %t", nullMx, copied)
 	}
 }
 
@@ -987,14 +989,10 @@ func checkBurnerDkimRetirement(ctx context.Context, t testing.TB, world *World, 
 	if result.FailedCount != 0 || result.RemovedFromDnsCount != 1 {
 		t.Fatalf("expiring the burned label's final selector: %+v", result)
 	}
-	// The burned label keeps its null MX, so the zone's wildcard says nothing below it (RFC 4592): the key's name holds
-	// nothing, which the zone denies under its signature.
+	// The burned label keeps its null MX, so the zone's wildcard says nothing below it (RFC 4592): the key's name is none,
+	// which the zone denies under its signature.
 	if _, err := world.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
-		return answer.Authoritative && (answer.Rcode == dns.RcodeSuccess || answer.Rcode == dns.RcodeNameError) && len(answer.Answer) == 0 &&
-			slices.ContainsFunc(answer.Ns, func(record dns.RR) bool {
-				signature, ok := record.(*dns.RRSIG)
-				return ok && signature.TypeCovered == dns.TypeSOA
-			})
+		return answer.Authoritative && dnsAnswerDeniesName(answer, owner)
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

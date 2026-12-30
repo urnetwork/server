@@ -6,7 +6,8 @@ package model
 // writes spending the write budget as P0; the gate path, a rows-only verifier reading the log from
 // the store, under the Postgres tripwire (I-12); an ApprovalDelivery and a RepoPrefixRules judged as every reader judges it
 // (ACL-M2-18): refused at launch, where the client-checked prefix rules are dark (QD-1032), and with the
-// rules on the id-level table they keep for Later.
+// rules on the id-level table they keep for Later. Each append reads in Postgres whether the log is handed
+// back (config_log_handback.go), so a test that appends runs in the test environment.
 
 import (
 	"bytes"
@@ -67,7 +68,7 @@ func testConfigLogSuiteFactory(advanceHead func(ctx context.Context, networkId s
 }
 
 // T2's fake first cluster.
-func testConfigLogFakeCluster(t *testing.T) sidecar.BlobCluster {
+func testConfigLogFakeCluster(t testing.TB) sidecar.BlobCluster {
 	blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
 	cluster, err := blobs.FirstCluster()
 	if err != nil {

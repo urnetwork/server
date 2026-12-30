@@ -276,6 +276,8 @@ type smtpDkimKeyRow struct {
 	sidecarId server.Id
 	publicKey []byte
 	state     string
+	// its device's removal took it, and not the device itself: both times are the removal's
+	isTaken bool
 }
 
 // The network's selectors still in DNS, published or retired, locked for the call.
@@ -308,23 +310,49 @@ func getSmtpDkimLiveKeysInTx(ctx context.Context, tx server.PgTx, networkId serv
 func getSmtpDkimKeyRowInTx(ctx context.Context, tx server.PgTx, selector string, domain string) (row *smtpDkimKeyRow, networkId server.Id) {
 	result, err := tx.Query(
 		ctx,
-		`SELECT selector, domain, sidecar_id, public_key, state, network_id FROM smtp_dkim_key WHERE selector = $1 AND domain = $2 FOR UPDATE`,
+		`
+		SELECT selector, domain, sidecar_id, public_key, state, COALESCE(retire_time = remove_time, false), network_id
+		FROM smtp_dkim_key
+		WHERE selector = $1 AND domain = $2
+		FOR UPDATE
+		`,
 		selector,
 		domain,
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			row = &smtpDkimKeyRow{}
-			server.Raise(result.Scan(&row.selector, &row.domain, &row.sidecarId, &row.publicKey, &row.state, &networkId))
+			server.Raise(result.Scan(&row.selector, &row.domain, &row.sidecarId, &row.publicKey, &row.state, &row.isTaken, &networkId))
 		}
 	})
 	return
 }
 
+// Publishes a selector again that its device's removal took, at now: the device's client was removed and the device signed
+// in again, which a revoked one can't. Its record may still be in dns, where the zone took no write since. False for one
+// that the device had retired before, which stays gone.
+func republishSmtpDkimKeyInTx(ctx context.Context, tx server.PgTx, selector string, domain string, now time.Time) bool {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		UPDATE smtp_dkim_key
+		SET state = $3, publish_time = $5, retire_time = NULL, remove_time = NULL
+		WHERE selector = $1 AND domain = $2 AND state IN ($4, $6) AND retire_time = remove_time
+		`,
+		selector,
+		domain,
+		SmtpDkimKeyStatePublished,
+		SmtpDkimKeyStateRemoved,
+		now.UTC(),
+		SmtpDkimKeyStateRetired,
+	))
+	return tag.RowsAffected() == 1
+}
+
 // POST /smtp/dkim-keys's write (see the file header), at now. In one transaction: each retirement of a selector
 // the caller holds marks it retired, kept in DNS 7 days, and one it does not hold, or already retired, is no
 // error; each publish of a selector the caller published with the same key is no error and puts back a record the zone
-// lost or holds another key in, and any other stored
+// lost or holds another key in, or that the caller's own removal took out before it signed in again, and any other stored
 // selector is refused; each new one past the network's dns_dkim_selectors device selectors, burners' never
 // counted, refuses the whole call with the quota's refusal; each new one is a smtp_dkim_key row and its record,
 // with its admin event, through §12's writers. The answer echoes every selector published and retired.
@@ -425,19 +453,22 @@ func PublishSmtpDkimKeys(
 			sidecarId := caller.SidecarId
 			for _, publish := range args.Publish {
 				row, networkId := getSmtpDkimKeyRowInTx(ctx, tx, publish.Selector, publish.Domain)
-				if row != nil {
-					if networkId != caller.NetworkId || row.sidecarId != caller.SidecarId || row.state != SmtpDkimKeyStatePublished || string(row.publicKey) != string(publish.PublicKey) {
-						refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
-					}
+				isHeld := row != nil && networkId == caller.NetworkId && row.sidecarId == caller.SidecarId && string(row.publicKey) == string(publish.PublicKey)
+				isBack := isHeld && row.state != SmtpDkimKeyStatePublished && row.isTaken
+				if row != nil && !isBack && (!isHeld || row.state != SmtpDkimKeyStatePublished) {
+					refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
 				}
 				burnerLabel := targets[publish.Selector]
-				if row == nil {
-					if burnerLabel == "" {
-						if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
-							refuse(err)
-						}
-						publishedDeviceCount += 1
+				if burnerLabel == "" && (row == nil || isBack) {
+					if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
+						refuse(err)
 					}
+					publishedDeviceCount += 1
+				}
+				if isBack && !republishSmtpDkimKeyInTx(ctx, tx, publish.Selector, publish.Domain, now) {
+					refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
+				}
+				if row == nil {
 					key := &smtpedgeservice.SmtpDkimKey{
 						Selector:  publish.Selector,
 						Domain:    publish.Domain,
@@ -500,19 +531,17 @@ func init() {
 }
 
 // The removal effect (I-15; §14.6: removal deletes the sidecar's selectors in the same write): each removed
-// sidecar's selectors, in network then sidecar order so two removals lock alike. Idempotent: a removed key's row
-// is never published again, so a second run, §19.10's replay among them, writes nothing.
+// sidecar's selectors, a removed client's among them (removedSidecarsInTx), in network then sidecar order so two
+// removals lock alike. Idempotent: a removed key's row is published again by its own device alone, which has to be
+// signed in again for it, so a second run, §19.10's replay among them, writes nothing.
 func applySmtpDkimRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal *Removal) error {
 	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg9Linked() {
 		return nil
 	}
-	subjects := slices.Clone(removal.SubjectsOf(sidecar.RevocationKindSidecar))
-	slices.SortFunc(subjects, func(a *RemovalSubject, b *RemovalSubject) int {
-		if order := a.NetworkId.Cmp(b.NetworkId); order != 0 {
-			return order
-		}
-		return a.SubjectId.Cmp(b.SubjectId)
-	})
+	subjects, err := removedSidecarsInTx(ctx, tx, removal)
+	if err != nil {
+		return err
+	}
 	at := removal.Time
 	if at.IsZero() {
 		at = server.NowUtc()
@@ -527,9 +556,11 @@ func applySmtpDkimRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal
 
 // Takes every selector of the sending sidecar sidecarId of networkId, its client's to the routes, out of DNS in
 // tx, the removal's own, and marks its rows removed at removeTime, kept 30 days for late reports (§14.14).
-// Returns how many left DNS. A zone that takes no write now, restoring or suspended, keeps that selector's record:
-// its row is marked retired as of DkimRetiredKeepTimeout before removeTime, so key expiry takes it out at its next
-// run once the zone takes writes, and the removal still commits (I-15 never waits on a zone).
+// Returns how many left DNS. A zone that takes no write there now, restoring, or suspended whole or at a burner's host,
+// keeps that selector's record: its row is marked retired as of DkimRetiredKeepTimeout before removeTime, so key expiry
+// takes it out at its next run once the zone takes writes, and the removal still commits (I-15 never waits on a zone).
+// A row that the device had not retired itself has the same retire_time and remove_time from here on: that is how the
+// device, signed in again, is known to have it back (republishSmtpDkimKeyInTx).
 func DeleteSmtpDkimKeysForClientInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, removeTime time.Time) (removedCount int, returnErr error) {
 	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg9Linked() {
 		return 0, nil
@@ -566,7 +597,10 @@ func DeleteSmtpDkimKeysForClientInTx(ctx context.Context, tx server.PgTx, networ
 				ctx,
 				`
 				UPDATE smtp_dkim_key
-				SET state = $3, retire_time = COALESCE(retire_time, $4), remove_time = $4
+				SET
+					state = $3,
+					retire_time = CASE WHEN retire_time IS NULL OR retire_time = remove_time THEN $4::timestamp ELSE retire_time END,
+					remove_time = $4
 				WHERE selector = $1 AND domain = $2
 				`,
 				ref.selector,
@@ -575,10 +609,17 @@ func DeleteSmtpDkimKeysForClientInTx(ctx context.Context, tx server.PgTx, networ
 				removeTime.UTC(),
 			))
 			removedCount += 1
-		case IsDnsZoneWaiting(err):
+		case isRemovalZoneWaiting(err):
 			server.RaisePgResult(tx.Exec(
 				ctx,
-				`UPDATE smtp_dkim_key SET state = $3, retire_time = $4 WHERE selector = $1 AND domain = $2`,
+				`
+				UPDATE smtp_dkim_key
+				SET
+					state = $3,
+					retire_time = $4,
+					remove_time = CASE WHEN retire_time IS NULL OR retire_time = remove_time THEN $4::timestamp END
+				WHERE selector = $1 AND domain = $2
+				`,
 				ref.selector,
 				ref.domain,
 				SmtpDkimKeyStateRetired,

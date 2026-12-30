@@ -200,6 +200,15 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	self.farm.took(userFindDeskName, userFindWinterPath, self.oldText, old.Version)
 	self.farm.took(userFindDeskName, userFindSpringPath, recentText, recent.Version)
 
+	// A device that administers the mailbox builds its index once, whole, of the mail there is (DESIGN 15.7, owner decision
+	// 169). A mailbox with an older index has had that build, and one that came after the archive would leave it out, whose
+	// message the mailbox never took. Another device may be at it, and this one then waits for the index's lock.
+	if err := waitUserFind(ctx, t, func() error {
+		_, err := sidecar.MailIndexBuildOnce(ctx, &sidecar.MailIndexBuildArgs{Repo: evs.Repo(self.mailboxId)})
+		return err
+	}); err != nil {
+		t.Fatalf("the mailbox's first index: %v", err)
+	}
 	at := time.Now().UTC().Truncate(time.Second).Add(-userFindOldAge)
 	message := "From: Orchard supply <bills@supply.example>\r\nTo: Dana <" + address + ">\r\nSubject: " + userFindOldSubject + "\r\nDate: " + at.Format(time.RFC1123Z) +
 		"\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nTwelve crates.\r\n"

@@ -1,99 +1,249 @@
-// What the key origin's frame draws its private input sheet with (loader.js's openPrivateSheet), and the person in front of
-// it: they read the words in the order they stand there, type into the masked fields, tick a box and press a button. An
-// element takes no style attribute and no markup, which the key origin's policy refuses. The browser tells the frame nothing
-// of what lies over it, as Firefox and Safari don't.
+// What the key origin draws its own sheets in (loader.js's openGuardedSheet, openPrivateSheet and their like): the frame in
+// ur.io's page, or a window of its own that a press in the frame opened, as Chromium has them. The sheets themselves are the
+// loader's. And the person in front of them, who reads the words in the order they stand there, types into the fields, ticks
+// a box and presses a button once they have read what is there. An element takes no style attribute and no markup, which the
+// key origin's policy refuses.
 
-// A click or a key of the person's own.
-const own = (fields = {}) => ({isTrusted: true, ...fields});
+// How long something stands before the person presses on it, longer than the sheets answer nothing after a new look
+// (loader.js's settleMillis). How long they wait for a button that isn't there yet. How often both are looked at.
+const readMillis = 1500;
+const waitMillis = 60 * 1000;
+const lookMillis = 50;
+
+// Elements whose words stand in their parent's line.
+const inline = new Set(["bdi", "span", "b"]);
+
+// Something the person does at an element.
+const own = (type) => ({type, isTrusted: true, preventDefault() {}});
+
+const wait = (millis) => new Promise((resolve) => { setTimeout(resolve, millis); });
+
+// A run of text in an element.
+class Words {
+  constructor(text) { Object.assign(this, {textContent: String(text), parentNode: null}); }
+  get words() { return this.textContent; }
+}
 
 class FrameElement {
-  constructor(name, document) {
-    Object.assign(this, {name, ownerDocument: document, children: [], parent: null, style: {}, attributes: {}, listeners: {}, hidden: false, isOpen: false,
-      value: "", type: "", className: "", checked: false, disabled: false});
+  constructor(localName, document) {
+    Object.assign(this, {localName, ownerDocument: document, childNodes: [], parentNode: null, style: {}, attributes: {}, listeners: {}, value: "", type: "",
+      checked: false, disabled: false, open: false, scrollTop: 0, isHidden: false});
+    const classes = new Set();
+    this.classList = {
+      contains: (name) => classes.has(name),
+      toggle: (name, isOn) => { if (isOn) classes.add(name); else classes.delete(name); },
+    };
   }
-  get textContent() { return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join(""); }
-  set textContent(text) { this.replaceChildren(...(text === "" ? [] : [String(text)])); }
-  append(...children) {
-    for (const child of children) if (typeof child !== "string") child.parent = this;
-    this.children.push(...children);
+
+  get children() { return this.childNodes.filter((node) => node instanceof FrameElement); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(""); }
+  // the same text again is no new look
+  set textContent(text) { if (text !== this.textContent) this.replaceChildren(...(text === "" ? [] : [text])); }
+  get hidden() { return this.isHidden; }
+  set hidden(isHidden) {
+    if (isHidden === this.isHidden) return;
+    this.isHidden = isHidden;
+    this.ownerDocument.changed();
   }
-  replaceChildren(...children) {
-    this.children = [];
-    this.append(...children);
+
+  append(...nodes) {
+    for (const each of nodes) {
+      const node = each instanceof FrameElement ? each : new Words(each);
+      node.parentNode?.drop(node);
+      node.parentNode = this;
+      this.childNodes.push(node);
+    }
+    this.ownerDocument.changed();
   }
+  replaceChildren(...nodes) {
+    for (const node of this.childNodes) node.parentNode = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  drop(node) { this.childNodes = this.childNodes.filter((other) => other !== node); }
   remove() {
-    if (this.parent !== null) this.parent.children = this.parent.children.filter((child) => child !== this);
-    this.parent = null;
+    this.parentNode?.drop(this);
+    this.parentNode = null;
+    this.ownerDocument.changed();
   }
+
+  showModal() {
+    this.open = true;
+    this.ownerDocument.changed();
+  }
+  close() { this.open = false; }
+  focus() {}
+  scrollIntoView() {}
   setAttribute(name, value) {
     if (name === "style") throw new Error("the key origin's policy refuses a style attribute");
     this.attributes[name] = value;
   }
   addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
   removeEventListener(type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((other) => other !== listener); }
-  focus() {}
-  showModal() {
-    if (this.isOpen || this.parent === null) throw new DOMException("the dialog can't open", "InvalidStateError");
-    this.isOpen = true;
+  act(type) { for (const listener of this.listeners[type] ?? []) listener(own(type)); }
+
+  // Whether the document draws it: it stands in it, and neither it nor what it stands in is hidden or a closed dialog.
+  get isDrawn() {
+    if (this.isHidden || this.localName === "dialog" && !this.open) return false;
+    return this === this.ownerDocument.body || this.parentNode !== null && this.parentNode.isDrawn;
   }
-  close() { this.isOpen = false; }
-  act(type, event) { for (const listener of this.listeners[type] ?? []) listener(event); }
-  // The shown elements of that name in it, itself among them.
-  all(name) {
-    if (this.hidden) return [];
-    return [...(this.name === name ? [this] : []), ...this.children.flatMap((child) => (typeof child === "string" ? [] : child.all(name)))];
-  }
-  // What a person reads in it: each element on lines of its own, but for one within a sentence.
+  // All of that name that the document draws, in the order they stand there.
+  all(name) { return [...(this.localName === name && this.isDrawn ? [this] : []), ...this.children.flatMap((child) => child.all(name))]; }
   get words() {
-    if (this.hidden) return "";
-    const lines = [""];
-    for (const child of this.children) {
-      if (typeof child === "string") lines[lines.length - 1] += child;
-      else if (child.name === "bdi" || child.name === "span") lines[lines.length - 1] += child.words;
-      else lines.push(child.words, "");
+    if (!this.isDrawn) return "";
+    let line = "";
+    const lines = [];
+    for (const node of this.childNodes) {
+      if (node instanceof Words || inline.has(node.localName)) line += node.words;
+      else {
+        lines.push(line, node.words);
+        line = "";
+      }
     }
-    return lines.filter(Boolean).join("\n");
+    return [...lines, line].filter(Boolean).join("\n");
   }
 }
 
-// The frame's document, empty until a sheet opens. page is the window of the page that it lies in.
-export class FrameDocument {
-  constructor(page) {
-    this.visibilityState = "visible";
-    this.adoptedStyleSheets = [];
-    this.defaultView = {parent: page, CSS: {supports: () => true}, CSSStyleSheet: class { replaceSync() {} }};
+// The document of one window, empty until a sheet opens.
+class FrameDocument {
+  constructor(window) {
+    Object.assign(this, {defaultView: window, visibilityState: "visible", readyState: "complete", adoptedStyleSheets: [], listeners: {}, changedAt: 0});
     this.body = new FrameElement("body", this);
     this.documentElement = new FrameElement("html", this);
+    this.permissionsPolicy = {allowsFeature: (feature) => window.allows(feature)};
   }
-  addEventListener() {}
-  removeEventListener() {}
   createElement(name) { return new FrameElement(name, this); }
+  hasFocus() { return true; }
+  addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
+  removeEventListener(type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((other) => other !== listener); }
 
-  // What the person does: the masked fields' values in order, the boxes to tick by the words beside them, a button by
-  // its own. The answer is what stands there afterwards, with no field's value, only whether it holds one.
-  act({type = [], tick = [], press}) {
-    const fields = this.body.all("input").filter((input) => input.type !== "checkbox");
+  // Something looks another way from now on.
+  changed() { this.changedAt = performance.now(); }
+
+  // The person goes to another tab or comes back.
+  show(isVisible) {
+    this.visibilityState = isVisible ? "visible" : "hidden";
+    for (const listener of this.listeners.visibilitychange ?? []) listener(own("visibilitychange"));
+  }
+}
+
+// What Chromium tells a frame of an element, isVisible among it: here the person sees all of one that is drawn, or nothing.
+class IntersectionObserverEntry {
+  constructor(target, isSeen) { Object.assign(this, {target, isIntersecting: isSeen, intersectionRatio: isSeen ? 1 : 0, isSeen}); }
+  get isVisible() { return this.isSeen; }
+}
+
+// A window with a document of the key origin's: the frame in ur.io's page, which isShown answers for, or one of its own that
+// has no parent. credentials(isFramed) are the browser's passkeys as they are asked for there, and allows(feature) says what
+// the page's policy lets the frame do.
+export class FrameWindow {
+  constructor({parent = null, hash = "", navigator, credentials, isShown = () => true, allows = () => true, ...events}) {
+    const window = this;
+    const watching = new Set();
+    Object.assign(this, events, {
+      parent: parent ?? this, location: {pathname: "/v1/", hash}, closed: false, allows, isShown, performance, console, AbortController, IntersectionObserverEntry,
+      navigator: {...navigator, credentials: credentials(parent !== null), clipboard: {writeText: async () => {}}},
+      CSS: {supports: () => true}, CSSStyleSheet: class { replaceSync(text) { this.text = text; } },
+      setTimeout, clearTimeout, setInterval, clearInterval, watching,
+      IntersectionObserver: class {
+        constructor(told, {delay = 0} = {}) { Object.assign(this, {told, delay, watched: new Map(), timer: null}); }
+        observe(element) {
+          this.watched.set(element, null);
+          this.timer ??= setInterval(() => this.look(), Math.max(this.delay, 16));
+          watching.add(this);
+        }
+        look() {
+          const entries = [];
+          for (const [element, was] of this.watched) {
+            const isSeen = window.isShown() && element.isDrawn;
+            if (isSeen === was) continue;
+            this.watched.set(element, isSeen);
+            entries.push(new IntersectionObserverEntry(element, isSeen));
+          }
+          if (entries.length === 0) return;
+          window.document.changed();
+          this.told(entries);
+        }
+        takeRecords() { return []; }
+        disconnect() {
+          clearInterval(this.timer);
+          this.timer = null;
+          this.watched.clear();
+          watching.delete(this);
+        }
+      },
+      // a window of the key origin's own, over the page until it is closed
+      open: (url, target, features = "") => {
+        if (!features.includes("popup")) return null;
+        const listeners = {};
+        this.popup = new FrameWindow({hash: url.slice(url.indexOf("#")), navigator, credentials,
+          addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); }, removeEventListener() {}});
+        this.popup.left = () => { for (const listener of listeners.pagehide ?? []) listener(own("pagehide")); };
+        return this.popup;
+      },
+    });
+    this.popup = null;
+    this.document = new FrameDocument(this);
+  }
+
+  // Ends the window, or the frame with its page.
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.popup?.close();
+    for (const observer of [...this.watching]) observer.disconnect();
+    this.left?.();
+  }
+
+  // The document in front of the person.
+  get front() { return this.popup !== null && !this.popup.closed ? this.popup : this; }
+
+  // What stands in front of them, with no field's value, only whether it holds one.
+  shown() {
+    const {front} = this;
+    const {body} = front.document;
+    if (!front.isShown() || front.document.visibilityState !== "visible") return {words: "", fields: [], buttons: []};
+    return {
+      words: body.words, fields: ["input", "textarea"].flatMap((name) => body.all(name))
+        .map(({type: kind, className, value, checked, disabled}) => ({type: kind, masked: kind === "password" || className === "private", filled: value !== "", checked, disabled})),
+      buttons: body.all("button").map(({textContent}) => textContent),
+    };
+  }
+
+  // Presses the button that reads press, once it can be pressed and all has stood there long enough to be read. The answer is
+  // what stood there then, or null where isOver says first that nothing is asked of them any more.
+  async press(press, isOver = () => false) {
+    for (const start = performance.now(); performance.now() - start < waitMillis; await wait(lookMillis)) {
+      if (isOver()) return null;
+      const {front} = this;
+      if (!front.isShown() || performance.now() - front.document.changedAt < readMillis) continue;
+      const button = front.document.body.all("button").find(({textContent, disabled}) => textContent === press && !disabled);
+      if (button === undefined) continue;
+      const stood = this.shown();
+      button.act("click");
+      return stood;
+    }
+    throw new Error(`no button ${JSON.stringify(press)} to press: ${JSON.stringify(this.shown())}`);
+  }
+
+  // What the person does: the fields' values in order, the boxes to tick by the words beside them, a button by its own. The
+  // answer is what stands there afterwards.
+  async act({type = [], tick = [], press}) {
+    const {body} = this.front.document;
+    const fields = body.all("input").filter((input) => input.type !== "checkbox");
     type.forEach((value, index) => {
       if (!fields[index] || fields[index].disabled) throw new Error("no such field to type in: " + index);
       fields[index].value = value;
-      fields[index].act("input", own());
+      fields[index].act("input");
     });
     for (const words of tick) {
-      const box = this.body.all("label").find((label) => label.words === words)?.all("input")[0];
+      const box = body.all("label").find((label) => label.words === words)?.all("input")[0];
       if (!box || box.disabled) throw new Error("no such box: " + words);
       box.checked = !box.checked;
-      box.act("change", own());
+      box.act("change");
     }
-    if (press !== undefined) {
-      const button = this.body.all("button").find(({textContent}) => textContent === press);
-      if (!button || button.disabled) throw new Error("no such button: " + press);
-      button.act("click", own());
-    }
-    return {
-      words: this.body.words,
-      fields: this.body.all("input").map(({type: kind, className, value, checked, disabled}) => (
-        {type: kind, masked: kind === "password" || className === "private", filled: value !== "", checked, disabled})),
-      buttons: this.body.all("button").map(({textContent}) => textContent),
-    };
+    if (press !== undefined) await this.press(press);
+    return this.shown();
   }
 }

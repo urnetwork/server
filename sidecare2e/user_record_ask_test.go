@@ -351,7 +351,8 @@ func (self *userRec2) actAlone(ctx context.Context, t testing.TB) {
 	session.close(t)
 
 	// 2. A run that has read a page from outside asks to write to somebody new: the prompt's yes is not enough, and the
-	// laptop, which made the request, cannot say yes to it without a presence key.
+	// laptop, which made the request, takes a yes to it with the computer's own unlock alone where it has no presence key
+	// (owner decision 1151). This machine has no part of the system's that asks for one, so nothing is approved there.
 	reader, outside := self.readOutside(ctx, t)
 	draft := &userRec2Draft{From: self.address, To: "stage-" + self.canary("stranger") + "@sender.example", Subject: "Confirm the rehearsal time", Text: "Can you confirm seven? " + self.canary("first draft")}
 	waitingId := self.asks(t, reader, draft)
@@ -364,12 +365,11 @@ func (self *userRec2) actAlone(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	deciding := self.laptop.Terminal(ctx, t, "approve", id.String())
-	shown := deciding.Await(inst7YesOrNo)
-	deciding.Answer("y")
-	words, decideErr := deciding.End()
+	shown, decideErr := deciding.End()
 	self.closing.Screens().Showed(self.laptop.Name, "approval", shown)
-	if decideErr == nil || !strings.Contains(shown, "your presence key signs it, never this device alone") {
-		t.Errorf("the laptop alone said yes to its own request: %v %q", decideErr, words)
+	if decideErr == nil || !strings.Contains(shown, "This is this computer's own request, code ") ||
+		!strings.Contains(shown, "nothing was approved: this needs the URnetwork package for your system") {
+		t.Errorf("the laptop alone said yes to its own request: %v %q", decideErr, shown)
 	}
 	if again := self.asks(t, reader, draft); again != waitingId {
 		t.Errorf("the message waits on %s, and it was %s", again, waitingId)

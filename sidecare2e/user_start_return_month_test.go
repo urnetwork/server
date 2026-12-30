@@ -322,7 +322,6 @@ func (self *userStart6Team) openLaptop(ctx context.Context, t testing.TB, args *
 	on.SignIn(ctx, t)
 	approveUserStartSelectionDevice(ctx, t, self.desktop, on.Binding, self.cleo.MemberId)
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-	on.firstPass(ctx, t)
 	on.startNotes(ctx, t, self.repo.RepoId())
 	return on
 }
@@ -489,17 +488,17 @@ func (self *userOffComputer) unit(ctx context.Context, t testing.TB, act string)
 	}
 }
 
-// Changes the keychain's pass from current to next, which ends with exit.
-func (self *userOffComputer) changePass(ctx context.Context, t testing.TB, exit int, current string, next string) string {
+// Types pass at `ur unlock`, which ends with exit. ur asks for it only where its key store doesn't open the keychain
+// (withoutKeyFile).
+func (self *userOffComputer) unlockWith(ctx context.Context, t testing.TB, exit int, pass string) string {
 	t.Helper()
-	return self.At(ctx, t, exit, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: current},
-		userOffAnswer{Asked: "new pass: ", Typed: next}, userOffAnswer{Asked: "new pass again: ", Typed: next})
+	return self.At(ctx, t, exit, []string{"ur", "unlock"}, userOffAnswer{Asked: "pass: ", Typed: pass})
 }
 
-// Gives the laptop's keychain its first pass. Its key store opened it, so there is no current one to type.
-func (self *userOffComputer) firstPass(ctx context.Context, t testing.TB) {
+// Has ur unable to read its key file while act runs, so that the pass is what opens the keychain.
+func (self *userOffComputer) withoutKeyFile(t testing.TB, act func()) {
 	t.Helper()
-	self.changePass(ctx, t, 0, "", userStart6OldPass)
+	withoutUserStartReturnKeyFile(t, self.Host(self.State()), act)
 }
 
 // Lets the laptop's time pass with nobody at it until its keychain has locked itself: not in nine idle minutes, and soon
@@ -819,12 +818,20 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		t.Fatal(err)
 	}
 	on.Unlock(ctx, t)
+	on.Do(ctx, t, 0, "ur", "lock")
+	on.withoutKeyFile(t, func() {
+		updSays(t, "ur unlock with a wrong pass", on.unlockWith(ctx, t, 1, userStart6NewPass), "pass refused")
+		on.unlockWith(ctx, t, 0, userStart6OldPass)
+	})
 	updSays(t, "ur keychain pass with a wrong pass", on.changePass(ctx, t, 1, userStart6NewPass, userStart6NewPass), "pass refused")
 	on.changePass(ctx, t, 0, userStart6OldPass, userStart6NewPass)
 	self.world.Settings.Pass = userStart6NewPass
 	on.Do(ctx, t, 0, "ur", "lock")
 	on.requireRefused(ctx, t, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
-	on.Unlock(ctx, t)
+	on.withoutKeyFile(t, func() {
+		updSays(t, "ur unlock with the old pass", on.unlockWith(ctx, t, 1, userStart6OldPass), "pass refused")
+		on.unlockWith(ctx, t, 0, userStart6NewPass)
+	})
 	updSays(t, "ur keychain pass with the old pass", on.changePass(ctx, t, 1, userStart6OldPass, userStart6OldPass), "pass refused")
 	keychain := []string{"unlock.wrap", "keystore", "net/" + networkId + "/keychain.wrap"}
 	stolen, whole := filepath.Join(self.backups, "stolen"), filepath.Join(self.backups, "whole")
@@ -906,8 +913,10 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	for _, argv := range [][]string{{"ur", "evs", "log", repoId.String(), "--ref=" + string(self.draftRef), self.draftPath}, {"git", "clone", "--quiet", on.address, on.Home() + "/stolen"}} {
 		on.requireRefused(ctx, t, "with the old keychain", argv...)
 	}
-	if state, _, err := on.networkState(ctx); err != nil || state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateOffline) {
-		t.Errorf("with the old keychain the laptop's network is %q: %v", state, err)
+	if state, _, err := on.networkState(ctx); err != nil {
+		t.Errorf("with the old keychain the laptop's daemon doesn't say how its network is: %v\n%s", err, on.waitsFor(ctx))
+	} else if state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateOffline) {
+		t.Errorf("with the old keychain the laptop's network is %q", state)
 	}
 	on.unit(ctx, t, "stop")
 	on.copyIn(ctx, t, whole, ".")
@@ -924,6 +933,29 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	on.unit(ctx, t, "stop")
 	self.atClose(t, landed)
 	return landed
+}
+
+// What the daemon of the person's own computer does as it doesn't answer: it is ended by SIGQUIT, at which a program writes
+// down where each of its goroutines stands, and its log is the answer.
+func (self *userOffComputer) waitsFor(ctx context.Context) string {
+	const written = "SIGQUIT: quit"
+	pid := strings.TrimSpace(updService(self, "", "pid"))
+	if result, err := self.Run(ctx, &computer.Command{Argv: []string{"kill", "-QUIT", pid}, Env: self.Env}); err != nil || result.Exit != 0 {
+		return fmt.Sprintf("the daemon %s could not be asked: %+v, %v", pid, result, err)
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	log := ""
+	if err := s5Wait(stepCtx, func() error {
+		log = updService(self, "", "log")
+		if at := strings.LastIndex(log, written); at < 0 || !strings.HasSuffix(log, "\n") || !strings.Contains(log[at:], "goroutine 1 ") {
+			return errors.New("the daemon has not written it down yet")
+		}
+		return nil
+	}); err != nil {
+		return fmt.Sprintf("%v\n%s", err, log)
+	}
+	return log
 }
 
 // Holds the close to what the laptop's screens said, and to the one version the draft landed as.

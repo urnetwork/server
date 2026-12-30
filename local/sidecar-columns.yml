@@ -259,7 +259,8 @@ tables:
       inside_time: api-13
       network_id: api-13
       outside_time: api-13
-  # the day a network's plan ended (owner decision 1504), a group of its own
+  # who a network name belongs to, its claims, cases, reports and mail (DESIGN-NAMES.md section 8): one row of the
+  # list for all of them, whose store names each. network_name_reclaim, from before the group, stays api-2's
   network_name_binding:
     group: names
     columns:
@@ -409,6 +410,7 @@ tables:
       network_name: api-18
       set_by: api-18
       set_by_id: api-18
+  # the day a network's plan ended (owner decision 1504), a group of its own
   network_plan_end:
     group: plan-end
     columns:
@@ -1095,6 +1097,8 @@ tables:
       share_id: api-9
       target_table: api-9
       target_table_version: api-9
+  # what each side's admin's device signed of a share (owner decision 1593): the devices of its network with a part in
+  # it, each with its end. api-9 names both tables, and nothing of a target, a name or an address is in them
   network_bridge_share_device:
     group: MG6
     columns:
@@ -2028,3 +2032,11 @@ tables:
       blob_key: support-1
       due_time: support-1
       uploading: support-1
+  # what `ur bash` didn't have, by day and name alone (DESIGN-COMPUTE §61.4)
+  missing_command_tally:
+    group: missing-commands
+    columns:
+      command_name: api-19
+      missing_count: api-19
+      report_count: api-19
+      tally_day: api-19

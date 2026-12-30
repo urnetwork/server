@@ -769,19 +769,12 @@ func (self *ConnectionAnnounce) run() {
 			// a provider install is counted at once but is never a peer: no
 			// metadata, events or subscriptions
 			model.AddNetworkProviderPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
-		} else if peerCategory == model.NetworkPeerCategoryIsolated {
-			// an isolated client (ACL group "isolated") is counted at once but
-			// is never a peer: no metadata, events or subscriptions
-			model.AddNetworkIsolatedPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
-		} else if peerCategory == model.NetworkPeerCategorySidecar {
-			// a device whose client is a declared no-egress sidecar's is
-			// counted at once and never a peer either
-			model.AddNetworkSidecarPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
-		} else if peerCategory == model.NetworkPeerCategoryUnlisted {
-			// a client of a network whose peers are off is counted at once and
-			// never a peer either
-			model.AddNetworkUnlistedPeer(self.ctx, peerNetworkId, self.clientId, self.settings.PeerRegisterTtl)
-		} else if peerCategory == model.NetworkPeerCategoryClient {
+		} else if peerCategory != model.NetworkPeerCategoryProxy {
+			// The announce runs beside the transport's nomination, and may come
+			// first. Every other client is registered only once a nomination
+			// admitted it, which its resident shows: the gate passes a client
+			// that is registered already, so one registered before its own gate
+			// would be let in whatever the count.
 			// ttl 0: read-only lookup — extending the resident record's expiry
 			// is the resident keepalive's job, not the announce's
 			resident := model.GetResidentForClient(self.ctx, self.clientId, 0)
@@ -789,7 +782,7 @@ func (self *ConnectionAnnounce) run() {
 				lookedUp(resident != nil)
 			}
 			if resident != nil {
-				model.AddNetworkPeer(self.ctx, peerNetworkId, peerProfile, resident.ResidentId, self.settings.PeerRegisterTtl)
+				self.registerAdmittedPeer(peerNetworkId, peerCategory, peerProfile, resident.ResidentId)
 			} else {
 				// no resident nominated yet: the transport nominates at its
 				// own pace, a reconnect interval after a refused or failed
@@ -797,7 +790,9 @@ func (self *ConnectionAnnounce) run() {
 				// (registerWhenResident) rather than leave the admitted client
 				// unlisted, and counted only by its gate's hold, until the
 				// resident's first heartbeat
-				self.startWorker(self.registerWhenResident)
+				self.startWorker(func() {
+					self.registerWhenResident(peerCategory)
+				})
 			}
 		}
 	}
@@ -1099,6 +1094,33 @@ func (self *ConnectionAnnounce) recoverLiveCall(call func()) (callErr error) {
 	return nil
 }
 
+// registerAdmittedPeer registers a client that a nomination admitted, by its
+// registry category, which is any but a provider's. residentId is its
+// resident's.
+func (self *ConnectionAnnounce) registerAdmittedPeer(
+	networkId server.Id,
+	category model.NetworkPeerCategory,
+	profile *model.NetworkPeer,
+	residentId server.Id,
+) {
+	switch category {
+	case model.NetworkPeerCategoryIsolated:
+		// an isolated client (ACL group "isolated") is counted at once but is
+		// never a peer: no metadata, events or subscriptions
+		model.AddNetworkIsolatedPeer(self.ctx, networkId, self.clientId, self.settings.PeerRegisterTtl)
+	case model.NetworkPeerCategorySidecar:
+		// a device whose client is a declared no-egress sidecar's is counted
+		// at once and never a peer either
+		model.AddNetworkSidecarPeer(self.ctx, networkId, self.clientId, self.settings.PeerRegisterTtl)
+	case model.NetworkPeerCategoryUnlisted:
+		// a client of a network whose peers are off is counted at once and
+		// never a peer either
+		model.AddNetworkUnlistedPeer(self.ctx, networkId, self.clientId, self.settings.PeerRegisterTtl)
+	case model.NetworkPeerCategoryClient:
+		model.AddNetworkPeer(self.ctx, networkId, profile, residentId, self.settings.PeerRegisterTtl)
+	}
+}
+
 // registerWhenResident registers the client once its resident exists, for a
 // connection whose announce found none: its transport's first nomination was
 // refused or failed (a draining exchange, a nomination race), or is still in
@@ -1117,8 +1139,9 @@ func (self *ConnectionAnnounce) recoverLiveCall(call func()) (callErr error) {
 // device removed from the network (or isolated) while this waited stays
 // unregistered, though a nomination may still admit it until the removal's
 // close reaches its transport (releaseRemovedClientSlot's rule that a removed
-// client is never added back).
-func (self *ConnectionAnnounce) registerWhenResident() {
+// client is never added back). So does one that is registered by another
+// category than announcedCategory by then.
+func (self *ConnectionAnnounce) registerWhenResident(announcedCategory model.NetworkPeerCategory) {
 	deadline := time.Now().Add(self.settings.PeerRegisterResidentWait)
 	poll := self.settings.PeerRegisterResidentPollTimeout
 	for {
@@ -1129,10 +1152,12 @@ func (self *ConnectionAnnounce) registerWhenResident() {
 		}
 		if resident := model.GetResidentForClient(self.ctx, self.clientId, 0); resident != nil {
 			registered := false
-			peerNetworkId, topLevel, peerCategory, peerProfile, peersEnabled := model.GetNetworkPeerProfile(self.ctx, self.clientId)
-			if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategoryClient && peerProfile != nil {
-				model.AddNetworkPeer(self.ctx, peerNetworkId, peerProfile, resident.ResidentId, self.settings.PeerRegisterTtl)
-				registered = true
+			peerNetworkId, topLevel, profileCategory, peerProfile, peersEnabled := model.GetNetworkPeerProfile(self.ctx, self.clientId)
+			if topLevel && peerProfile != nil {
+				if peerCategory, counted := model.NetworkPeerRegistryCategory(self.ctx, peerNetworkId, profileCategory, peersEnabled); counted && peerCategory == announcedCategory {
+					self.registerAdmittedPeer(peerNetworkId, peerCategory, peerProfile, resident.ResidentId)
+					registered = true
+				}
 			}
 			if found := self.settings.peerRegisterResidentFoundForTest; found != nil {
 				found(registered)

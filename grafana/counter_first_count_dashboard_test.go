@@ -24,6 +24,11 @@ import (
 // outcome.
 const onboardingClientEventsPanel = 101
 
+// The api dashboard's panel of Services requests beside Embed, by kind and
+// result (model/services_inquiry_model.go): a few a day at most, so nearly each
+// one is its process's first of its labels.
+const servicesInquiryPanel = 180
+
 // Each panel, evaluated by promtool an hour into its series: a series that
 // began within the hour reads its whole count, where a plain increase reads 0
 // (the defect the form exists for); an older series reads its increase, 0
@@ -56,6 +61,7 @@ func TestCounterPanelsCountTheFirstCountOfANewSeries(t *testing.T) {
 		{dashboard: "taskworker.json", id: ctfAlertsPanel, metric: "urnetwork_st_ctf_alerts_total", labels: []string{"alert"}},
 		{dashboard: "taskworker.json", id: ctfDrandPanel, metric: "urnetwork_st_ctf_drand_fetches_total", labels: []string{"result"}},
 		{dashboard: "onboarding.json", id: onboardingClientEventsPanel, metric: "urnetwork_onboarding_client_events_total", labels: []string{"platform", "outcome"}},
+		{dashboard: "api.json", id: servicesInquiryPanel, metric: "urnetwork_services_inquiry_total", labels: []string{"type", "result"}},
 	}
 	variables := strings.NewReplacer(`"$env"`, `"synthetic"`, `"$block"`, `".*"`, `"$host"`, `".*"`)
 	windowIncrease := regexp.MustCompile(`increase\(([^\[]+)\[1h\]\)`)

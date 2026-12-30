@@ -32,7 +32,8 @@ const (
 	safeNoticeFact  = "A copy of what you send is also kept for one day."
 	// the session of a connected harness, which no person sits at
 	safeNoticeHarness = "claude"
-	safeNoticeSearch  = "search:parallel"
+	// the first engine of the policy's line, which an agent's search asks (DESIGN-COMPUTE 21.5, owner decision 1498)
+	safeNoticeSearch = "search:brave"
 )
 
 // One surface Dana reads a notice on through the sdk's accessors.
@@ -57,8 +58,6 @@ type safeNoticeDesk struct {
 	session  *userEnc3McpRelay
 	services json.RawMessage
 	search   json.RawMessage
-	// the search engine Dana chose last, empty while the policy's order stands
-	engine string
 	// the notices as the newest policy that verified carries them, and that policy
 	notices []*sidecar.ComputePolicyDisclosure
 	signed  *computetest.FakeSignedPolicy
@@ -76,7 +75,7 @@ func readSafeNotices(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 			asking++
 		}
 	}
-	for _, id := range []string{safeNoticeSearch, directFixtureDisclosure, "harness:claude", "enclave:cathedral", "connect:google",
+	for _, id := range []string{safeNoticeSearch, "search:parallel", directFixtureDisclosure, "harness:claude", "enclave:cathedral", "connect:google",
 		sidecar.ServiceCustomDisclosure, sidecar.ListenersDisclosureId, "approvals:auto", "support:urnetwork", "plan:chatgpt"} {
 		if !slices.ContainsFunc(notices, func(notice *sidecar.ComputePolicyDisclosure) bool { return notice.Id == id }) {
 			t.Fatalf("the authored policy text is missing %s", id)
@@ -310,6 +309,9 @@ func decodeSafeNoticeAnswer(t testing.TB, result *mcpclient.CallToolResult, data
 	}
 }
 
+// What an agent is told whose run can't be recorded yet (sidecar/mcp's errMcpStorageWaits).
+const safeNoticeStorageWaits = "the storage that keeps this device's work is not ready yet"
+
 // The session hands a whole task to a model without a TEE and waits for its answer.
 func (self *safeNoticeDesk) handTask(ctx context.Context, t testing.TB) error {
 	t.Helper()
@@ -328,7 +330,19 @@ func (self *safeNoticeDesk) handTask(ctx context.Context, t testing.TB) error {
 			}
 		}
 	})()
-	result, err := self.call(ctx, "harness_run", map[string]any{"harness": "ur", "model": directFixtureModel, "task": directFixturePrompt})
+	var result *mcpclient.CallToolResult
+	run := func() (err error) {
+		result, err = self.call(ctx, "harness_run", map[string]any{"harness": "ur", "model": directFixtureModel, "task": directFixturePrompt})
+		return err
+	}
+	// her storage may still be set up when the first task comes, and the answer says to send the same call again
+	waits := func(err error) bool { return err != nil && strings.Contains(err.Error(), safeNoticeStorageWaits) }
+	if err = run(); waits(err) {
+		userRecoveryWait(ctx, t, "a task to start once her storage is set up", func() (bool, error) {
+			err = run()
+			return !waits(err), err
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -379,16 +393,20 @@ func (self *safeNoticeDesk) use(ctx context.Context, t testing.TB, id string) er
 	case id == directFixtureDisclosure:
 		return self.handTask(ctx, t)
 	case family == "search":
-		// each engine has a notice of its own (owner decision 1557), and is asked alone where Dana chose it
-		if self.engine != slug {
-			if _, err := core.InferSetModels(ctx, &sidecar.InferModelsChange{SearchEngine: &slug}); err != nil {
-				t.Fatalf("Dana has her searches go to %s: %v", slug, err)
+		queries := []string{"kiln firing schedule"}
+		var err error
+		if id == safeNoticeSearch {
+			_, err = self.call(ctx, "web_search", map[string]any{"queries": queries})
+		} else {
+			// the engine that isn't first is asked for by its name, as ur web-search --engine does
+			tool, toolErr := core.WebSearchTool()
+			if toolErr != nil {
+				t.Fatal(toolErr)
 			}
-			self.engine = slug
+			_, err = tool.SearchSurface(ctx, &sidecar.WebSearchSurfaceArgs{Surface: sidecar.WebSearchSurfaceTerminal, Engine: slug, Queries: queries})
 		}
-		_, err := self.call(ctx, "web_search", map[string]any{"queries": []string{"kiln firing schedule"}})
 		if err == nil {
-			t.Fatal("a search answered with no search provider in this world")
+			t.Fatalf("a search on %s answered with no search provider in this world", slug)
 		}
 		if !strings.Contains(err.Error(), sidecar.ComputeDisclosureCodeRequired) {
 			// past its notice the search looks for the provider this world does not have

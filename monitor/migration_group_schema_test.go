@@ -200,21 +200,12 @@ func migrationSchemaName(items []migrationSchemaItem) string {
 	return strings.ReplaceAll(strings.Join(names, " and "), ",", " ")
 }
 
-// The versions that a contract of another file holds.
+// The versions whose contract is written by hand. The rows in the binary have no say in it: rows made before their group
+// grew fall on some of these versions, and new ones made for those would be a second contract of each.
 func migrationHandContractVersions() map[int]bool {
-	contractCounts := map[int]int{}
-	for _, contract := range migrationCurrentSuffixContracts() {
-		contractCounts[contract.artifact.requiredVersion]++
-	}
-	// a row from before a group grew may stand at the version of a contract by hand, which stays one
-	for _, contract := range migrationGroupSchemaContracts() {
-		contractCounts[contract.artifact.requiredVersion]--
-	}
 	versions := map[int]bool{}
-	for version, count := range contractCounts {
-		if 0 < count {
-			versions[version] = true
-		}
+	for _, contract := range migrationCurrentSuffixHandContracts() {
+		versions[contract.artifact.requiredVersion] = true
 	}
 	return versions
 }
@@ -317,6 +308,57 @@ func migrationGroupSchemaRowsSource(rows []migrationSchemaStep) ([]byte, error) 
 	return format.Source(source.Bytes())
 }
 
+// A row made before its group grew can fall on a version whose contract is written by hand. The version keeps that one
+// contract, a row of a version without one still makes it, and a group that the binary does not link has none.
+func TestMigrationGroupSchemaRowGivesWayToAHandContract(t *testing.T) {
+	const marker = server.ApplicationTransactionTimeoutMigrationId
+	last := server.CodeMigrationVersion(marker)
+	table := []migrationSchemaItem{{kind: migrationSchemaTable, object: "synthetic", definition: "r"}}
+	rows := []migrationSchemaStep{
+		{migrationSchemaPlace: migrationSchemaPlace{markerId: marker, behind: 2}, name: "table synthetic", items: table},
+		{migrationSchemaPlace: migrationSchemaPlace{markerId: marker, behind: 1}, name: "table synthetic", items: table},
+		{migrationSchemaPlace: migrationSchemaPlace{markerId: marker}, name: "no schema change", items: table, unchangedSince: 1},
+		{migrationSchemaPlace: migrationSchemaPlace{markerId: "synthetic group of no binary", behind: 1}, name: "table synthetic", items: table},
+	}
+	hand := []snMainnetMigrationContract{migrationCurrentSuffix(last-1, "written by hand", "hand_query")}
+	contracts := slices.Clone(hand)
+	for _, step := range migrationGroupSchemaStepsBeside(rows, hand) {
+		contracts = append(contracts, step.contract())
+	}
+	names := []string{}
+	for _, contract := range migrationCurrentSuffixContractsInVersionOrder(contracts) {
+		names = append(names, fmt.Sprintf("%s@v%d", contract.artifact.name, contract.artifact.requiredVersion-last))
+	}
+	if want := []string{"table synthetic@v-2", "written by hand@v-1", "no schema change@v0"}; !slices.Equal(names, want) {
+		t.Fatalf("the contracts are %q, want %q", names, want)
+	}
+	// panics on a version with two contracts
+	migrationCurrentSuffixVersionQueries(contracts)
+}
+
+// Each contract written by hand is its version's only one, and the rows are made for the other versions alone, whatever
+// rows the binary has.
+func TestMigrationHandContractsKeepTheirVersions(t *testing.T) {
+	hand := migrationCurrentSuffixHandContracts()
+	versions := migrationHandContractVersions()
+	if len(versions) != len(hand) {
+		t.Fatalf("%d contracts written by hand hold %d versions", len(hand), len(versions))
+	}
+	holding := map[int][]snMainnetMigrationContract{}
+	for _, contract := range migrationCurrentSuffixContracts() {
+		holding[contract.artifact.requiredVersion] = append(holding[contract.artifact.requiredVersion], contract)
+	}
+	for _, contract := range hand {
+		version := contract.artifact.requiredVersion
+		if !versions[version] {
+			t.Errorf("a row would be made for version %d, which %s holds", version, contract.artifact.name)
+		}
+		if !slices.Equal(holding[version], []snMainnetMigrationContract{contract}) {
+			t.Errorf("version %d has %d contracts, want %s alone", version, len(holding[version]), contract.artifact.name)
+		}
+	}
+}
+
 // The rows are what an empty database shows after each version. With MIGRATION_GROUP_SCHEMA_ROWS set to a file, the test
 // writes them there first, and then holds the binary's own to them as always.
 func TestMigrationGroupSchemaRowsAreTheDatabases(t *testing.T) {
@@ -397,12 +439,7 @@ func (self *migrationSchemaItem) faultForTest() string {
 // Every object of every row, broken once by itself in the database of its version: its predicate and its version's whole
 // contract hold before and not after. Before its version the contract does not hold either.
 func TestMigrationGroupSchemaContractsMissNoBrokenObject(t *testing.T) {
-	steps := []*migrationSchemaStep{}
-	for index := range migrationGroupSchemaRows {
-		if step := &migrationGroupSchemaRows[index]; step.version() != 0 {
-			steps = append(steps, step)
-		}
-	}
+	steps := migrationGroupSchemaSteps()
 	if len(steps) == 0 {
 		return
 	}

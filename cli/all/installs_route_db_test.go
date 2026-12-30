@@ -111,7 +111,7 @@ func allInstallsFormRequest(path string, form url.Values, edit func(r *http.Requ
 	}
 }
 
-// A personal network of its own and its admin.
+// A personal network of its own whose log our servers hold, and its admin.
 type allInstallsNetwork struct {
 	networkId   server.Id
 	userId      server.Id

@@ -273,17 +273,19 @@ func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
 	self.home.startIsland(ctx, t, self.userSdkPhone)
-	self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
-		// refused until the device has heard the network's tier
-		return core.DesignateStoreIndexer(ctx, &sidecar.DaemonStorageDesignateParams{}, sidecar.SidecarActConfirmed)
-	})
-	self.home.await(ctx, t, "the network's store on the "+self.Name, func() error {
-		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
-			return fmt.Errorf("its storage is %s", mode)
-		}
-		// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
-		_, err := core.AclLog()
-		return err
+	self.movesStore(ctx, t, func() {
+		self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
+			// refused until the device has heard the network's tier
+			return core.DesignateStoreIndexer(ctx, &sidecar.DaemonStorageDesignateParams{}, sidecar.SidecarActConfirmed)
+		})
+		self.home.await(ctx, t, "the network's store on the "+self.Name, func() error {
+			if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
+				return fmt.Errorf("its storage is %s", mode)
+			}
+			// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
+			_, err := core.AclLog()
+			return err
+		})
 	})
 }
 
@@ -302,20 +304,22 @@ func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
 func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 	t.Helper()
 	core := self.app.Core()
-	joinUserVariantApp(ctx, t, joining.userSdkPhone, core.Identity().SidecarId, func(sidecarId string) (string, func()) {
-		target, err := sidecar.ParseId(sidecarId)
-		if err != nil {
-			t.Fatal(err)
-		}
-		preview, err := core.PreviewDeviceAdmission(ctx, target)
-		if err != nil {
-			t.Fatalf("the %s previews the %s: %v", self.Name, joining.Name, err)
-		}
-		return preview.SafetyNumber, func() {
-			if err := core.ConfirmDeviceAdmission(ctx, target, *preview, self.presenceCheck(t)); err != nil {
-				t.Fatalf("the %s admits the %s: %v", self.Name, joining.Name, err)
+	joining.movesStore(ctx, t, func() {
+		joinUserVariantApp(ctx, t, joining.userSdkPhone, core.Identity().SidecarId, func(sidecarId string) (string, func()) {
+			target, err := sidecar.ParseId(sidecarId)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			preview, err := core.PreviewDeviceAdmission(ctx, target)
+			if err != nil {
+				t.Fatalf("the %s previews the %s: %v", self.Name, joining.Name, err)
+			}
+			return preview.SafetyNumber, func() {
+				if err := core.ConfirmDeviceAdmission(ctx, target, *preview, self.presenceCheck(t)); err != nil {
+					t.Fatalf("the %s admits the %s: %v", self.Name, joining.Name, err)
+				}
+			}
+		})
 	})
 }
 
@@ -323,13 +327,27 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 // bwOwnActs alone, and for none where the device asks. Every other act that needs her waits for her answer in an app.
 func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.ungate()
 	core := self.app.Core()
 	stock := awaitAppGate(ctx, t, "the "+self.Name, core)
 	self.stock, self.ungate = stock, func() {}
 	if !self.asks {
 		core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
-		// the app takes its own gate down as it closes
+		// the app takes down no gate but its own, and hosts its next one only where none stands
 		self.ungate = sync.OnceFunc(func() { core.InstallGate(stock) })
+	}
+}
+
+// Takes the stand-in for Dana's taps down while move changes whose config the device follows, whose gate its app then
+// hosts anew, and puts it back before that one where it stood.
+func (self *bwApp) movesStore(ctx context.Context, t testing.TB, move func()) {
+	t.Helper()
+	acts := self.stock != nil
+	self.ungate()
+	self.ungate = func() {}
+	move()
+	if acts {
+		self.takeActs(ctx, t)
 	}
 }
 
@@ -1009,8 +1027,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	// the laptop's app writes forwarding's Delegation by itself as it opens
-	statements = append(statements, "delegation by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
+	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"

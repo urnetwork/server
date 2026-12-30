@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +47,12 @@ const (
 	himp7Sealed = "no way out of here"
 	// The plan's line on Dana's phone, up to its price.
 	himp7Plan = "Measure " + himp7File + ": %d tasks, 3 arms and 3 runs of each, %d runs in all, about $"
+)
+
+// How a drafting session is told of a run.
+var (
+	himp7PassedRun = regexp.MustCompile(`(?m)^Run \d+: passed$`)
+	himp7FailedRun = regexp.MustCompile(`(?m)^Run \d+: failed$`)
 )
 
 // acme/web: a TypeScript package whose one rule is its whole AGENTS.md.
@@ -222,7 +229,8 @@ func himp7Drawn(request string, count int) []himp7Part {
 	return drawn
 }
 
-// Holds that the drafting sessions read three runs of each drawn part, both the same, and nothing of a test or a result.
+// Holds that the drafting sessions read three runs of each drawn part, both the same, with whether each passed and the
+// failed ones first, and nothing of a test, its output or a verdict (DESIGN-COMPUTE 54.5).
 func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 	t.Helper()
 	self.stateLock.Lock()
@@ -235,6 +243,10 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 	if len(drawn) != count/4 || !slices.Equal(drawn, himp7Drawn(sessions[1], count)) {
 		t.Fatalf("the sessions read runs of %v and %v, a quarter of %d tasks", drawn, himp7Drawn(sessions[1], count), count)
 	}
+	passed := 0
+	for _, part := range drawn {
+		passed += himp7Passes(int(part))
+	}
 	for _, request := range sessions {
 		if !strings.Contains(request, strings.TrimSpace(himp7Written)) {
 			t.Errorf("a drafting session was not shown the rule:\n%.2000s", request)
@@ -246,10 +258,14 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 			}
 		}
 		// past the Harness's own words: the runs, of which it is told that they passed or failed and nothing of why
-		_, shown, _ := strings.Cut(request, "\nRun 1: ")
+		_, shown, _ := strings.Cut(request, "Below are their runs, the failed ones first.")
+		if passes, fails := himp7PassedRun.FindAllStringIndex(shown, -1), himp7FailedRun.FindAllStringIndex(shown, -1); len(passes) != passed || len(fails) != 3*len(drawn)-passed ||
+			passes[0][0] < fails[len(fails)-1][0] {
+			t.Errorf("a drafting session was shown %d passed and %d failed runs, want %d and %d with the failed ones first", len(passes), len(fails), passed, 3*len(drawn)-passed)
+		}
 		for _, secret := range []string{".test.ts", "expect(", "toBe(", "fullName", "retryCount", "verdict", "success"} {
 			if shown == "" || strings.Contains(shown, secret) {
-				t.Errorf("a drafting session read %q, a test or a result", secret)
+				t.Errorf("a drafting session read %q, a test or a verdict", secret)
 			}
 		}
 	}
@@ -365,8 +381,8 @@ func testHimp7(t *testing.T) {
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
 		// Step 1. the preview says what the drafts' arms add to a run's cost: two sessions of at most two attempts at $0.31
-		// each, and 180 runs at $0.0465
-		// for the most tasks a draft is ever measured on. The run's budget stands at Dana's ceiling already
+		// each (DESIGN-COMPUTE 54.5), and 180 runs at $0.0465 for the most tasks a draft is ever measured on. The run's budget
+		// stands at Dana's ceiling already
 		const extra = 4*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
 		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $9.61 per run.")
 		if preview.Drafts.Model != himp7DraftPick || preview.Drafts.ExtraNanoUsd != extra || preview.RunNanoUsd != himp7RunCap {

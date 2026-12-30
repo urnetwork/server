@@ -46,16 +46,8 @@ var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 // and says yes to the one preview. Answers all that ur setup says.
 func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
-	terminal := on.OpenAtScreen(ctx, t, "ur", "setup")
-	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-	on.Expect(ctx, t, terminal, "\r\n")
-	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("%s: ur setup shows no page and code: %q", on.Name, terminal.Screen())
-	}
-	if page := answerInst7Consent(ctx, t, on.World.userVariantWorld, on.Name, prompt[1], on.World.Credential, true); page != prompt[2] {
-		t.Fatalf("%s: the page shows the code %q and the terminal %q", on.Name, page, prompt[2])
-	}
+	terminal := on.Open(ctx, t, "ur", "setup")
+	on.answerLogin(ctx, t, terminal, true)
 	const title = "ur install found 2 harnesses on this computer. Pick the ones to set up:"
 	on.Expect(ctx, t, terminal, title)
 	on.Expect(ctx, t, terminal, "Enter go on")
@@ -139,7 +131,7 @@ func TestE2eUserUpd11(t *testing.T) {
 	pair := kit.pair(t, 1)
 	releases := []*computetest.FakeRelease{}
 	for _, version := range []string{updRelease2, updRelease3, updRelease4} {
-		program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, ChromeIds: []string{userDocExtension}})
+		program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, Spare: kit.pair(t, 2), ChromeIds: []string{userDocExtension}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +243,7 @@ func upd12GoodAt(t testing.TB, on *userOffComputer) time.Time {
 	return state.GoodAt
 }
 
-// UPD-12. ur.io is out of Dana's reach for eight days, with an update cut off, its statement expired since, and Codex's
+// UPD-12. GitHub is out of Dana's reach for eight days, with an update cut off, its statement expired since, and Codex's
 // entry on a release's own folder. ur doctor names each, mends the entry on her yes and prints the sudo command for the
 // rest. uninstall.sh then takes both kept releases away with her update state, and leaves the administrator's file.
 func TestE2eUserUpd12(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -133,6 +134,21 @@ func (self *userDecPhone) reopen(ctx context.Context, t testing.TB) {
 	self.read(ctx, t)
 }
 
+// Leaves the account's sign-in in the phone's own store, as an app does: what gives a lost or locked device back, or starts
+// it over, goes by whose sign-in the phone holds (sdk's sidecarSignedInPerson), and a test world's space keeps none.
+func keepUserSdkSignIn(t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	if phone.root == "" {
+		t.Fatal("the phone's own store needs its person's sign-in to the account, and the case holds none")
+	}
+	state := sdk.NewAsyncLocalState(t.TempDir())
+	t.Cleanup(state.Close)
+	if err := state.GetLocalState().SetByJwt(strings.TrimPrefix(phone.root, "Bearer ")); err != nil {
+		t.Fatal(err)
+	}
+	sdk.SetSpaceSignInForTest(t, phone.space, state)
+}
+
 // What the app answers a confirmed start over with.
 func (self *userDecPhone) startOver(ctx context.Context, t testing.TB) *sdk.SidecarResult {
 	t.Helper()
@@ -221,6 +237,24 @@ func userDecSameFiles(before map[string][]byte, after map[string][]byte) bool {
 	return maps.EqualFunc(before, after, bytes.Equal)
 }
 
+// What became of the files of before in after, by name and size alone.
+func userDecFileChanges(before map[string][]byte, after map[string][]byte) string {
+	changes := []string{}
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		if content, found := after[path]; !found {
+			changes = append(changes, fmt.Sprintf("%s (%d bytes) is gone", path, len(before[path])))
+		} else if !bytes.Equal(before[path], content) {
+			changes = append(changes, fmt.Sprintf("%s went from %d to %d bytes", path, len(before[path]), len(content)))
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(after)) {
+		if _, found := before[path]; !found {
+			changes = append(changes, fmt.Sprintf("%s (%d bytes) is new", path, len(after[path])))
+		}
+	}
+	return strings.Join(changes, "; ")
+}
+
 // An attempt the phone refuses with code, and which leaves every file it could have moved as it was.
 func (self *userDecPhone) refuseStartOver(ctx context.Context, t testing.TB, running bool, code string) {
 	t.Helper()
@@ -236,8 +270,8 @@ func (self *userDecPhone) refuseStartOver(ctx context.Context, t testing.TB, run
 // The old device's files are where the start over put them, byte for byte, and none says what the note does.
 func (self *userDecPhone) requireRetained(t testing.TB, sealed map[string][]byte) {
 	t.Helper()
-	if !userDecSameFiles(sealed, userDecFiles(t, self.retainedDirectory())) {
-		t.Fatal("the phone did not keep the old device's sealed files as they were")
+	if kept := userDecFiles(t, self.retainedDirectory()); !userDecSameFiles(sealed, kept) {
+		t.Fatalf("the phone did not keep the old device's sealed files as they were: %s", userDecFileChanges(sealed, kept))
 	}
 	for path, content := range userDecFiles(t, self.settings.StateDir) {
 		if bytes.Contains(content, []byte(self.note)) {
@@ -358,6 +392,9 @@ func TestE2eUserDec1(t *testing.T) {
 		home.write(ctx, t)
 		work.write(ctx, t)
 
+		// the phone is signed in to the network whose keychain it loses
+		keepUserSdkSignIn(t, home.userSdkPhone)
+
 		// 1. Nothing is lost while the network opens, and nothing says so while the phone is locked.
 		home.refuseStartOver(ctx, t, true, sdk.SidecarCodeStartOverNothingLost)
 		home.read(ctx, t)
@@ -434,8 +471,11 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal(err)
 		}
 		home.interruptStartOver(ctx, t, retained)
-		if !userDecSameFiles(sealed, userDecFiles(t, home.networkDirectory())) || len(userDecFiles(t, retained)) != 0 {
-			t.Fatal("a start over that stopped before the move changed the old device's sealed files")
+		if left := userDecFiles(t, home.networkDirectory()); !userDecSameFiles(sealed, left) {
+			t.Fatalf("a start over that stopped before the move changed the old device's sealed files: %s", userDecFileChanges(sealed, left))
+		}
+		if kept := userDecFiles(t, retained); len(kept) != 0 {
+			t.Fatalf("the start over moved %d files before it was stopped", len(kept))
 		}
 		home.open(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
 		home.interruptStartOver(ctx, t, filepath.Join(home.settings.StateDir, "tmp"))

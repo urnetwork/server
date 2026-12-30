@@ -871,75 +871,77 @@ func TestCryptoStatusTokens(t *testing.T) {
 // limiter -----
 
 func TestCryptoIntentEarlyRefusals(t *testing.T) {
-	config := cryptoTestConfig()
-	config.Assets[model.CryptoAssetZec].Enabled = false
-	cryptoTestEnable(t, config, map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
-	clientSession := solanaTestPaymentSession(server.NewId())
-	team := false
-	networkIsTeam := purchaseNetworkIsTeam
-	purchaseNetworkIsTeam = func(ctx context.Context, networkId server.Id) bool {
-		return team && networkId == clientSession.ByJwt.NetworkId
-	}
-	t.Cleanup(func() { purchaseNetworkIsTeam = networkIsTeam })
-
-	refusal := func(args *CreateCryptoPaymentIntentArgs) string {
-		t.Helper()
-		result, err := CreateCryptoPaymentIntent(args, clientSession)
-		connect.AssertEqual(t, err, nil)
-		if result.Error == nil {
-			t.Fatalf("%+v was not refused", args)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		config := cryptoTestConfig()
+		config.Assets[model.CryptoAssetZec].Enabled = false
+		cryptoTestEnable(t, config, map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
+		clientSession := solanaTestPaymentSession(server.NewId())
+		team := false
+		networkIsTeam := purchaseNetworkIsTeam
+		purchaseNetworkIsTeam = func(ctx context.Context, networkId server.Id) bool {
+			return team && networkId == clientSession.ByJwt.NetworkId
 		}
-		connect.AssertEqual(t, result.Status, (*CryptoPaymentStatusResult)(nil))
-		return result.Error.Code
-	}
+		defer func() { purchaseNetworkIsTeam = networkIsTeam }()
 
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: "ltc", Plan: model.SolanaPlanYearly}), PurchaseErrorCodeInvalidRequest)
-	// the kill switch
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetZec, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeAssetUnavailable)
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr}), PurchaseErrorCodeInvalidRequest)
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ItemId: StripeItemData1Tib}), PurchaseErrorCodeInvalidRequest)
-	// monthly is card only, even when the config lists it
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanMonthly}), PurchaseErrorCodePlanUnavailable)
-	// a team's own plan takes the place of Pro
-	team = true
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeTeamPlan)
-	team = false
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: "data_2tib"}), PurchaseErrorCodeItemUnavailable)
-
-	// without sign-in: data packs only
-	dataRefusal := func(args *CreateDataCryptoPaymentIntentArgs) string {
-		t.Helper()
-		result, err := CreateDataCryptoPaymentIntent(args, clientSession)
-		connect.AssertEqual(t, err, nil)
-		if result.Error == nil {
-			t.Fatalf("%+v was not refused", args)
+		refusal := func(args *CreateCryptoPaymentIntentArgs) string {
+			t.Helper()
+			result, err := CreateCryptoPaymentIntent(args, clientSession)
+			connect.AssertEqual(t, err, nil)
+			if result.Error == nil {
+				t.Fatalf("%+v was not refused", args)
+			}
+			connect.AssertEqual(t, result.Status, (*CryptoPaymentStatusResult)(nil))
+			return result.Error.Code
 		}
-		return result.Error.Code
-	}
-	connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeInvalidRequest)
-	connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr}), PurchaseErrorCodeInvalidRequest)
-	connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Email: "not-an-email"}), PurchaseErrorCodeInvalidEmail)
-	connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetZec, ItemId: StripeItemData1Tib}), PurchaseErrorCodeAssetUnavailable)
 
-	// a coin that does not deliver balance codes refuses a data pack without
-	// a network, and still sells one for a named network (mmm/ZCASH-CONTRACT.md §3.13.14)
-	codeDelivery := false
-	cryptoPayConfigFunc().Assets[model.CryptoAssetXmr].CodeDelivery = &codeDelivery
-	connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib}), PurchaseErrorCodeAssetUnavailable)
-	connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, NetworkName: ""}), PurchaseErrorCodeAssetUnavailable)
-	cryptoPayConfigFunc().Assets[model.CryptoAssetXmr].CodeDelivery = nil
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: "ltc", Plan: model.SolanaPlanYearly}), PurchaseErrorCodeInvalidRequest)
+		// the kill switch
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetZec, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeAssetUnavailable)
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr}), PurchaseErrorCodeInvalidRequest)
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ItemId: StripeItemData1Tib}), PurchaseErrorCodeInvalidRequest)
+		// monthly is card only, even when the config lists it
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanMonthly}), PurchaseErrorCodePlanUnavailable)
+		// a team's own plan takes the place of Pro
+		team = true
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeTeamPlan)
+		team = false
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: "data_2tib"}), PurchaseErrorCodeItemUnavailable)
 
-	// a coin switched on without its daemon's vault file is not sold: it is
-	// listed as unavailable, not_configured (zec is switched off: in neither
-	// list)
-	cryptoWalletSettingsFunc = func(asset string) (*cryptoWalletSettings, error) {
-		return nil, os.ErrNotExist
-	}
-	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeAssetUnavailable)
-	available, unavailable := cryptoPaymentAssets(context.Background(), cryptoPayConfigFunc())
-	connect.AssertEqual(t, len(available), 1)
-	connect.AssertEqual(t, cryptoTestAssetNames(unavailable), []string{model.CryptoAssetXmr})
-	connect.AssertEqual(t, unavailable[0].UnavailableReason, cryptoQuoteRefusedNotConfigured)
+		// without sign-in: data packs only
+		dataRefusal := func(args *CreateDataCryptoPaymentIntentArgs) string {
+			t.Helper()
+			result, err := CreateDataCryptoPaymentIntent(args, clientSession)
+			connect.AssertEqual(t, err, nil)
+			if result.Error == nil {
+				t.Fatalf("%+v was not refused", args)
+			}
+			return result.Error.Code
+		}
+		connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeInvalidRequest)
+		connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr}), PurchaseErrorCodeInvalidRequest)
+		connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Email: "not-an-email"}), PurchaseErrorCodeInvalidEmail)
+		connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetZec, ItemId: StripeItemData1Tib}), PurchaseErrorCodeAssetUnavailable)
+
+		// a coin that does not deliver balance codes refuses a data pack without
+		// a network, and still sells one for a named network (mmm/ZCASH-CONTRACT.md §3.13.14)
+		codeDelivery := false
+		cryptoPayConfigFunc().Assets[model.CryptoAssetXmr].CodeDelivery = &codeDelivery
+		connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib}), PurchaseErrorCodeAssetUnavailable)
+		connect.AssertEqual(t, dataRefusal(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, NetworkName: ""}), PurchaseErrorCodeAssetUnavailable)
+		cryptoPayConfigFunc().Assets[model.CryptoAssetXmr].CodeDelivery = nil
+
+		// a coin switched on without its daemon's vault file is not sold: it is
+		// listed as unavailable, not_configured (zec is switched off: in neither
+		// list)
+		cryptoWalletSettingsFunc = func(asset string) (*cryptoWalletSettings, error) {
+			return nil, os.ErrNotExist
+		}
+		connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeAssetUnavailable)
+		available, unavailable := cryptoPaymentAssets(context.Background(), cryptoPayConfigFunc())
+		connect.AssertEqual(t, len(available), 1)
+		connect.AssertEqual(t, cryptoTestAssetNames(unavailable), []string{model.CryptoAssetXmr})
+		connect.AssertEqual(t, unavailable[0].UnavailableReason, cryptoQuoteRefusedNotConfigured)
+	})
 }
 
 // enabled gates selling only: a coin switched off is not sold but is still

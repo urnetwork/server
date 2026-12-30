@@ -69,8 +69,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			}
 		}
 
-		// A suspended account's hosted store is read-only until a top-up (DESIGN-COMPUTE §48.11), from evs's next read of
-		// who may add nothing.
+		// What a suspended account stores above its plan's own is read-only until a top-up (DESIGN-COMPUTE §48.11), from
+		// evs's next read of who may add nothing.
 		awaitStore := func(readOnly bool) {
 			t.Helper()
 			storeCtx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)

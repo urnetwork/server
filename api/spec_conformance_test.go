@@ -205,6 +205,8 @@ func registry() []specEndpoint {
 		// the public Services contact form (EMBED1.md)
 		{method: "POST", path: "/services/contact-sales", argType: rt(model.ServicesContactSalesArgs{}), resultType: rt(model.ServicesContactSalesResult{})},
 		{method: "POST", path: "/friends/apply", argType: rt(model.FriendsApplyArgs{}), resultType: rt(model.FriendsApplyResult{})},
+		// what `ur bash` didn't have, by name alone (sidecar DESIGN-COMPUTE §61.4)
+		{method: "POST", path: "/bash/missing-commands", argType: rt(controller.MissingCommandsArgs{}), resultType: rt(controller.MissingCommandsResult{})},
 
 		{"POST", "/preferences/set-preferences", rt(model.AccountPreferencesSetArgs{}), rt(model.AccountPreferencesSetResult{})},
 		{"GET", "/preferences", nil, rt(model.AccountPreferencesGetResult{})},

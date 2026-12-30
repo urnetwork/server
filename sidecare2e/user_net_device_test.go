@@ -353,7 +353,7 @@ func claimNet1(ctx context.Context, t testing.TB, world *userVariantWorld, netwo
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, words)
 		}
-		if !strings.Contains(words, "claimed    "+address.String()+", the first claim in the log wins") {
+		if !strings.Contains(words, "claimed    "+address.String()+"\n") || !strings.Contains(words, "web pages that you open on this computer may see this address") {
 			return fmt.Errorf("the claim says %q", words)
 		}
 		return nil
@@ -449,18 +449,25 @@ func TestE2eUserNet1(t *testing.T) {
 // Accounts for what each other device of the networks was still sending gone, with which no contract is made any more:
 // each sequence gives up after its 30 seconds. A device holds up to three to another, for what it asks, what it answers
 // and its session's own controls, and the one that opens the session's handshake needs it for a second 30 seconds, so
-// four from each. The bound is each sender's, as START-4's is: a Team has more devices than four.
+// four from each. The bound is each sender's, as START-4's is: a Team has more devices than four. The same goes for each
+// window of gone's: its links to other devices run over clients of their own, which end with it, and the device at a
+// link's other end may still have an answer for one. Call it while gone stands: api then still holds those clients.
 func expectUserNetUnsent(ctx context.Context, t testing.TB, closing *caseClose, who string, gone *userVariantNative, networkIds ...server.Id) {
 	t.Helper()
 	const sequenceEnds = 4
-	goneId, senders := gone.Binding.ClientId.String(), []string{}
+	goneId := server.Id(gone.Binding.ClientId)
+	windowIds, err := worldActiveWindowClientIds(ctx, goneId)
+	if err != nil {
+		t.Fatalf("which windows %s has: %v", who, err)
+	}
+	senders := []string{}
 	for _, networkId := range networkIds {
 		clientIds, err := worldNetworkActiveClientIds(ctx, networkId)
 		if err != nil {
 			t.Fatalf("who may still have something to send %s: %v", who, err)
 		}
 		for clientId := range clientIds {
-			if clientId.String() != goneId {
+			if clientId != goneId && !slices.Contains(windowIds, clientId) {
 				senders = append(senders, clientId.String())
 			}
 		}
@@ -470,9 +477,15 @@ func expectUserNetUnsent(ctx context.Context, t testing.TB, closing *caseClose, 
 	}
 	slices.Sort(senders)
 	for _, sender := range senders {
-		if err := closing.Surprises().Expect("the device "+sender+" still had something to send "+who, sidecartest.CaseSurpriseError,
-			`\[s\]`+sender+`->\[\]\.\.\.`+goneId+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, sequenceEnds); err != nil {
-			t.Fatal(err)
+		for _, clientId := range append([]server.Id{goneId}, windowIds...) {
+			to := who
+			if clientId != goneId {
+				to = "a window of " + who
+			}
+			if err := closing.Surprises().Expect("the device "+sender+" still had something to send "+to, sidecartest.CaseSurpriseError,
+				`\[s\]`+sender+`->\[\]\.\.\.`+clientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, sequenceEnds); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

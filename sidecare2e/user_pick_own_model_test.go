@@ -233,7 +233,7 @@ func checkUserPickConsole(t testing.TB, frame string, view *sidecar.InferPicker)
 	for _, id := range view.Recommendations {
 		rows = append(rows, view.Entry(id))
 	}
-	rows = append(rows, view.Rows...)
+	rows = append(rows, userPickByTier(view)...)
 	if len(lines) < len(rows) {
 		t.Errorf("the console lists %d of %d rows:\n%s", len(lines), len(rows), strings.Join(lines, "\n"))
 		return

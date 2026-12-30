@@ -281,7 +281,7 @@ func runUserTierCredits(t *testing.T) {
 		// nothing, so that nobody who has just paid buys a second time unasked (owner decision 1184); it tells it once.
 		sessions = world.stripe.RequestCount(userTierCheckoutRoute)
 		if told, err := ur("compute", "buy", "5"); err == nil || !strings.Contains(told, "10 compute credits: the payment is in") ||
-			!strings.Contains(told, "nothing more was bought") {
+			!strings.Contains(told, "nothing more was bought: run it again to buy it as well") {
 			t.Fatalf("the first ur compute buy after Sam's $10 answered %q, %v", told, err)
 		}
 		if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 0 {

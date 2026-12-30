@@ -31,7 +31,7 @@ import (
 )
 
 const echSplitTestPublicName = "mcp.bringyour.com"
-const echSplitTestInnerName = "mcp.netx.ur.network"
+const echSplitTestInnerName = "mcp.netx.ur.example"
 
 type echSplitTestCa struct {
 	certificate *x509.Certificate
@@ -201,7 +201,7 @@ func (self *echSplitTestBufferedConn) Read(p []byte) (int, error) {
 	return self.reader.Read(p)
 }
 
-// The test route: mcp.<label>.ur.network names are enclave endpoints, and
+// The test route: mcp.<label>.ur.example names are enclave endpoints, and
 // every one goes to the stand-in tlsedge.
 type echSplitTestRoute struct {
 	address string
@@ -210,7 +210,7 @@ type echSplitTestRoute struct {
 }
 
 func (self *echSplitTestRoute) EnclaveEndpoint(name string) bool {
-	return McpEnclaveNetworkLabel(name, []string{"ur.network"}) != ""
+	return McpEnclaveNetworkLabel(name, []string{"ur.example"}) != ""
 }
 
 func (self *echSplitTestRoute) Dial(ctx context.Context, name string) (net.Conn, error) {
@@ -562,7 +562,7 @@ func TestEchSplitRefusesAnInnerNameThatIsNoEnclaveEndpoint(t *testing.T) {
 	keySet := echSplitTestKeySet(t, hybrid)
 	enclaveAddress, enclave := startEchSplitTestEnclave(t, ca, nil)
 	front := startEchSplitTestFront(t, ca, keySet, enclaveAddress)
-	for _, name := range []string{"laptop.netx.ur.network", "mcp.a.b.ur.network", "mcp.netx.example.com"} {
+	for _, name := range []string{"laptop.netx.ur.example", "mcp.a.b.ur.example", "mcp.netx.example.com"} {
 		_, err := echSplitTestDial(front.address, &tls.Config{
 			ServerName:                     name,
 			RootCAs:                        ca.pool,
@@ -655,16 +655,16 @@ func TestEchSplitKeySetRules(t *testing.T) {
 
 // The MCP enclave's name is mcp.<one label>.<root>.
 func TestMcpEnclaveNetworkLabel(t *testing.T) {
-	roots := []string{"ur.network"}
+	roots := []string{"ur.example"}
 	cases := map[string]string{
-		"mcp.netx.ur.network":     "netx",
-		"mcp.a-b.ur.network":      "a-b",
-		"mcp.ur.network":          "",
-		"mcp.a.b.ur.network":      "",
-		"x.netx.ur.network":       "",
-		"mcp.-a.ur.network":       "",
-		"mcp.netx.ur.network.com": "",
-		"mcp.NETX.ur.network":     "",
+		"mcp.netx.ur.example":     "netx",
+		"mcp.a-b.ur.example":      "a-b",
+		"mcp.ur.example":          "",
+		"mcp.a.b.ur.example":      "",
+		"x.netx.ur.example":       "",
+		"mcp.-a.ur.example":       "",
+		"mcp.netx.ur.example.com": "",
+		"mcp.NETX.ur.example":     "",
 	}
 	for name, want := range cases {
 		if got := McpEnclaveNetworkLabel(name, roots); got != want {

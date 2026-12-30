@@ -73,15 +73,13 @@ func TestE2eUserScope12(t *testing.T) {
 		defer cancel()
 
 		// 1. Ana makes acme, Ben is its Admin, and Sam, whose phone joined by his invitation, adds a desktop from it.
-		team, sam, samInvite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
+		team, sam, invite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
 		ana := team.Owner.Devices()[0]
 		benComputer := userScope12Computer(t, team, ben)
 		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(sam.Root, "Bearer "), sdk.SidecarComponentEvs)
 		t.Cleanup(func() { phone.close(t) })
 		phoneIdentity := phone.app.Core().Identity()
-		if err := team.joinCoreByInvite(ctx, sam, samInvite, userScope12Sam, phone.app.Core()); err != nil {
-			t.Fatalf("admit Sam's invited phone: %v", err)
-		}
+		letInUserByInvite(ctx, t, newCasePerson(closing, "ben", nil), userScope12Phone, ben.app, invite.Link, sam, phone.app.Core())
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("Sam's phone does not stand: %v", err)
 		}
@@ -176,7 +174,8 @@ func TestE2eUserScope12(t *testing.T) {
 		holds("while it lacks the format")
 		requireUserScope12Held(ctx, t, screens, desktop, notes, plan)
 
-		// a restart ends nothing: only an update does
+		// a restart ends nothing: only an update does, as ur says under each command (owner decision 1264)
+		desktop.profile.stays = "ur: this network needs a newer version of URnetwork: ur update\n"
 		desktop.Stop()
 		desktop.Start(ctx, t)
 		holds("after a restart")
@@ -214,7 +213,7 @@ func TestE2eUserScope12(t *testing.T) {
 			statements: []string{
 				"repo_create(directory) by " + userScope12Ana, "member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana,
 				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben, "repo_create(vault) by " + userScope12Phone,
-				"member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana, "repo_create(vault) by " + userScope12Sam,
+				"member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Phone, "repo_create(vault) by " + userScope12Sam,
 				"sidecar_admit by " + userScope12Sam, "repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
 			},
 		})

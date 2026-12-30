@@ -66,6 +66,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		})
 		base := newUserVariantBase(t, variant)
 		world := base.World
+		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		settings := DefaultWorldTeamSettings()
@@ -399,23 +400,30 @@ func (self *userTeam3Role) save(ctx context.Context, t testing.TB, signer sideca
 }
 
 // `ur acl` with a change on Ana's laptop, which she confirms. The team's rules name people by email, so for one that
-// names somebody new to them ur first asks to read the team's members, which she approves at the page it names once the
-// page shows her terminal's code. The answer is the change as it showed it, and what it did.
+// names somebody new to them ur first asks to read the team's members, which she approves at the page it names, where
+// she types her terminal's code. The answer is the change as it showed it, and what it did.
 func (self *userTeam3Role) change(ctx context.Context, t testing.TB, names bool, arguments ...string) (string, error) {
 	t.Helper()
-	terminal := self.laptop.DesktopTerminal(ctx, t, append([]string{"acl"}, arguments...)...)
+	terminal := self.laptop.Terminal(ctx, t, append([]string{"acl"}, arguments...)...)
 	if names {
-		prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
-		if prompt == nil {
-			t.Fatalf("ur acl %s shows no page and code: %q", strings.Join(arguments[:2], " "), terminal.screen())
-		}
 		owner := self.team.Owner
 		signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, owner.UserId, server.Id(owner.MemberId)), "Bearer ")
-		if code := answerUserCommandConsent(ctx, t, self.base, "ana's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
-			t.Fatalf("the page shows the code %s and Ana's terminal %s", code, prompt[2])
+		self.base.consentCommand(ctx, t, "ana's laptop", terminal, signIn, "/network/members")
+	}
+	shown := ""
+	if arguments[0] == "rule" && arguments[1] == "remove" {
+		// Ana has the role's group too by now, and the team has no other rule: ur asks about each by itself before it asks
+		// to save
+		for _, question := range []string{"You lose access that you have now.", "No rule is left, so nobody reaches anything."} {
+			asked := terminal.Await("[y/N] ")
+			if !strings.HasSuffix(asked, question+" Go on? [y/N] ") {
+				t.Fatalf("%s doesn't ask %q first: %q", terminal.name, question, asked)
+			}
+			terminal.Answer("yes")
+			shown += asked
 		}
 	}
-	shown := terminal.Await("[y/N] ")
+	shown += terminal.Await("[y/N] ")
 	terminal.Answer("yes")
 	did, err := terminal.End()
 	return shown + did, err
@@ -458,6 +466,7 @@ func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone
 	t.Helper()
 	page := phone.app.OpenTeamRolesViewController(phone.space.GetApi())
 	defer page.Close()
+	page.Start()
 	key := ""
 	userRecoveryWait(ctx, t, "the role on Ana's phone", func() (bool, error) {
 		snapshot := page.GetSnapshot()
@@ -489,6 +498,7 @@ func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *
 	t.Helper()
 	page := phone.app.OpenTeamGroupViewController(phone.space.GetApi(), roleKey)
 	defer page.Close()
+	page.Start()
 	await := func(what string, shows func(page *sdk.SidecarTeamGroupSnapshot) bool) *sdk.SidecarTeamGroupSnapshot {
 		t.Helper()
 		var snapshot *sdk.SidecarTeamGroupSnapshot

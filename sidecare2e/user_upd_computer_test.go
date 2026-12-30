@@ -2,7 +2,7 @@
 
 // What the UPD cases share (INTEGRATION.md 10.10): releases of a script install, Dana's Linux computer that install.sh put
 // ur on, its daemon and her update state, and what she reads of an update at her terminal. The computers are INST-14's
-// (user_inst_computer_test.go), and the releases and ur.io's and GitHub's stand-ins the release kit's.
+// (user_inst_computer_test.go), and the releases and GitHub's and ur.io's stand-ins the release kit's.
 
 package sidecare2e
 
@@ -36,12 +36,13 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The releases the cases name, as their files spell them: 2026.4.2 to 2026.4.5, each its first build.
+// The releases the cases name, as their files spell them: 2026.4.2 to 2026.4.6, each its first build.
 const (
 	updRelease2 = "2026.4.2-1"
 	updRelease3 = "2026.4.3-1"
 	updRelease4 = "2026.4.4-1"
 	updRelease5 = "2026.4.5-1"
+	updRelease6 = "2026.4.6-1"
 )
 
 // Where install.sh puts ur, the unit of the daemon it starts, and Dana's password as sudo asks for it.
@@ -201,16 +202,6 @@ func updInstall(ctx context.Context, t testing.TB, on *userOffComputer, sudo com
 	} else {
 		on.Do(ctx, t, 0, command...)
 	}
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		for _, person := range []string{"", "sam"} {
-			if log := updService(on, person, "log"); log != "" {
-				t.Logf("the %s: the end of the daemon's log for %q:\n%s", on.Name, person, log[max(0, len(log)-6000):])
-			}
-		}
-	})
 }
 
 // What the unit of a person's daemon keeps while it runs: its process id as pid, and all the daemon said as log. The

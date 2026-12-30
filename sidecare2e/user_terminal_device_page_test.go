@@ -6,7 +6,7 @@ package sidecare2e
 // (/authorize/device) in Chromium: the real ur, the built page and the real server.
 //
 //	no         ends ur's wait at once, and nothing joins
-//	yes        joins the computer, which founds the account's network
+//	yes        joins the computer, which founds the account's network, once the person signed in again
 //	a used code is a code that nothing waits for
 //
 // The page and the person at it are the site's own script, ur.io/astro/scripts/device-page-walk.mjs of the site's repo.
@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/sidecar"
 )
 
 const (
@@ -38,6 +39,8 @@ const (
 type userDevicePageVisit struct {
 	Api         string `json:"api"`
 	Jwt         string `json:"jwt"`
+	UserAuth    string `json:"user_auth"`
+	Password    string `json:"password"`
 	UserCode    string `json:"user_code"`
 	ConsentCode string `json:"consent_code"`
 	Approve     bool   `json:"approve"`
@@ -49,17 +52,20 @@ type userDevicePageView struct {
 	Card  string `json:"card"`
 	Said  string `json:"said"`
 	Error string `json:"error"`
+	// It asked for a new sign-in before it sent the answer.
+	SignedInAgain bool `json:"signed_in_again"`
 }
 
 // The built page in a browser, and the person at it.
 type userDevicePage struct {
 	api     string
+	login   string
 	session string
 	visits  *json.Encoder
 	views   *json.Decoder
 }
 
-func startUserDevicePage(t testing.TB, ctx context.Context, world *World, session string) *userDevicePage {
+func startUserDevicePage(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) *userDevicePage {
 	t.Helper()
 	// The page's api is api.bringyour.com. The browser's requests to it come here, and go to the world's api as they are.
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +107,8 @@ func startUserDevicePage(t testing.TB, ctx context.Context, world *World, sessio
 		visits.Close()
 		command.Wait()
 	})
-	page := &userDevicePage{api: api.URL, session: session, visits: json.NewEncoder(visits), views: json.NewDecoder(bufio.NewReader(views))}
+	page := &userDevicePage{api: api.URL, login: userTerminalLogin(t, ctx, network), session: signInUserTerminalAccount(t, ctx, world, network),
+		visits: json.NewEncoder(visits), views: json.NewDecoder(bufio.NewReader(views))}
 	built := &userDevicePageView{}
 	if err := page.views.Decode(built); err != nil || !built.Ready {
 		t.Fatalf("the page was not built: %v", err)
@@ -111,7 +118,8 @@ func startUserDevicePage(t testing.TB, ctx context.Context, world *World, sessio
 
 func (self *userDevicePage) visit(t testing.TB, prompt []string, approve bool) *userDevicePageView {
 	t.Helper()
-	if err := self.visits.Encode(&userDevicePageVisit{Api: self.api, Jwt: self.session, UserCode: prompt[2], ConsentCode: prompt[3], Approve: approve}); err != nil {
+	if err := self.visits.Encode(&userDevicePageVisit{Api: self.api, Jwt: self.session, UserAuth: self.login, Password: userTerminalPassword,
+		UserCode: prompt[2], ConsentCode: prompt[3], Approve: approve}); err != nil {
 		t.Fatal(err)
 	}
 	view := &userDevicePageView{}
@@ -121,7 +129,7 @@ func (self *userDevicePage) visit(t testing.TB, prompt []string, approve bool) *
 	return view
 }
 
-func TestE2eUserTerminalDevicePage(t *testing.T) {
+func TestE2eTerminalDevicePage(t *testing.T) {
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	for _, name := range []string{nativePublicTlsBinaryEnv, userDevicePageWalkEnv, userDevicePageNodeEnv} {
 		if path := os.Getenv(name); path == "" {
@@ -130,7 +138,7 @@ func TestE2eUserTerminalDevicePage(t *testing.T) {
 			t.Fatal(name + " must be an absolute path")
 		}
 	}
-	requireOnlyLoopback(t)
+	requireLoopbackOnly(t, "a real ur at its own addresses")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
 		defer cancel()
@@ -142,8 +150,8 @@ func TestE2eUserTerminalDevicePage(t *testing.T) {
 		}
 		network := &WorldNetwork{T3Network: account}
 		terminal := newUserTerminalOn(t, ctx, world, network, startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil), "")
-		t.Cleanup(terminal.ur.close)
-		page := startUserDevicePage(t, ctx, world, signInUserTerminalAccount(t, ctx, world, network))
+		userVariantCleanup(t, terminal.ur.close)
+		page := startUserDevicePage(t, ctx, world, network)
 
 		if !terminal.step(t, ctx, "say no", func(t testing.TB, ctx context.Context) {
 			login := terminal.startSignIn(t, ctx, "login", "--device")
@@ -173,8 +181,12 @@ func TestE2eUserTerminalDevicePage(t *testing.T) {
 			if !strings.HasPrefix(view.Said, "Allowed") {
 				t.Fatalf("the page after a yes: %q", view.Said)
 			}
+			// the browser keeps a limited sign-in alone, and a device asks for a new one (owner decision 1356)
+			if !view.SignedInAgain {
+				t.Fatal("the page let a device join with no new sign-in")
+			}
 			printed, err := login.end(t)
-			if err != nil || !strings.Contains(printed, "enrolled in network ") || !strings.Contains(printed, ": generation ") {
+			if err != nil || !userTerminalEnrolled(printed, sidecar.Id(network.NetworkId)) {
 				t.Fatalf("ur login after a yes: %v: %q", err, printed)
 			}
 			// the account's first device is in at once, and its person has no recovery code

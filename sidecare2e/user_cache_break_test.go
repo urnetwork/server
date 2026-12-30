@@ -71,6 +71,7 @@ func TestE2eUserCache3(t *testing.T) {
 		}
 		workspaces := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspaces))
+		workspaces = harness.WorkspaceParentForTest()
 		app := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core))
 		view, err := app.NewHarness("{}")
 		if err != nil {

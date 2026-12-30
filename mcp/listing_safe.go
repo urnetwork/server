@@ -17,7 +17,6 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -79,11 +78,15 @@ func listingSafeFetchTool(tool *mcpsdk.Tool) {
 	}
 }
 
-// A row of the catalog as a listing-safe client sees it: buy's argument and
-// usage's description name no way of paying.
+// The catalog's words for `buy`, without the wallet that an agent pays with.
+const buyToolListingSafeDescription = "How something is bought for this network. No tool pays: it buys nothing, and says where the person buys it themself."
+
+// A row of the catalog as a listing-safe client sees it: the two that name
+// x402, `buy` and `usage`, in words without it. tool is the caller's own copy.
 func listingSafeCatalogTool(tool *mcpsdk.Tool) {
 	switch tool.Name {
 	case "buy":
+		tool.Description = buyToolListingSafeDescription
 		if input, ok := tool.InputSchema.(*jsonschema.Schema); ok && input.Properties["sku"] != nil {
 			input.Properties["sku"].Description = "what to buy"
 		}
@@ -92,16 +95,22 @@ func listingSafeCatalogTool(tool *mcpsdk.Tool) {
 	}
 }
 
-// The enclave tools' output for a listing-safe client: without the Team
-// plan's offer, whose result it is not given either (enclaveTools.create).
-func listingSafeEnclaveOutputSchema() *jsonschema.Schema {
-	output, err := jsonschema.For[EnclaveResult](&jsonschema.ForOptions{})
-	if err != nil {
-		// the sdk derives the same schema for every other client
-		panic(fmt.Sprintf("[mcp]listing-safe enclave output schema: %s", err))
+// enclave_create's description, without the plan it needs.
+const enclaveCreateListingSafeDescription = "Starts an agent-only network's MCP enclave, the cloud computer that serves its private tools. In a network with a person their own computer serves them, so this answers what to tell them. On Cathedral it needs the enclave:cathedral disclosure acknowledged first; then complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. A network has at most one. Requires the mcp:enclave scope."
+
+// An enclave tool as a listing-safe client sees it: its output has no Team
+// offer, whose fields are a price and the x402 path (enclaveTools.create
+// answers none).
+func listingSafeEnclaveTool(tool *mcpsdk.Tool) {
+	if tool.Name == "enclave_create" {
+		tool.Description = enclaveCreateListingSafeDescription
 	}
-	delete(output.Properties, "team")
-	return output
+	if output, err := jsonschema.For[EnclaveResult](&jsonschema.ForOptions{}); err == nil {
+		delete(output.Properties, "team")
+		tool.OutputSchema = output
+	} else {
+		glog.Errorf("[mcp]listing-safe %s output schema: %s\n", tool.Name, err)
+	}
 }
 
 // The instructions without the payment item: the numbered list's fourth

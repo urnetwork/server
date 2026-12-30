@@ -63,6 +63,8 @@ func TestE2eUserThr1(t *testing.T) {
 	run := newUserVariantRun(t, "THR-1", "default")
 	settings := defaultDue6Settings(due6Model("thr-strong", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Calendar, settings.Close = true, 7*24*time.Hour, newThrClose(t, "THR-1")
+	// the console says that nothing is left behind once it read the messages that wait for her yes too (owner decision 1273)
+	settings.Approvals = true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
 		product := desk.privacy.word("the name of the product")

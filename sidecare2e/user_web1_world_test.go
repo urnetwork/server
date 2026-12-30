@@ -171,6 +171,7 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 
 	variant := DefaultUserVariantSettings(run.Variant)
 	variant.TerminalTimeout = settings.TerminalTimeout
+	variant.NativesTrustIngress = true
 	variant.PhoneComponents = append(variant.PhoneComponents, settings.PhoneComponents...)
 	variant.Blocks = append(variant.Blocks, WorldBlockTlsedge)
 	if settings.VisitorsPay {
@@ -211,7 +212,6 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 	userVariantCleanup(t, cancel)
 	self.openNetwork(ctx, t)
 	self.OpenLaptop(ctx, t)
-	self.trustIssuer(ctx, t, self.Laptop)
 	self.OpenPhone(ctx, t)
 	self.openVault(ctx, t)
 	policy := userVariantCommunityPolicy(t, string(sidecar.AclImplicitPolicySource()))
@@ -307,16 +307,6 @@ func (self *userWeb1World) owner(ctx context.Context, t testing.TB) string {
 	return userWebAccountSession(ctx, t, self.Network.OwnerUserId, self.Network.NetworkId)
 }
 
-// Restarts a device's daemon with the issuer's private root among the system's: its front redeems each visitor's code
-// at the issuer with the platform's ordinary client.
-func (self *userWeb1World) trustIssuer(ctx context.Context, t testing.TB, native *userVariantNative) {
-	t.Helper()
-	native.Stop()
-	native.profile.env = append(slices.Clone(native.profile.env), "SSL_CERT_FILE="+self.Ingress.RootPath)
-	native.Start(ctx, t)
-	native.AwaitStorage(ctx, t, self.mode())
-}
-
 // Dana's vault, made on her phone, which her laptop files its requests in and her phone reads them from.
 func (self *userWeb1World) openVault(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -362,7 +352,7 @@ type userWeb1Site struct {
 // The lines of `ur bridge public-tls` a person reads the address, the link and the file from.
 var (
 	userWeb1UrlLine         = regexp.MustCompile(`published  (\S+)`)
-	userWeb1GuestLinkLine   = regexp.MustCompile(`guest link  (\S+)`)
+	userWeb1GuestLinkLine   = regexp.MustCompile(`(?m)^link       (\S+)`)
 	userWeb1CertificateLine = regexp.MustCompile(`client certificate and key  (\S+)`)
 )
 
@@ -377,7 +367,8 @@ func userWeb1Audience(t testing.TB, audience string) string {
 	return fmt.Sprintf("audience: %d (%s)", value, strings.ToLower(name))
 }
 
-// Dana's `ur bridge public-tls <host>:<target>` on the device, up to the approval it waits for.
+// Dana's `ur bridge public-tls <host>:<target>` on the device, up to the approval it waits for, whose line says where she
+// gives it (owner decision 1151).
 func (self *userWeb1World) ask(ctx context.Context, t testing.TB, native *userVariantNative, host, target, audience string, flags ...string) *userVariantTerminal {
 	t.Helper()
 	arguments := append([]string{"bridge", "public-tls", host + ":" + target, "--audience=" + audience}, flags...)

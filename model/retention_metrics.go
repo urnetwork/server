@@ -92,6 +92,9 @@ const (
 	// (services_retention_model.go)
 	RetentionTableServicesLead    = "services_lead"
 	RetentionTableServicesInquiry = "services_inquiry"
+	// the daily counts of the commands `ur bash` didn't have, past their 400
+	// days (missing_command_model.go)
+	RetentionTableMissingCommandTally = "missing_command_tally"
 )
 
 var retentionTables = []string{
@@ -145,6 +148,7 @@ var retentionTables = []string{
 	RetentionTableProxyClientWgPeer,
 	RetentionTableServicesLead,
 	RetentionTableServicesInquiry,
+	RetentionTableMissingCommandTally,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

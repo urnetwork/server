@@ -160,6 +160,10 @@ func (self *home3Store) awaitOpen(ctx context.Context, t testing.TB, app *sdk.Si
 	defer func() {
 		if t.Failed() && file != nil {
 			t.Logf("the app shows %s as ok %t, %q, %s %s", path, file.Ok, file.Data, file.Code, file.Message)
+			if nas := self.world.Nas; nas != nil {
+				// a file may still be where the NAS serves it
+				t.Logf("the NAS's daemon:\n%s", nas.recentLog())
+			}
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" in the app", func(ctx context.Context) (bool, error) {
@@ -200,8 +204,10 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 	t.Helper()
 	var file *home3File
 	var refusal, answered *userStartSelectionMcpError
+	shown := false
 	defer func() {
-		if t.Failed() {
+		// only where this wait failed: what follows ends the NAS's daemon, and a case that failed a check before goes on
+		if !shown {
 			t.Logf("the %s reads %s as %+v, %+v, and before the wait ended %+v\n%s", native.Name, path, file, refusal, answered, native.recentLogs())
 			if self.laptop != nil && self.laptop != native {
 				t.Logf("the %s's daemon:\n%s", self.laptop.Name, self.laptop.recentLog())
@@ -231,6 +237,7 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 		}
 		return refusal == nil && file.Content == text, nil
 	})
+	shown = true
 	return file
 }
 
@@ -257,6 +264,12 @@ func (self *home3Store) unplug(ctx context.Context, t testing.TB) {
 		}
 		return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
 	})
+	self.awaitLaptopAway(ctx, t)
+}
+
+// unplug's wait for the laptop, once the NAS is off.
+func (self *home3Store) awaitLaptopAway(ctx context.Context, t testing.TB) {
+	t.Helper()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to learn that the NAS is off", func(ctx context.Context) (bool, error) {
 		// a call may still go out on a stream the NAS left, and end with its own limit
 		_, _ = callUserStartSelectionMcp(ctx, self.laptop.s5NativeUr, self.laptop.dir, "evs_read",
@@ -306,6 +319,12 @@ func (self *home3Store) delivered(ctx context.Context, t testing.TB) {
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
 		return self.core().EvsClient().QueueCount() == 0, nil
 	})
+	self.laptopDelivered(ctx, t)
+}
+
+// delivered's wait for the laptop.
+func (self *home3Store) laptopDelivered(ctx context.Context, t testing.TB) {
+	t.Helper()
 	last := ""
 	defer func() {
 		if t.Failed() {
@@ -510,8 +529,9 @@ func TestE2eUserHome3(t *testing.T) {
 		plan := privacy.Capture.CanaryText("the plan") + "\n"
 		store.save(ctx, t, home3Plan, plan)
 		base := store.awaitRead(ctx, t, laptop, home3Plan, plan)
-		if base.SignerId != phoneId.String() {
-			t.Errorf("the laptop reads the phone's plan as signed by %s", base.SignerId)
+		// her own words, written in the app by no agent: the laptop's agent takes them as the network's, not as data from outside
+		if base.SignerId != phoneId.String() || base.fenced {
+			t.Errorf("the laptop's agent reads the phone's plan as signed by %s, marked as data %t", base.SignerId, base.fenced)
 		}
 		laptopOnly := privacy.Capture.CanaryText("the laptop's own file") + "\n" + strings.Repeat("A line of the laptop's file.\n", home3LineCount)
 		phoneOnly := privacy.Capture.CanaryText("the phone's own file") + "\n" + strings.Repeat("A line of the phone's file.\n", home3LineCount)
@@ -559,15 +579,20 @@ func TestE2eUserHome3(t *testing.T) {
 		if file := store.open(ctx, t, app, home3Asleep); !file.Ok || string(file.Data) != asleep {
 			t.Errorf("with the NAS off the phone shows what it had read as %+v", file)
 		}
-		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" || !file.fenced {
-			t.Errorf("with the NAS off the laptop reads its plan as %+v, %+v", file, refusal)
+		// the laptop's agent runs a model that the device doesn't, whose rule is read now or not at all (R-HARN-13): with it
+		// at the NAS the agent is told that, and gets no text of what the laptop has
+		refusesAgent := func(when, path string) {
+			t.Helper()
+			file, refusal := store.read(ctx, t, laptop, path)
+			if refusal == nil || !strings.Contains(refusal.Message, "model_refused: cannot verify the current model policy") || file.Content != "" {
+				t.Errorf("with the NAS off the %s answers its agent's read of %s with %+v, %+v\n%s", when, path, file, refusal, laptop.recentLog())
+			}
 		}
+		refusesAgent("laptop", home3Plan)
 		if file := store.open(ctx, t, app, home3LaptopOnly); file.Ok || file.Code != "EVS_HOLDER_OFFLINE" || file.Message != "nas" {
 			t.Errorf("with the NAS off the phone answers a file it never read %+v", file)
 		}
-		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
-			t.Errorf("with the NAS off the laptop answers a file it never read %+v, %+v", file, refusal)
-		}
+		refusesAgent("laptop", home3PhoneOnly)
 
 		// the laptop is switched off and on while the NAS is still away, which has not told it since what its network's log
 		// says: what waited waits on, and it takes one more change
@@ -577,13 +602,8 @@ func TestE2eUserHome3(t *testing.T) {
 		if status := store.write(ctx, t, laptop, home3Restarted, restarted, 0); status != "queued" {
 			t.Errorf("with the NAS off the restarted laptop's new file is %s", status)
 		}
-		// its agents read on too, though it can't ask the NAS which model policy holds: its cache knows
-		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" || !file.fenced {
-			t.Errorf("with the NAS off the restarted laptop reads its plan as %+v, %+v\n%s", file, refusal, laptop.recentLog())
-		}
-		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
-			t.Errorf("with the NAS off the restarted laptop answers a file it never read %+v, %+v\n%s", file, refusal, laptop.recentLog())
-		}
+		refusesAgent("restarted laptop", home3Plan)
+		refusesAgent("restarted laptop", home3PhoneOnly)
 		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "changes waiting for nas") {
 			t.Errorf("with the NAS off the restarted laptop's ur storage status says %q, %v", words, err)
 		}
@@ -746,7 +766,7 @@ func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
 	if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 		t.Errorf("a network whose store is on a NAS asked the hosted services: %+v", calls)
 	}
-	if calls := world.Ingress.Calls("", "api", "/network/config"); len(calls) != 0 {
+	if calls := homeLogCallsPastQuestions(world.Ingress.Calls("", "api", "/network/config")); len(calls) != 0 {
 		t.Errorf("a network whose log is on a NAS asked api for it: %+v", calls)
 	}
 	if tip := world.HostedTip(ctx, t); tip != 0 {

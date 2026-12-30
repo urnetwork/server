@@ -196,7 +196,7 @@ func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outc
 		if err != nil {
 			return err
 		}
-		if len(rows) != 1 || rows[0].LastOutcome != outcome || !rows[0].NextRun.Equal(next) || rows[0].State != state || rows[0].WaitsOn != waits {
+		if len(rows) != 1 || rows[0].LastOutcome != outcome || !rows[0].NextRun.Equal(next) || rows[0].State != state || rows[0].WaitsOn != waits || rows[0].LastReason != waits {
 			return fmt.Errorf("the digest's %d schedules are not one that came to %s, waits on %q and is due next at %s: %s", len(rows), outcome, waits, next,
 				userProgramJson(t, rows))
 		}

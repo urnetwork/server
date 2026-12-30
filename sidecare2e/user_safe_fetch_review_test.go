@@ -161,12 +161,21 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sources := component.AutoSources()
-		sources.Mode = safetyReviewMode{check: notice, memberId: laptop.MemberId}
-		verdict := sidecar.SafetyAutoOk(ctx, &sidecar.SafetyAutoArgs{
+		question := &sidecar.SafetyAutoArgs{
 			Kind: kind, Action: request.Action.Action, Tainted: request.Request.GetTainted(),
 			RunId: runId, MemberId: laptop.MemberId, Payload: url, Destination: destination,
-		}, sources)
+		}
+		// This laptop holds no verified compute policy, so by its own reading nobody acknowledged approvals:auto at its
+		// current version, and the request is the person's to decide (DESIGN-COMPUTE 27.9).
+		if own := sidecar.SafetyAutoOk(ctx, question, component.AutoSources()); own.Verdict == sidecar.SafetyVerdictAllow ||
+			own.Reason != sidecar.SafetyReasonNotAcknowledged || own.AutoMode {
+			t.Fatalf("a device without a verified compute policy did not leave the request to the person: %+v", own)
+		}
+		// The rest of the case reads the setting, its acknowledgment and the marks from the fixture's policy.
+		sources := component.AutoSources()
+		person := safetyReviewMode{check: notice, memberId: laptop.MemberId}
+		sources.Mode, sources.Marks = person, person
+		verdict := sidecar.SafetyAutoOk(ctx, question, sources)
 		if verdict.Verdict != sidecar.SafetyVerdictAllow || verdict.Reason != sidecar.SafetyReasonClean || !verdict.AutoMode {
 			t.Fatalf("classify the benign request through the device's ordinary policy: %+v", verdict)
 		}
@@ -309,6 +318,15 @@ func (self safetyReviewMode) Mode(ctx context.Context, memberId sidecar.Id, kind
 	return true, notice.Covered && notice.Version == notice.Acknowledged, nil
 }
 
+// The enrolled member never said "This should have been asked" of an act (DESIGN-COMPUTE 27.9's auto_marks). A device
+// reads the marks with the setting, which needs the verified policy that this world does not serve.
+func (self safetyReviewMode) Marked(_ context.Context, memberId sidecar.Id, _ sidecar.Id, _ sidecar.SidecarActionKind, _ string) (bool, bool, error) {
+	if memberId != self.memberId {
+		return false, false, errors.New("the marks asked for are another member's")
+	}
+	return false, false, nil
+}
+
 type safetyReviewFetch struct {
 	client *http.Client
 	mu     sync.Mutex
@@ -371,9 +389,10 @@ func countSafetyReviewGets(web *computetest.FakeWeb, path string) int {
 
 func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *sidecar.Sidecar, web *computetest.FakeWeb, client *http.Client) *sidecar.SafetyComponent {
 	t.Helper()
+	addUserSafeFilesApi(web)
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
 		t.Helper()
-		return serveSafetyModelFile(t, web, safetyReviewHost, name, data)
+		return pinUserSafeFile(t, web, name, data)
 	}
 	vocabulary := []byte{}
 	// One SentencePiece unigram vocabulary with a whitespace piece.
@@ -397,7 +416,7 @@ func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *si
 		}},
 	}
 	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
-		Manifest: manifest, ModelDirectory: t.TempDir(), ApiUrl: safetyReviewURL, Transport: client.Transport,
+		Manifest: manifest, ModelDirectory: t.TempDir(), ApiUrl: userSafeFilesApiUrl, Transport: client.Transport,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
 		},

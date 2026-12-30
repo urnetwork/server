@@ -49,6 +49,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 	older := copyLife6EvsArtifact(t, olderPath, olderDigest, life6EvsOlderServer)
 	newer := copyLife6EvsArtifact(t, newerPath, newerDigest, life6EvsNewerServer)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		useLife6OlderAuthFeatures(t)
 		var clusters []*server.FileClusterConfig
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockGkm}
@@ -189,8 +190,9 @@ func readLife6EvsAcks(ctx context.Context, t testing.TB, reader *sidecar.EvsRepo
 	during, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	refs, err := reader.ListRefs(during, nil)
+	// both pinned releases place a repo in their instance's format, which the fixture's block config sets to 2
 	if err != nil || refs == nil || refs.Format != sidecar.EvsRepoFormat2 {
-		t.Fatalf("the acknowledged repo did not stay in format 2: %v", err)
+		t.Fatalf("the acknowledged repo did not stay in format 2: %+v, %v", refs, err)
 	}
 	args := &sidecar.EvsReadArgs{Path: latest.path, Fresh: true, MaxByteCount: 1024}
 	var clear bytes.Buffer

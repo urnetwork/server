@@ -16,11 +16,23 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// A network whose log our servers hold, as api's routes ask before they take
-// base 1: these tests' networks are free, and a free network's log is on its
-// own devices.
+// Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
+// decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network
+// has a Pro balance.
 func holdTestNetworkLog(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
+	if !server.SidecarMg2Linked() {
+		now := server.NowUtc()
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId:             networkId,
+			StartTime:             now.Add(-time.Hour),
+			EndTime:               now.Add(30 * 24 * time.Hour),
+			StartBalanceByteCount: 1024,
+			BalanceByteCount:      1024,
+			Pro:                   true,
+		})
+		return
+	}
 	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
 		t.Fatal(err)
 	}

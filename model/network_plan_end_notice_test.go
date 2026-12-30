@@ -282,6 +282,36 @@ func TestNetworkPlanEndHeldWhileNobodyIsTold(t *testing.T) {
 	})
 }
 
+// An address that sent our mail back while the network was the person's own is known as one once the network is a Team,
+// which is told of its plan's end at that address: team-create keeps the network and what is known of it, and gives it an
+// owner of record with no address.
+func TestNetworkPlanEndKnowsABounceFromBeforeTheTeam(t *testing.T) {
+	testingPlanEndMailsRun(t, func(t testing.TB) {
+		ctx := t.Context()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "plan-end-bounce")
+		returned := func() (addresses map[string]bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				addresses = returnedMailAddressesInTx(ctx, tx, []string{network.userAuth, "somebody-else@example.com"})
+			})
+			return
+		}
+		connect.AssertEqual(t, len(returned()), 0)
+		server.Tx(ctx, func(tx server.PgTx) {
+			SuppressNetworkMarketingInTx(tx, ctx, network.networkId, onboarding.ExitBounced, server.NowUtc())
+		})
+		for _, team := range []bool{false, true} {
+			if team {
+				network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+			}
+			if addresses := returned(); len(addresses) != 1 || !addresses[strings.ToLower(network.userAuth)] {
+				t.Errorf("in a Team %t: the addresses that sent mail back = %v, want %s", team, addresses, network.userAuth)
+			}
+		}
+	})
+}
+
 // A mail that was given up is written again a day later under a key of its own, and no sooner.
 func TestNetworkPlanEndFailedMailIsWrittenAgain(t *testing.T) {
 	testingPlanEndMailsRun(t, func(t testing.TB) {

@@ -52,6 +52,10 @@ func testingRequireOwnStorageOnAComputePlan(t testing.TB, ctx context.Context, n
 	if storage := limits.Limits[quotaStorageLimitKey]; own != (storage == 0) || limits.StorageRule != rule {
 		t.Errorf("%s: its devices read storage %d by rule %q", name, storage, limits.StorageRule)
 	}
+	// the plan has hosted storage, so the move is offered for as long as the log is at home (DESIGN-UI ST13)
+	if offered := NetworkStorageOffered(ctx, networkId); offered != own {
+		t.Errorf("%s: its devices are offered the move %t", name, offered)
+	}
 	// its plan has hosted storage, so api takes the log when it comes
 	if NetworkPlanLeavesLogAtHomeFresh(ctx, networkId) {
 		t.Errorf("%s: api would not adopt its log", name)

@@ -18,6 +18,7 @@ import (
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 const (
@@ -73,10 +74,17 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
 		closing.Screens().Says(userFindDeskName, "its agent's work", "agents must publish the keys")
-		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
-			// the laptop became an admin of the mailbox as mail was turned on there, and its app one of the vault with the
-			// first erasure Dana confirmed in it (DESIGN §8.8)
-			"repo_admin by "+userVariantLaptop, "repo_admin by "+userFindDeskName)
+		// each became an admin on its own time: the laptop of the mailbox that it reads, and its app of the vault, in which
+		// Dana confirmed the erasure there (DESIGN §8.8, §11.12)
+		config := world.phone.core.ConfigFollower().Client()
+		mailboxId, _ := worldMailboxIdIn(world.phone.core.ConfigFollower(), world.phone.core.Identity())
+		if !slices.ContainsFunc(config.State().Repo(mailboxId).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+			return bytes.Equal(admin.GetSidecarId(), world.Laptop.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+		}) {
+			t.Error("the laptop is no admin of the mailbox that it reads")
+		}
+		requireVaultAdmin(t, config, userFindDeskName, world.desk.core.Identity().SidecarId)
+		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone")
 		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: statements})
 		run.Complete()
 	})
@@ -280,10 +288,18 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	}
 	count := func() int { return len(calls()) }
 	listings := func() map[string]int { return map[string]int{userVariantPhone: userFindListings(calls())} }
+	mailboxId, ok := worldMailboxIdIn(self.phone.app.Core().ConfigFollower(), self.phone.app.Core().Identity())
+	if !ok {
+		t.Fatal("the phone names no mailbox")
+	}
+	// Whatever a search's words are, it reads which messages are spam or trash again where the last read of that is older
+	// than the interval, so the first of a pair may have that read alone. The next pair lies within the interval of it.
+	flagsRead := "POST /evs/v1/repos/" + sidecar.EvsKeyId(mailboxId) + "/read "
+	flagsInterval, flagsReadAt := sidecar.DefaultMailSearchSettings().RefreshInterval, time.Time{}
 	own := &userFindPasses{}
 	for {
 		awaitUserFindStill(ctx, t, userFindStill, count)
-		expired, listed := self.expiredCount, listings()
+		expired, listed, startedAt := self.expiredCount, listings(), time.Now()
 		first, second := trace("harbor master"), trace("tide")
 		asked := count()
 		if awaitUserFindStill(ctx, t, userFindStill, count); count() != asked || self.expiredCount != expired {
@@ -297,6 +313,13 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 			continue
 		}
 		if !slices.Equal(first, second) {
+			alone := (len(first) == 0) != (len(second) == 0) && !slices.ContainsFunc(append(first, second...), func(request string) bool {
+				return !strings.HasPrefix(request, flagsRead)
+			})
+			if alone && (flagsReadAt.IsZero() || flagsInterval <= startedAt.Sub(flagsReadAt)) {
+				flagsReadAt = startedAt
+				continue
+			}
 			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
 		}
 		return

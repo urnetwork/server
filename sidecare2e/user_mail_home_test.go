@@ -236,8 +236,7 @@ func (self *userMailHome) deliverDuring(ctx context.Context, t testing.TB, route
 	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message, AfterRcpt: during}, &source)
 }
 
-// A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer closes
-// it.
+// A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer closes it.
 func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, components ...string) (*userSdkPhone, func()) {
 	t.Helper()
 	face := newUserHumanAuthenticator(t)

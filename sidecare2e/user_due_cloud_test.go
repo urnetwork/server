@@ -15,7 +15,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -47,9 +47,6 @@ const (
 	// The size she picks, and the machine with a TDX quote that Google sells for it.
 	due27Shape   = "cpu-2"
 	due27Machine = "c3-standard-4"
-	due27Vcpus   = 4
-	// The release her devices check the machine's image against.
-	due27Release = "2026.12.27-1000"
 )
 
 // The published text of the notice, as this world's release signs it.
@@ -70,10 +67,7 @@ type due27Cloud struct {
 	*userEnc5Sam
 	closing  *caseClose
 	enclaves *userTeeEnclaves
-	// what Google signs of its machines' firmware
-	google *computetest.FakeGce
-	// the policy's profile of the agents' image there
-	profile *sidecar.ComputePolicyProfile
+	release  *userCloudRelease
 	// her app's cloud setup on the laptop, once its daemon runs
 	setup       *userEnc5Device
 	mobile      *userEnc5Device
@@ -86,21 +80,13 @@ type due27Cloud struct {
 // pins the agents' image on Google's machines.
 func openDue27Cloud(ctx context.Context, t testing.TB, closing *caseClose, world *World, space *sdk.NetworkSpace, notice *sidecar.ComputePolicyDisclosure) *due27Cloud {
 	t.Helper()
-	self := &due27Cloud{closing: closing, enclaves: newUserTeeEnclavesOf(t, due27Release)}
-	release := self.sign(t)
+	self := &due27Cloud{closing: closing, enclaves: newUserTeeEnclavesOf(t, userCloudImage)}
+	self.release = newUserCloudRelease(t, self.enclaves.evidence)
+	self.release.listEndorsed(t, self.enclaves.provider.Profiles()...)
 	adjust := func(_ string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 		settings.Cloud.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{due27Shape: due27Machine}
-		source, err := release.Source()
-		if err != nil {
-			t.Fatal(err)
-		}
-		settings.Cloud.SetEnclaveReleaseForTest(source, release.Keys)
-		collateral, err := self.google.CollateralClient(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		settings.Cloud.SetEnclaveCollateralForTest(collateral)
+		self.release.install(t, settings.Cloud)
 	}
 	self.userEnc5Sam = newUserEnc5Sam(ctx, t, world, space, "dana-build", false, adjust)
 	if err := world.VerifyNetwork(ctx, self.network, true, nil); err != nil {
@@ -124,36 +110,6 @@ func openDue27Cloud(ctx context.Context, t testing.TB, closing *caseClose, world
 	return self
 }
 
-// Google endorses the firmware of its machine, and the release lists the agents' image as the machine measures it: an app
-// offers no enclave in a person's own cloud without both (sidecar's cloud_enclave_offer.go).
-func (self *due27Cloud) sign(t testing.TB) *computetest.FakeGceRelease {
-	t.Helper()
-	var err error
-	if self.google, err = self.enclaves.evidence.NewGce(nil); err != nil {
-		t.Fatal(err)
-	}
-	profiles := self.enclaves.provider.Profiles()
-	if len(profiles) != 1 || profiles[0].Cpu != sidecar.ComputePolicyCpuTdx {
-		t.Fatalf("the machine measures to %d profiles", len(profiles))
-	}
-	self.profile = profiles[0]
-	firmware := [48]byte{}
-	if n, err := hex.Decode(firmware[:], []byte(self.profile.Mrtd)); err != nil || n != len(firmware) {
-		t.Fatalf("the machine's firmware measures to %q: %v", self.profile.Mrtd, err)
-	}
-	if err := self.google.Endorse(&computetest.FakeGceFirmware{Tdx: [][48]byte{firmware}}); err != nil {
-		t.Fatal(err)
-	}
-	self.profile.Mrtd, self.profile.Endorsement = "", sidecar.ComputePolicyEndorsementGce
-	release, err := self.google.Release(&computetest.FakeGceReleaseArgs{Version: due27Release, Machines: []*computetest.FakeGceReleaseMachine{
-		{Cloud: sidecar.CloudReleaseCloudGcp, MachineType: due27Machine, Vcpus: due27Vcpus, Profile: self.profile},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return release
-}
-
 // Has each device hold the release's signed policy and reach the CPU's vendor.
 func (self *due27Cloud) trust(ctx context.Context, t testing.TB, notice *sidecar.ComputePolicyDisclosure, cores ...*sidecar.Sidecar) {
 	t.Helper()
@@ -165,7 +121,7 @@ func (self *due27Cloud) trust(ctx context.Context, t testing.TB, notice *sidecar
 	policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
 		Id: sidecar.EnclaveProviderGcp, Cpus: []string{self.enclaves.provider.Cpu()}, Label: sidecar.ComputeLabelA1,
 		Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
-		Roots:   self.google.Roots(), Models: []*sidecar.ComputePolicyModel{}, Profiles: []*sidecar.ComputePolicyProfile{self.profile},
+		Roots:   self.release.google.Roots(), Models: []*sidecar.ComputePolicyModel{}, Profiles: self.release.profiles[sidecar.CloudGcp],
 	})
 	policy.Disclosures = append(slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == notice.Id }), notice)
 	self.enclaves.evidence.ApplyPolicy(policy)
@@ -207,6 +163,27 @@ func (self *due27Cloud) methods() []*sidecar.DaemonMethod {
 	})...)
 }
 
+// Waits for the app to offer an enclave for agents at Google. The first look finds the signed release of the enclaves'
+// image unread and has it read in the background (sidecar/cloud_enclave_offer.go), and the app offers none until then.
+func (self *due27Cloud) awaitEnclaveOffer(ctx context.Context, t testing.TB) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the app's offer of an enclave at Google", func(ctx context.Context) (bool, error) {
+		answer, err := userEnc5Answer(ctx, t, self.setup, "the clouds on offer", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+			self.setup.app.CloudSetup().Clouds(callback)
+		})
+		if err != nil || !answer.Ok {
+			return false, fmt.Errorf("the app lists no cloud: %+v, %v", answer, err)
+		}
+		offers := []*sidecar.CloudOffer{}
+		if err := json.Unmarshal(answer.Data, &offers); err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(offers, func(offer *sidecar.CloudOffer) bool {
+			return offer.Cloud == sidecar.CloudGcp && slices.Contains(offer.Kinds, sidecar.CloudKindAgentsEnclave)
+		}), nil
+	})
+}
+
 // Dana reads who runs the machine, signs in to Google, confirms the plan and
 // approves it on her phone. Answers once build1 serves its agents.
 func (self *due27Cloud) launch(ctx context.Context, t testing.TB, desk *due26Desk, system *due27System, model *computetest.ScriptedModel) *due27Guest {
@@ -224,19 +201,9 @@ func (self *due27Cloud) launch(ctx context.Context, t testing.TB, desk *due26Des
 	}
 
 	self.setup.signInGoogle(ctx, t)
-	spec := &sdk.SidecarCloudSpec{Cloud: sidecar.CloudGcp, Kind: sidecar.CloudKindAgentsEnclave,
-		Region: userEnc5GcpRegion, Size: due27Shape, Name: due27Enclave}
-	// the first ask begins the read of the image's release, and offers nothing until it is in
-	awaitPassiveVaultT3(t, ctx, "the release of the enclaves' image", func(ctx context.Context) (bool, error) {
-		_, err := userEnc5Answer(ctx, t, self.setup, "plan the machine", func(callback connect.ApiCallback[*sdk.SidecarCloudPlan]) {
-			self.setup.app.CloudSetup().Plan(spec, callback)
-		})
-		if userEnc5Code(err) == sidecar.CloudCodeNotReleased {
-			return false, nil
-		}
-		return err == nil, err
-	})
-	plan := self.setup.plan(ctx, t, spec)
+	self.awaitEnclaveOffer(ctx, t)
+	plan := self.setup.plan(ctx, t, &sdk.SidecarCloudSpec{Cloud: sidecar.CloudGcp, Kind: sidecar.CloudKindAgentsEnclave,
+		Region: userEnc5GcpRegion, Size: due27Shape, Name: due27Enclave})
 	if plan.MachineType != due27Machine {
 		t.Fatalf("the plan is for a %s", plan.MachineType)
 	}

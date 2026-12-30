@@ -45,7 +45,7 @@ func upd9Looked(t testing.TB, on *userOffComputer, person *upd8Person, from int)
 	return nil
 }
 
-// UPD-9. Dana turns her daily checks off: for seven days neither of her daemons asks ur.io anything, while sam's asks once
+// UPD-9. Dana turns her daily checks off: for seven days neither of her daemons asks GitHub anything, while sam's asks once
 // a day. An administrator's file then stops sam's too, and wins over his own setting; her own ur update still checks. With
 // the file gone and hers on again, a check comes within the day.
 func TestE2eUserUpd9(t *testing.T) {
@@ -67,7 +67,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, installed := &upd8Clock{}, len(kit.Site.Requests())
 		clock.moved(on)
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
 		if err != nil {

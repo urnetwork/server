@@ -2,7 +2,8 @@ package controller
 
 // GET /network/storage/move?devices=all: the moves, and when each device of the account holder was last heard. The page
 // that moves the storage from one device to another shows them, so that nobody chooses one that is off. Only a device of
-// the account holder is told: another member's reads no device's name here.
+// the account holder is told: another member's reads no device's name here. In a Team this list goes to nobody: its
+// account is its owner of record, whom no person's credential names and a tagged server's does (QD-1194).
 
 import (
 	"strings"
@@ -22,7 +23,7 @@ func NetworkStorageMoveGetDevices(clientSession *session.ClientSession) (*Networ
 	if clientSession.ByJwt.ClientId == nil {
 		return result, nil
 	}
-	if adminUserId, _, ok := model.GetNetworkAdminUserIdAndUserAuth(ctx, networkId); !ok || adminUserId != clientSession.ByJwt.UserId {
+	if adminUserId, _, ok := model.GetNetworkAdminUserIdAndUserAuth(ctx, networkId); !ok || adminUserId != clientSession.ByJwt.UserId || model.NetworkIsTeam(ctx, networkId) {
 		return result, nil
 	}
 	devices, err := model.GetNetworkLogDevices(ctx, networkId)

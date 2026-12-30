@@ -24,6 +24,7 @@ HOME-8	TestE2eUserHome8	P1	-	hosted-to-store	-
 HOME-9	TestE2eUserHome9	P1	-	island,store	-
 HOME-10	TestE2eUserHome10	P1	-	store,island	-
 HOME-11	TestE2eUserHome11	P2	-	island	-
+HOME-12	TestE2eUserHome12	P0	-	default	the app on each system
 HOME-13	TestE2eUserHome13	P1	-	store	-
 TEAM-1	TestE2eUserTeam1	P0	-	hosted	-
 TEAM-2	TestE2eUserTeam2	P1	-	hosted	Okta or Entra test tenants
@@ -40,6 +41,7 @@ WEB-3	TestE2eUserWeb3	P0	-	hosted	-
 WEB-4	TestE2eUserWeb4	P1	-	hosted,store	-
 WEB-5	TestE2eUserWeb5	P1	-	hosted,store,island	-
 WEB-6	TestE2eUserWeb6	P1	-	hosted	a test domain
+WASM-1	TestE2eUserWasm1	P0	-	hosted	the phone apps
 MAIL-1	TestE2eUserMail1	P0	hosted	hosted,store	internet senders
 MAIL-2	TestE2eUserMail2	P0	-	hosted,store	-
 MAIL-3	TestE2eUserMail3	P1	-	hosted,store	-
@@ -149,6 +151,7 @@ BOT-14	TestE2eUserBot14	P1	-	default	-
 ENC-7	TestE2eUserEnc7	P1	-	default	-
 SAFE-4	TestE2eUserSafe4	P0	-	default	-
 SITE-7	TestE2eUserSite7	P2	-	node,headless	-
+SITE-11	TestE2eUserSite11	P0	-	headless	-
 PAR-1	TestE2eUserPar1	P0	-	default	-
 PAR-2	TestE2eUserPar2	P1	-	default	-
 PAR-3	TestE2eUserPar3	P0	-	default	-
@@ -615,4 +618,5 @@ NOTICE-11	TestE2eUserNotice11	P1	-	default	-
 NOTICE-12	TestE2eUserNotice12	P0	-	default	-
 NOTICE-13	TestE2eUserNotice13	P0	-	default	-
 NOTICE-14	TestE2eUserNotice14	P1	-	default	-
+BOUNCE-1	TestE2eUserBounce1	P0	-	hosted	-
 WASM-14	TestE2eUserWasm14	P0	-	default	-

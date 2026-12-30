@@ -13,11 +13,13 @@ package sidecare2e
 // and the account and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
 
 import (
+	"bufio"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -33,15 +35,15 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-func TestE2eUserTerminalMailWithTheInternetOnCommunity(t *testing.T) {
-	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{internet: true})
+func TestE2eTerminalMailWithTheInternetOnCommunity(t *testing.T) {
+	testE2eTerminalMailWithTheInternet(t, &userTerminalSettings{internet: true, proofVerifier: e2eProofVerifier(t)})
 }
 
-func TestE2eUserTerminalMailWithTheInternetOnPro(t *testing.T) {
-	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{pro: true, internet: true})
+func TestE2eTerminalMailWithTheInternetOnPro(t *testing.T) {
+	testE2eTerminalMailWithTheInternet(t, &userTerminalSettings{pro: true, internet: true, proofVerifier: e2eProofVerifier(t)})
 }
 
-func testE2eUserTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
+func testE2eTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 18*time.Minute)
@@ -173,15 +175,7 @@ func testE2eUserTerminalMailWithTheInternet(t *testing.T, settings *userTerminal
 func (self *userTerminal) awaitReceiving(t testing.TB, ctx context.Context) {
 	t.Helper()
 	if err := s5Wait(ctx, func() error {
-		status := &struct {
-			Serving bool   `json:"serving"`
-			Problem string `json:"problem"`
-		}{}
-		shown := self.mail(t, ctx, "status", "--json")
-		if err := json.Unmarshal([]byte(shown), status); err != nil {
-			return err
-		}
-		if !status.Serving {
+		if shown := self.mail(t, ctx, "status"); !strings.Contains(shown, "receiver:   receiving ") {
 			return fmt.Errorf("ur doesn't receive: %s", shown)
 		}
 		return nil
@@ -244,7 +238,8 @@ func userTerminalArrived(shop *worldInternetSender, address string, to string, s
 	return nil
 }
 
-// Serves the world's signed DNS to the test's ur over HTTP on loopback, and names it and its root in ur's environment.
+// Serves the world's signed DNS to the test's ur over HTTP on loopback, and names it, its root and the way to its name
+// servers in ur's environment.
 func userTerminalDns(t testing.TB, world *World) []string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,5 +266,51 @@ func userTerminalDns(t testing.TB, world *World) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []string{"UR_E2E_DOH=" + server.URL, "UR_E2E_DNS_ANCHOR=" + hex.EncodeToString(anchor[:length])}
+	return []string{
+		"UR_E2E_DOH=" + server.URL, "UR_E2E_DNS_ANCHOR=" + hex.EncodeToString(anchor[:length]),
+		"UR_E2E_DNS_AUTHORITY=" + userTerminalAuthority(t, world),
+	}
+}
+
+// A relay on loopback to the world's name servers, which ur asks whether they serve its own signing key: each connection
+// names in one line the network and the endpoint ur would dial, and is then worldDnssec.DialAuthority's connection. A
+// datagram is one write each way, at most 512 octets.
+func userTerminalAuthority(t testing.TB, world *World) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	relay := func(conn net.Conn) {
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		network, endpoint, _ := strings.Cut(strings.TrimSpace(line), " ")
+		dialCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		authority, err := world.dnssec.DialAuthority(dialCtx, network, endpoint)
+		cancel()
+		if err != nil {
+			return
+		}
+		defer authority.Close()
+		go func() {
+			defer authority.Close()
+			io.Copy(authority, reader)
+		}()
+		io.Copy(conn, authority)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go relay(conn)
+		}
+	}()
+	return listener.Addr().String()
 }

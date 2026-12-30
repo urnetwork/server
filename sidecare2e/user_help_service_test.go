@@ -304,6 +304,9 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		desk.holdsNotices(ctx, t, 1, calls)
 		results = builder.work(ctx, t, "Read what support says of the build.",
 			safeUserTurn("support item "+buildEntry+": ", "s-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("s-read", "It is repaired."))
+		if notices, want := help1NoticesBefore(t, desk.model, "s-read"), []string{"support item " + buildEntry + ": status, status fixed"}; !slices.Equal(notices, want) {
+			t.Fatalf("the agent was told %q of support, want %q", notices, want)
+		}
 		if read := builder.ran(t, results, "s-read").Text; !strings.Contains(read, fixedText) || !strings.Contains(read, fixedIn) || strings.Contains(read, userHelpReply) {
 			t.Fatalf("the agent read its item as %q", read)
 		}

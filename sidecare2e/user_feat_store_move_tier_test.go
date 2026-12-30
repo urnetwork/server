@@ -64,6 +64,11 @@ func attachFeatTierLedger(t testing.TB, world *userVariantWorld, usage *sidecart
 		computeLedgerWorld: attachComputeLedgerWorld(t, world.World), space: world.Space, storage: defaultUserTierStorageSettings(), nightly: nightly, usage: usage,
 	}
 	installUserTierStorageJobs(t, tier.settings)
+	// as in newUserTierStorageWorld: a plan's own storage comes before the credit (owner decision 1341), and a case stores
+	// far less than any plan includes
+	userVariantCleanup(t, model.Testing_SetNetworkStorageIncluded(0, 0))
+	// evs refuses by the ledger's own price of a gigabyte, the case's
+	userVariantCleanup(t, model.Testing_SetNetworkStorageLedger(tier.settings))
 	return tier
 }
 
@@ -333,7 +338,7 @@ func (self *featTierWorld) arrangeClose(ctx context.Context, t testing.TB, closi
 	}
 	screens.Says(laptop.Name, "ur compute status", "balance    "+sidecar.ComputeMoneyText(balance),
 		// storage alone opens no sale (Q-BAL-13), and this world has no model, search or enclave to spend credit on
-		"buy        closed: credits go on sale once something your network may use can spend them")
+		"buy        closed: Credit isn't on sale right now.")
 	// while the store was hosted, evs took at least the session that no compression made smaller
 	closing.expect(&caseNetwork{
 		network: network, gone: "the wizard took her files home, and only the laptop's `ur` reads its store", home: true,

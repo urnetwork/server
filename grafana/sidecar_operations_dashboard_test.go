@@ -31,6 +31,7 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"auth_client_admin_lookup_errors_total", "api", "", "increase"},
 			{"auth_role_permission_refusals_total", "api", "permission", "hour"},
 			{"internal_gate_refusals_total", "api", "refusal", "hour"},
+			{"auth_limited_sign_in_refusals_total", "api", "cause", "hour"},
 			{"config_log_appends_total", "api", "kind outcome", "hour"},
 			{"sidecar_rev_writes_total", "api", "outcome", "hour"},
 			{"sidecar_rev_deletes_total", "taskworker", "", "increase"},
@@ -45,7 +46,6 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"connect_front_dns_refused_total", "connect", "family", "hour"},
 			{"monitor_dns_propagation_total", "monitor", "result", "hour"},
 			{"monitor_tlsedge_warm_setup_overhead_seconds", "monitor", "", "share"},
-			{"auth_limited_sign_in_refusals_total", "api", "cause", "hour"},
 			{"sidecar_switches_revision", "", "service", "lowest"},
 		}},
 		{"abuse", []sidecarDashboardSignal{
@@ -85,9 +85,8 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"stripe_meter_audit_days_total", "taskworker", "meter result", "hour"},
 			{"compute_notices_total", "", "kind result", "hour"},
 			{"plan_end_networks", "taskworker", "standing", "snapshot"},
-			{"plan_end_bytes", "taskworker", "standing", "size"},
 			{"plan_end_held_networks", "taskworker", "reason", "snapshot"},
-			{"payment_reconcile_paid_twice_waiting", "taskworker", "", "snapshot"},
+			{"plan_end_bytes", "taskworker", "standing", "stored"},
 		}},
 	} {
 		t.Run(group.domain, func(t *testing.T) {
@@ -198,12 +197,12 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	// what a sample outside the scope reads: past what every shape wants, but for the lowest, which it undercuts
 	outside := "0+1000x60"
 	switch self.shape {
-	case "snapshot", "age", "size", "lowest":
+	case "snapshot", "age", "stored", "lowest":
 		switch self.shape {
 		case "age":
 			unit = "s"
-		case "size":
-			unit = "bytes"
+		case "stored":
+			unit = "decbytes"
 		}
 		add("", "", "first", "synthetic", service, "4x60")
 		add("", "", "second", "synthetic", service, "8x60")

@@ -297,7 +297,7 @@ func TestE2eUserTier8(t *testing.T) {
 			t.Fatalf("before any plan Sam has %+v and Dana %+v", community, caps)
 		}
 		if !caps.keeps(caps.limits, false) || !community.keeps(community.limits, false) || maps.Equal(community.limits, caps.limits) {
-			t.Fatalf("before any plan Pro's caps are %v and Community's %v", caps.limits, community.limits)
+			t.Fatalf("before any plan Pro's caps are %v, storage %q, and Community's %v, storage %q", caps.limits, caps.storageRule, community.limits, community.storageRule)
 		}
 		for _, network := range []*WorldNetwork{dana, sam, mia} {
 			if lots := world.lots(ctx, network.Owner(), began); len(lots) != 0 {

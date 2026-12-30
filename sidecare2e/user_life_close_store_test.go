@@ -149,7 +149,8 @@ func runUserLife4Store(t *testing.T, run *userVariantRun) {
 		}); err != nil {
 			t.Fatalf("the returned NAS never learned that it is signed out: %v\n%s", err, nas.recentLogs())
 		}
-		if status.Reason != string(sidecar.SidecarReasonRefused) && status.Reason != string(sidecar.SidecarReasonSessionEnded) {
+		// api tells a device whose account is gone so, and it erases nothing for that (owner decision 1170)
+		if status.Reason != string(sidecar.SidecarReasonNetworkDeleted) {
 			t.Errorf("the NAS says it is signed out for %q", status.Reason)
 		}
 		if _, active := userLife4ClientCounts(ctx, t, networkId); active != 0 {

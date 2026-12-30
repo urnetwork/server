@@ -151,17 +151,14 @@ func runUserStartReturn(t *testing.T, stock *userStart6Qualification) {
 		stateDir, socket := userStartReturnGitSocket(t, profile)
 		const oldPass = "cleo's original fixture pass"
 		const newPass = "cleo's rotated fixture pass"
-		initUserStartReturnPass(t, ctx, stateDir, clientSettings, oldPass)
 		native := startUserStartSelectionDaemon(ctx, t, profile)
 		defer native.close()
 		if err := native.waitReady(ctx); err != nil {
 			t.Fatal(err)
 		}
 		requireUserStartReturnSocketOwner(t, socket)
-		// the key file holds the key, so no pass is asked (DESIGN.md 5.9)
-		if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
-			t.Fatalf("open the original keychain: %v", err)
-		}
+		unlockUserStartSelectionKeyFile(ctx, t, native, workingDir)
+		changeUserStartReturnPass(ctx, t, native, "", oldPass)
 		binding := enrollUserStartSelectionNetwork(ctx, t, native, world, team.WorldNetwork, member.Root)
 		approveUserStartSelectionDevice(ctx, t, otherDevices[0], binding, member.MemberId)
 		awaitUserStartSelectionNetworks(ctx, t, native, binding)
@@ -253,14 +250,22 @@ func runUserStartReturn(t *testing.T, stock *userStart6Qualification) {
 			t.Fatal("the two independently verified offline writes did not advance one ref")
 		}
 		origin.offline.Store(false)
-		restarted := startUserStartSelectionDaemon(ctx, t, profile)
-		defer restarted.close()
-		if err := restarted.waitReady(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := userStartReturnTerminal(ctx, restarted, []string{"unlock"}); err != nil {
-			t.Fatal(err)
-		}
+		// the laptop starts again with a key file it can't read, so its new process asks for the pass
+		var restarted *s5NativeUr
+		defer func() {
+			if restarted != nil {
+				restarted.close()
+			}
+		}()
+		withoutUserStartReturnKeyFile(t, stateDir, func() {
+			restarted = startUserStartSelectionDaemon(ctx, t, profile)
+			if err := restarted.waitReady(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := userStartReturnTerminal(ctx, restarted, []string{"unlock"}, userStartReturnPrompt{"pass: ", oldPass}); err != nil {
+				t.Fatal(err)
+			}
+		})
 		awaitUserStartSelectionNetworks(ctx, t, restarted, binding)
 		if err := s5Wait(ctx, func() error { return restarted.status(ctx, policy.GetVersion()) }); err != nil {
 			t.Fatalf("the returning laptop did not reach Acme's signed policy: %v", err)
@@ -534,44 +539,37 @@ func requireUserStartReturnSocketOwner(t testing.TB, socket string) {
 	}
 }
 
-// Initializes the private profile's first pass using the core constructor.
-// Its headless key file lets the native process open that same profile.
-func initUserStartReturnPass(t testing.TB, ctx context.Context, state string, clientSettings *sidecar.SidecarSettings, pass string) {
+// Gives the keychain the pass next with ur keychain pass, on a terminal. current is the one it has, empty for none.
+func changeUserStartReturnPass(ctx context.Context, t testing.TB, native *s5NativeUr, current string, next string) {
 	t.Helper()
-	backend, err := sidecar.NewSidecarOsBackend(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyStore := &userStartReturnSeedKeyStore{SidecarKeyStore: sidecar.NewSidecarMemoryKeyStore(), directory: filepath.Join(state, "keystore")}
-	if err := os.Mkdir(keyStore.directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	instance, err := sidecar.NewSidecarInstance(ctx, &sidecar.SidecarInstanceArgs{
-		Backend: backend, KeyStore: keyStore, MachineId: sidecar.SidecarMachineId(), Settings: clientSettings,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer instance.Close()
-	if err := instance.Unlock([]byte(pass)); err != nil {
-		t.Fatalf("initialize the private laptop's first pass: %v", err)
+	if err := userStartReturnTerminal(ctx, native, []string{"keychain", "pass"},
+		userStartReturnPrompt{"current pass: ", current},
+		userStartReturnPrompt{"new pass: ", next},
+		userStartReturnPrompt{"new pass again: ", next}); err != nil {
+		t.Fatalf("change the native keychain pass: %v", err)
 	}
 }
 
-// Adapts the core's initial key-store write to the native headless file
-// store's name and mode. After initialization only the stock CLI uses it.
-type userStartReturnSeedKeyStore struct {
-	sidecar.SidecarKeyStore
-	directory string
-}
-
-// Persists the one new wrapping key in the private native profile.
-func (self *userStartReturnSeedKeyStore) PutSecret(name string, value []byte) sidecar.SidecarKeyStoreStatus {
-	item := fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
-	if err := os.WriteFile(filepath.Join(self.directory, item), value, 0o600); err != nil {
-		return sidecar.SidecarKeyStoreFailed
+// Has ur unable to read the key file of the instance whose state is in state while act runs, as a mode that lets others
+// read it does. The key file opens the keychain with no question; where it doesn't, ur unlock asks for the pass that is
+// set (DESIGN.md 5.9), which is how a case has the pass itself tried.
+func withoutUserStartReturnKeyFile(t testing.TB, state string, act func()) {
+	t.Helper()
+	// an item's file has the hash of the item's name for its own, and the note of the store in use beside it has not
+	files, err := filepath.Glob(filepath.Join(state, "keystore", strings.Repeat("?", 2*sha256.Size)))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("the instance keeps no key file in %s: %v", state, err)
 	}
-	return self.SidecarKeyStore.PutSecret(name, value)
+	narrow := func(mode os.FileMode) {
+		for _, file := range files {
+			if err := os.Chmod(file, mode); err != nil {
+				t.Errorf("set a key file's mode: %v", err)
+			}
+		}
+	}
+	narrow(0o644)
+	defer narrow(0o600)
+	act()
 }
 
 // The stock Git clone and bare endpoint inherit the native socket and keep
@@ -610,7 +608,7 @@ func (self *userStartReturnGit) commit(ctx context.Context, t testing.TB, path s
 func userStartReturnBareDir(t testing.TB, output string) string {
 	t.Helper()
 	for _, line := range strings.Split(output, "\n") {
-		if bare, ok := strings.CutPrefix(strings.TrimSpace(line), "the daemon serves it from "); ok && filepath.IsAbs(bare) {
+		if bare, ok := strings.CutPrefix(strings.TrimSpace(line), "the daemon keeps it in "); ok && filepath.IsAbs(bare) {
 			return bare
 		}
 	}
@@ -850,12 +848,7 @@ func (self *userStartReturnEvsOrigin) ServeHTTP(w http.ResponseWriter, r *http.R
 // comparisons observe the wrapped files without exposing their key material.
 func rotateUserStartReturnKeychain(ctx context.Context, t testing.TB, native *s5NativeUr, state string, binding *sidecar.SidecarIdentityBinding, oldPass string, newPass string) {
 	t.Helper()
-	if err := userStartReturnTerminal(ctx, native, []string{"keychain", "pass"},
-		userStartReturnPrompt{"current pass: ", oldPass},
-		userStartReturnPrompt{"new pass: ", newPass},
-		userStartReturnPrompt{"new pass again: ", newPass}); err != nil {
-		t.Fatalf("change the native keychain pass: %v", err)
-	}
+	changeUserStartReturnPass(ctx, t, native, oldPass, newPass)
 	// the old pass changes nothing any more
 	if err := userStartReturnTerminal(ctx, native, []string{"keychain", "pass"},
 		userStartReturnPrompt{"current pass: ", oldPass},
@@ -866,10 +859,14 @@ func rotateUserStartReturnKeychain(ctx context.Context, t testing.TB, native *s5
 	if _, err := native.run(ctx, "lock"); err != nil {
 		t.Fatal(err)
 	}
-	// the key file opens it, and no pass is asked
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
-		t.Fatalf("open the locked keychain: %v", err)
-	}
+	withoutUserStartReturnKeyFile(t, state, func() {
+		if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", oldPass}); err == nil || !strings.Contains(err.Error(), "pass refused") {
+			t.Fatalf("the old pass did not receive the native refusal: %v", err)
+		}
+		if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", newPass}); err != nil {
+			t.Fatalf("open with the replacement pass: %v", err)
+		}
+	})
 	unlockPath := filepath.Join(state, "unlock.wrap")
 	rootPath := filepath.Join(state, "net", binding.NetworkId.String(), "keychain.wrap")
 	oldUnlock, oldRoot := hashUserStartReturnFile(t, unlockPath), hashUserStartReturnFile(t, rootPath)
@@ -882,9 +879,16 @@ func rotateUserStartReturnKeychain(ctx context.Context, t testing.TB, native *s5
 	if _, err := native.run(ctx, "lock"); err != nil {
 		t.Fatal(err)
 	}
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
-		t.Fatalf("reopen the rotated keychain: %v", err)
+	withoutUserStartReturnKeyFile(t, state, func() {
+		if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", newPass}); err != nil {
+			t.Fatalf("reopen the rotated keychain: %v", err)
+		}
+	})
+	// the rotation's own key file opens it too, with the pass set and no question
+	if _, err := native.run(ctx, "lock"); err != nil {
+		t.Fatal(err)
 	}
+	unlockUserStartSelectionKeyFile(ctx, t, native, native.dir)
 	awaitUserStartSelectionNetworks(ctx, t, native, binding)
 }
 
@@ -948,7 +952,9 @@ func userStartReturnTerminal(ctx context.Context, native *s5NativeUr, arguments 
 	if err := command.Wait(); err != nil || next != len(prompts) {
 		reply := output.String()
 		for _, prompt := range prompts {
-			reply = strings.ReplaceAll(reply, prompt.answer, "[answer]")
+			if prompt.answer != "" {
+				reply = strings.ReplaceAll(reply, prompt.answer, "[answer]")
+			}
 		}
 		return fmt.Errorf("%s (%v)", strings.TrimSpace(reply), err)
 	}

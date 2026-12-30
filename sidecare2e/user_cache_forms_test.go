@@ -162,8 +162,8 @@ var userCache21Moving = []string{"input", "messages", "user", "metadata", "tool_
 
 // Dana's runs on Messages, on Responses and on Chat Completions each start with their effort and tools and keep them,
 // and send no other setting a provider counts in the prefix. Mid-run she raises the effort and a helper is held to one of the tools: on Messages and Responses both are said
-// after everything already sent, so no byte the provider has cached moves, and on Chat Completions the effort is a break
-// the run planned and names. On her ChatGPT plan the effort is the request's own setting too.
+// after everything already sent, so no byte the provider has cached moves, and on Chat Completions and on her own plan,
+// whose company names no item for it, the effort is the next request's own: a break the run planned and names.
 func TestE2eUserCache21(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-21")
 	closing := newCache21DeskClose(t, "CACHE-21", cache21DeskSellerMoney)
@@ -265,8 +265,7 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		t.Fatalf("%s: raise the effort: %v", route.api, err)
 	}
 	after := []string{}
-	if !inBand && !route.personal {
-		// a plan's calls have no price that a cache lowers, and no label
+	if !inBand {
 		after = append(after, userCache21EffortBreak)
 	}
 	prompt("Now think it over.", "The plan holds.", after)
@@ -293,7 +292,7 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	}
 	settings := route.cache.Settings()
 	for i, request := range own {
-		// Every setting is the first request's, the effort of Chat Completions apart.
+		// Every setting is the first request's, the effort of Chat Completions and of a plan apart.
 		fixed, wanted := request.fixed(), own[0].fixed()
 		if !inBand {
 			setting, effort := "reasoning_effort", map[bool]string{false: `"low"`, true: `"high"`}[raised <= i]

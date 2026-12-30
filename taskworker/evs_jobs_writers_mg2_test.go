@@ -18,7 +18,9 @@ import (
 // share a process; owner decision 788): api's log routes and the issuer's tick handoffs keep api's, the worker's
 // duties read the worker's, which hands its ticks to the issuer, and the writers' removal leaves api's in its slot and
 // the worker's duties back on it. Before, the worker's sequencer replaced api's, the issuer's handoffs handed off
-// again, and the writers' removal cleared api's.
+// again, and the writers' removal cleared api's. The database is there because a tick first asks it whether the
+// network's log is in a fall's grace or handed back to its own devices (model.NetworkAclLogFrozenInGrace, §7.9), which
+// no process leaves out.
 func TestEvsJobWritersInstallTheWorkersSequencerBesideApis(t *testing.T) {
 	server.DefaultTestEnv().Start(t)
 	if !server.SidecarMg2Linked() {

@@ -30,14 +30,16 @@ import (
 // A direct MX needs mail on, since it answers at the mail host mail on writes.
 var ErrDnsDirectMxMailOff = errors.New("dns direct mx needs mail on")
 
-// The direct MX the zone's direct rows at its mail host hold, nil for the routers.
+// The direct MX the zone's direct rows at its mail host hold, nil for the routers. A suspension withholds the rows, which
+// still say it: a refresh that asked for the routers instead would be refused at the suspended host, and with it every
+// other write to the zone.
 func getDnsDirectMxInTx(ctx context.Context, query server.PgCanQuery, root string, networkId server.Id, apex string) []netip.Addr {
 	var addresses []netip.Addr
 	result, err := query.Query(
 		ctx,
 		`
 			SELECT rdata FROM network_dns_record
-			WHERE root = $1 AND owner = $2 AND network_id = $3 AND kind = $4 AND withheld_time IS NULL
+			WHERE root = $1 AND owner = $2 AND network_id = $3 AND kind = $4
 			ORDER BY rrtype
 		`,
 		root,

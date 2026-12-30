@@ -100,6 +100,10 @@ type ComputeApiMountSettings struct {
 	PriceMaxAge time.Duration
 	// The frame's settings, the body's bound among them.
 	Frame *handler.ComputeApiSettings
+	// The longest a device's request waits for its network's verified state where this process has not loaded it, as
+	// after a deploy: 5 s, as the broker's admission waits (sidecar/DESIGN-COMPUTE.md §17.2). A purchase that a person
+	// typed is refused for a moment otherwise. Non-positive waits for nothing.
+	StateWait time.Duration
 	// When a caller asks again after a 503 for a network whose verified state is not loaded, or a credential whose
 	// check could not run: 1 s, by when the load the request started, or the store, may answer. Non-positive sends
 	// no Retry-After.
@@ -114,6 +118,7 @@ func DefaultComputeApiMountSettings() *ComputeApiMountSettings {
 		PaygoOrigin:           "https://ur.io",
 		PriceMaxAge:           5 * time.Minute,
 		Frame:                 handler.DefaultComputeApiSettings(),
+		StateWait:             5 * time.Second,
 		UnavailableRetryAfter: 1 * time.Second,
 		UnlinkedRetryAfter:    60 * time.Second,
 	}
@@ -155,6 +160,12 @@ var computeApiVerifiedState = func(networkId server.Id) (handler.ComputeApiVerif
 		return nil, false
 	}
 	return state, true
+}
+
+// Whether api's gate cache holds networkId's state before ctx ends, which has the cache load it. Tests replace it.
+var computeApiAwaitState = func(ctx context.Context, networkId server.Id) bool {
+	cache := controller.ApiAuthorizationCache()
+	return cache != nil && cache.AwaitVersion(ctx, networkId, 0) == nil
 }
 
 // A member's role and the rights the team's own roles give them in networkId, as network_member mirrors both, false for
@@ -356,8 +367,9 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 				return
 			}
 		}
+		began := time.Now()
 		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
-		computeApiNoteFailure(clientSession.Ctx, route, caller, answer)
+		computeApiNoteFailure(clientSession.Ctx, route, caller, answer, time.Since(began))
 		if path == "/compute/tiers" && answer != nil && answer.Status == http.StatusOK {
 			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
 				if refusal.status != http.StatusConflict {
@@ -546,6 +558,13 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}, nil
 	}
 	state, loaded := computeApiVerifiedState(networkId)
+	if !loaded && 0 < self.settings.StateWait {
+		waitCtx, cancel := context.WithTimeout(ctx, self.settings.StateWait)
+		if computeApiAwaitState(waitCtx, networkId) {
+			state, loaded = computeApiVerifiedState(networkId)
+		}
+		cancel()
+	}
 	if !loaded {
 		return nil, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
 	}
@@ -633,11 +652,20 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 // Where computeApiNoteFailure's lines go. Tests replace it.
 var computeApiFailureLog = glog.Warningf
 
-// Logs why route answered caller internal, where it did: the caller hears that code alone, so this line is where anyone
-// learns why. A caller who left isn't logged; a call that ran out of the time this server gives it is.
-func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer) {
-	if answer.Err != nil && !errors.Is(ctx.Err(), context.Canceled) {
-		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, computeApiFailureText(answer.Err))
+// Logs why route answered caller internal after took, where it did: the caller hears that code alone, so this line is
+// where anyone learns why. A call that ran out of the time this server gives it is told as any other. A read that ends
+// with its caller is no failure. A purchase that does is told, with how long the caller waited: most who go away from one
+// do so because no answer came.
+func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer, took time.Duration) {
+	if answer.Err == nil {
+		return
+	}
+	switch text := computeApiFailureText(answer.Err); {
+	case !errors.Is(ctx.Err(), context.Canceled):
+		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, text)
+	case route.Method != http.MethodGet:
+		computeApiFailureLog("[compute-api][%s]%s %s ended with its caller after %s: %s\n",
+			caller.NetworkId, route.Method, route.Path, took.Round(time.Millisecond), text)
 	}
 }
 

@@ -107,6 +107,16 @@ func (self *siteBuilder) stage(t *testing.T, folder string) (string, []byte) {
 	if err != nil || !bytes.Equal(statement, self.release.Statement) {
 		t.Fatalf("the served latest.json is not the release's statement: %v\n%s", err, statement)
 	}
+	// which is all that the pages serve of a release: every other file of it is at GitHub alone (owner decision 1149)
+	pages, err := self.Files(self.Home() + "/pages-" + folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, held := range pages {
+		if name != latest && !strings.HasPrefix(held, "d") {
+			t.Errorf("the site's build puts %s beside the release's statement: %s", name, held)
+		}
+	}
 	return self.Host(origin + "/v1"), statement
 }
 
@@ -256,16 +266,23 @@ func TestE2eUserAttach4(t *testing.T) {
 	if words := releaseKitUr(t, on, 0, "update", "--check"); !strings.Contains(words, releaseKitFirst) {
 		t.Fatalf("ur update --check says %q", words)
 	}
-	asked := []string{}
+	asked, read := []string{}, []string{}
 	for _, request := range kit.Site.RequestsSince(index) {
 		if request.Host == "ur.io" {
 			asked = append(asked, fmt.Sprintf("%s %s?%s %d", request.Method, request.Path, request.RawQuery, request.Status))
 		} else if !slices.Contains(releaseKitHosts, request.Host+":443") {
 			t.Errorf("installing and updating asked for %s", request.Address())
+		} else if request.Status == http.StatusOK {
+			read = append(read, filepath.Base(request.Path))
 		}
 	}
 	if want := []string{"GET /app/install.sh? 200"}; !slices.Equal(asked, want) {
 		t.Errorf("installing and updating asked ur.io for %q, want %q", asked, want)
+	}
+	for _, name := range []string{"ur-release.json", "SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sigs", "SHA256SUMS.sshsig", releaseKitArchive(releaseKitFirst)} {
+		if !slices.Contains(read, name) {
+			t.Errorf("neither the installer nor ur update read the release's %s at GitHub: they read %v", name, read)
+		}
 	}
 	wants := map[string][]byte{}
 	// what a computer, a person, a tool or a page of the web app opens
@@ -326,8 +343,8 @@ func TestE2eUserAttach4(t *testing.T) {
 		t.Fatal("an installer with the old path changed the computer")
 	}
 	for _, asked := range kit.Site.RequestsSince(index) {
-		if asked.Host == "ur.io" && asked.Path != "/app/install.sh" && (!strings.HasPrefix(asked.Path, "/"+attach4OldFolder+"/ur/") || asked.Status != http.StatusNotFound) {
-			t.Errorf("an installer with the old path read %s: %d", asked.Path, asked.Status)
+		if (asked.Host != "ur.io" || asked.Path != "/app/install.sh") && (!strings.HasPrefix(asked.Path, "/"+attach4OldFolder+"/ur/") || asked.Status != http.StatusNotFound) {
+			t.Errorf("an installer with the old path read %s%s: %d", asked.Host, asked.Path, asked.Status)
 		}
 	}
 	run.Complete()

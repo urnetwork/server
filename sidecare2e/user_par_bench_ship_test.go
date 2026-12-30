@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -206,6 +207,8 @@ type par16Dana struct {
 	// what the stores hold of her runs, and the words of her notes they may not
 	privacy *sidecartest.PrivacyCapture
 	canary  string
+	// holds a write of hers until it is closed, nil while none is held
+	write atomic.Pointer[chan struct{}]
 }
 
 // Signs previous with the bench's rows and has the laptop fetch it.
@@ -323,9 +326,18 @@ func (self *par16Dana) asks(t testing.TB, ctx context.Context, style string, wai
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a call shows how long it may hold its agent as it begins to, which a write that is over at once may never do
+	written := make(chan struct{})
+	self.write.Store(&written)
 	if err := self.view.RespondQuestion(agent.Id().String(), agent.Run().Id().String(), string(answer)); err != nil {
 		t.Fatal(err)
 	}
+	events.until(t, "the write's limit", func(event *sidecar.HarnessEvent) bool {
+		wait := event.Wait()
+		return event.Type == sidecar.HarnessEventWait && wait != nil && wait.Row == "K-21" && wait.On == "write"
+	})
+	self.write.Store(nil)
+	close(written)
 	events.until(t, "the schedule", func(event *sidecar.HarnessEvent) bool {
 		message := event.Message()
 		return event.Type == sidecar.HarnessEventMessageEnd && message != nil && message.Text() == "Practice is on Thursday."
@@ -523,8 +535,17 @@ func newPar16Dana(t testing.TB, ctx context.Context, world *directComputeWorld, 
 	// a run takes its session's claim in the member's own vault before it starts
 	prepareUserBotFileRecord(ctx, t, caller.device.Sidecar())
 	privacy := world.T3().Net().Capture()
-	return &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), closing: closing, world: world, caller: caller, model: model,
-		privacy: privacy, canary: privacy.CanaryText("PAR-16 private practice note")}, signed
+	dana := &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), closing: closing, world: world, caller: caller, model: model,
+		privacy: privacy, canary: privacy.CanaryText("PAR-16 private practice note")}
+	dana.harness.ObserveCallsForTest(func(ctx context.Context, tool string) {
+		if written := dana.write.Load(); written != nil && tool == "write" {
+			select {
+			case <-*written:
+			case <-ctx.Done():
+			}
+		}
+	})
+	return dana, signed
 }
 
 // The release reaches Dana: before it every mechanism is on, after it each model runs as the bench set it, and a second

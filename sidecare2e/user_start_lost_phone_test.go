@@ -111,7 +111,7 @@ func (self *userStart4Approval) checkRevocation(ctx context.Context, t testing.T
 		t.Fatal(err)
 	}
 	callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-	self.approvals.Decide(self.approvalId, sdk.SidecarDecisionApprove, callback)
+	decideListedApproval(self.approvals, self.approvalId, sdk.SidecarDecisionApprove, callback)
 	select {
 	case result := <-results:
 		if result.Error != nil || result.Result == nil || result.Result.Ok {

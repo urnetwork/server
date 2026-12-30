@@ -197,7 +197,7 @@ Every route has a class in `api/route_authz.go`: 241 routes as of 2026-10-13.
 - **Never limited:** an API key, a sidecar token, an admin token and an OAuth client's token.
 - **An account with no way to sign in** (a legacy guest network) may add its first one with a limited sign-in.
 
-**A sign-in of a team's IdP** (`team_sso`, `session/team_sign_in.go`) is the person's in that team alone, since an IdP answers for its own team's people there and never for their accounts.
+**A sign-in of a team's IdP** (`team_sso`, `session/team_sign_in.go`) is the person's in that team alone, since an IdP answers for its own team's people there and never for their accounts. It stays so once the team removed the IdP (`ByJwt.GivenByTeamIdp`), when it no longer meets a team's rule that takes its IdP alone (`ByJwt.AuthenticatedWithTeamIdp`).
 
 - **Refused:** every route of `model.RolePermissionAccount`, and `POST /auth/network-switch`, `POST /network/team-create` and `POST /network/member-invite-accept` (`api/route_team_sign_in.go`): **403** with the code `own_sign_in`, before the handler. `GET /account/networks` answers that team alone, and at the TLS edge it signs in to the sites of that team alone (`oauth/edge_login.go`'s `refuseEdgeTeamSignIn`).
 - **Kept** by every renewal and by every credential made from it. `TestATeamsProviderSignsInToTheTeamAlone` walks every route.

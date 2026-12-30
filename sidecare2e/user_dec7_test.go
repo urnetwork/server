@@ -346,8 +346,10 @@ func TestE2eUserDec7(t *testing.T) {
 		}
 		refuse("after a tap on the first version's text")
 		notice := cleo.requireUserDec7Notice(t, second, 1, false)
-		// with a company on the signed list the notice names it, and the days it keeps what it reads (owner decision 1420)
-		if !strings.Contains(notice, dec7DailyReview) || !strings.Contains(notice, dec7ModelReads) || !strings.Contains(notice, dec7Company+" reads it and keeps it 0 days.") {
+		// with a company on the signed list the notice names it once, with the days it keeps what it reads (owner decision
+		// 1420), and its other words stay generic about the model's provider
+		if !strings.Contains(notice, dec7DailyReview) || !strings.Contains(notice, dec7ModelReads) ||
+			strings.Count(notice, dec7Company) != 1 || !strings.Contains(notice, second.companyLine()) {
 			t.Errorf("the second version reads %q", notice)
 		}
 		screens.Showed("Cleo's phone", "the second notice", notice)

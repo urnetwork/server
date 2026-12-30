@@ -164,22 +164,20 @@ const AccountActionTeamCreate = "team_create"
 // What the team routes depend on apart from the database, so tests can replace
 // it.
 type networkTeams struct {
-	settings       *NetworkTeamSettings
-	renameSettings *NetworkRenameSettings
-	now            func() time.Time
-	tierOf         func(ctx context.Context, networkId server.Id) NetworkTier
-	labelHolder    NetworkLabelHolder
-	screen         func(name string) error
+	settings    *NetworkTeamSettings
+	now         func() time.Time
+	tierOf      func(ctx context.Context, networkId server.Id) NetworkTier
+	labelHolder NetworkLabelHolder
+	screen      func(name string) error
 }
 
 func newNetworkTeams() *networkTeams {
 	return &networkTeams{
-		settings:       DefaultNetworkTeamSettings(),
-		renameSettings: DefaultNetworkRenameSettings(),
-		now:            server.NowUtc,
-		tierOf:         NetworkTierOf,
-		labelHolder:    defaultNetworkLabelHolder(),
-		screen:         screenRenamedNetworkName,
+		settings:    DefaultNetworkTeamSettings(),
+		now:         server.NowUtc,
+		tierOf:      NetworkTierOf,
+		labelHolder: defaultNetworkLabelHolder(),
+		screen:      screenRenamedNetworkName,
 	}
 }
 

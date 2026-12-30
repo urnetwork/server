@@ -185,9 +185,10 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		dropped.CutAfterDeltas = 1
 		world.provider.Script(dropped, directFixtureTurn())
 		prompt("Say the fixture observatory's hours once more.")
+		// the lost answer may have been charged, so only her Retry asks again (owner decision 1246)
 		offered := page.chat.await(ctx, t, sidecar.HarnessEventUiRequest)
 		if offered.Method != sidecar.HarnessUiSelect || !slices.Contains(offered.Options, sidecar.HarnessFailureRetry) ||
-			!strings.Contains(offered.line, sidecar.HarnessUiMaybeChargedText) {
+			!strings.Contains(offered.line, sidecar.HarnessUiMaybeChargedText) || !strings.Contains(offered.line, `"maybe_charged":true`) {
 			t.Fatalf("the dropped answer offered the bot tab %s", offered.line)
 		}
 		requireUserDirectCalls(t, world, 4)

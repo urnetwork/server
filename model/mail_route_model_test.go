@@ -673,7 +673,91 @@ func TestMailHostKeyRemovalEffectIsOneResult(t *testing.T) {
 		if after, err := GetDnsRootState(ctx, root); err != nil || after.Serial != state.Serial {
 			t.Fatalf("a re-registration wrote records: %v", err)
 		}
+
+		// a person who removes the kept receiver's client alone, as at ur.io, ends its key and its TLSA too, and the
+		// receiver publishes the key again once it is signed in again
+		binding := testSidecarBindingRecord(t, networkId, kept.sidecarId, kept.identityKey.PublicKey(), 1)
+		if outcome, _ := BindSidecarIdentity(ctx, binding, server.NowUtc()); outcome != SidecarBindAppended {
+			t.Fatalf("bind the kept receiver's client: %s", outcome)
+		}
+		removal = NewClientRemoval(networkId, []server.Id{binding.ClientId}, sidecar.RevocationReasonRemoved, server.NowUtc())
+		apply(both)
+		if ids, values := published(), testDnsTlsaValues(t, ctx, root, networkId, apex); len(ids) != 0 || len(values) != 0 {
+			t.Fatalf("after the client's removal %v are published, with the TLSA %v", ids, values)
+		}
+		publish(kept)
+		if ids := published(); !slices.Equal(ids, []server.Id{kept.sidecarId}) {
+			t.Fatalf("published after the return: %v", ids)
+		}
 	})
+}
+
+// A receiver removed while abuse suspends the zone, or the mail host alone, has no key in the TLSA that the lift serves
+// (§12.9, I-15): another receiver's stays, and none stands once both are gone.
+func TestMailHostKeyRemovalDuringASuspensionOutlastsTheLift(t *testing.T) {
+	for name, host := range map[string]string{"the zone": "", "the mail host": "mx"} {
+		t.Run(name, func(t *testing.T) {
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				ctx := context.Background()
+				root := testDnsRoot(t, ctx)
+				networkId, apex := testDnsNetwork(t, ctx, root)
+				label := strings.TrimSuffix(apex, "."+root)
+				if _, err := EnableMail(ctx, networkId, root); err != nil {
+					t.Fatal(err)
+				}
+				publish := func() (receiver *testDnsReceiver, value string) {
+					t.Helper()
+					before := testDnsTlsaValues(t, ctx, root, networkId, apex)
+					receiver = newTestDnsReceiver(t, ctx, networkId)
+					if _, err := PublishDnsKeyRecord(ctx, &DnsKeyRecord{Root: root, NetworkId: networkId, ReceiverSidecarId: receiver.sidecarId, Request: &sidecar.DnsKeyRecordRequest{
+						Host: "mx", Spki: receiver.spki, Attestation: receiver.attest(t, networkId, root, label, receiver.spki),
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					for _, published := range testDnsTlsaValues(t, ctx, root, networkId, apex) {
+						if !slices.Contains(before, published) {
+							value = published
+						}
+					}
+					return
+				}
+				kept, keptValue := publish()
+				removed, _ := publish()
+				removeWhileSuspended := func(receiver *testDnsReceiver) []string {
+					t.Helper()
+					var err error
+					if host == "" {
+						err = SuspendZone(ctx, networkId, "case", nil)
+					} else {
+						err = SuspendHost(ctx, networkId, host)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					removal := &Removal{Subjects: []*RemovalSubject{{NetworkId: networkId, Kind: sidecar.RevocationKindSidecar, SubjectId: receiver.sidecarId}}, Time: server.NowUtc()}
+					if err := dnsCatchRefusal(func() {
+						server.Tx(ctx, func(tx server.PgTx) {
+							if err := applyDnsTlsaRemovalEffectInTx(ctx, tx, removal); err != nil {
+								panic(dnsWriteRefusal{err: err})
+							}
+						}, server.TxReadCommitted)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := Restore(ctx, networkId, host); err != nil {
+						t.Fatal(err)
+					}
+					return testDnsTlsaValues(t, ctx, root, networkId, apex)
+				}
+				if values := removeWhileSuspended(removed); keptValue == "" || !slices.Equal(values, []string{keptValue}) {
+					t.Errorf("tlsa after the lift, one receiver removed: %v, want the other's %q", values, keptValue)
+				}
+				if values := removeWhileSuspended(kept); len(values) != 0 {
+					t.Errorf("tlsa after the lift, both receivers removed: %v", values)
+				}
+			})
+		})
+	}
 }
 
 // The effect is registered, so every removal runs it.

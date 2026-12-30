@@ -15,6 +15,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -261,8 +262,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 		// 4. Dana turns mail off on her phone.
 		dana.turnOffMail(ctx, t)
 		off := maildnsSetOff(dana.apex, dana.reports)
-		// the devices' published keys stay as mail goes off (decision 1166), and their TLSA with them
-		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)).with(on.tlsaOf(dana.apex)))
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)).with(maildnsSetKept(on)))
 		set.elapse(ctx, t, settings.Window)
 		set.check(ctx, t, "the check with mail off", dana)
 		dana.wantScreen(ctx, t, "the check with mail off", dana.domain, "hidden", maildnsSetOk(off))
@@ -418,30 +418,42 @@ func TestE2eUserMaildns3(t *testing.T) {
 			{ReportId: "by-the-tree-walk", Recipient: sam.reports, Receiver: receivers[sidecartest.DmarcRfc9989], Sealed: true},
 		})
 
-		// 5. Sam burns the one that replied. Its label gets a null MX of its own (§15.9), so it keeps its copy of the
-		// wildcard's records (QD-1190); the rest of its records go with its selector, and nothing expects them.
+		// 5. Sam burns the one that replied. DNS refuses its mail from then on, for good (section 15.9; owner decision 1301).
+		// The null MX is a record of the label's own, so no wildcard answers below the label any more and the copies there go
+		// with its write (QD-1190); the selector's end takes its key alone. The label keeps its own copy beside the null MX,
+		// so that all but its MX is still the wildcard's (section 12.7), and the check expects none of it.
+		replied := set.serial(ctx, t)
 		if err := sam.mail.Burn(ctx, replying.Address); err != nil {
 			t.Fatal(err)
 		}
 		awaitBurnedNullMx(ctx, t, set.world, replyingDomain)
-		burned := set.serial(ctx, t)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
-		// The null MX is a record of the label's own, so no wildcard answers below it any more: its write already took
-		// the copies under the label (QD-1190), and the selector's end takes its key alone.
+		ended := set.journal(ctx, t, replied, sam.apex)
 		key := dnsservice.DnsRecordKey{Owner: selector + "._domainkey." + replyingApex, Type: dns.TypeTXT}
-		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || !slices.Equal(rows[0].Deletes, []dnsservice.DnsRecordKey{key}) {
-			for _, row := range rows {
-				t.Logf("a row: upserts %+v, deletes %+v", row.Upserts, row.Deletes)
+		below, gone := map[dnsservice.DnsRecordKey]bool{}, map[dnsservice.DnsRecordKey]bool{}
+		for _, record := range wrote[0].Upserts {
+			if record.Owner != replyingApex {
+				below[record.Key()] = true
 			}
-			t.Errorf("the selector's end wrote %d rows, not one without %+v", len(rows), key)
+		}
+		for _, row := range ended {
+			for _, key := range row.Deletes {
+				gone[key] = true
+			}
+		}
+		if len(ended) != 2 || len(ended[0].Upserts) != 1 || ended[0].Upserts[0].Owner != replyingApex || ended[0].Upserts[0].Type != dns.TypeMX ||
+			len(ended[1].Upserts) != 0 || !slices.Equal(ended[1].Deletes, []dnsservice.DnsRecordKey{key}) || !maps.Equal(gone, below) {
+			t.Errorf("the burn and the selector's end wrote %s, not the null MX and then no row, without what the first reply wrote below the label, %+v",
+				maildnsSetRows(ended), wrote[0].Upserts)
 		}
 		checkBurnedDnsRecords(ctx, t, set.root(), sam.network, replyingDomain)
 		set.elapse(ctx, t, settings.DailyCheck)
 		set.check(ctx, t, "the check after the burn", sam)
 		sam.wantScreen(ctx, t, "the check after the burn", sam.domain, "hidden", maildnsSetOk(on))
 		if tables := set.rowsNaming(ctx, t, replying.Label); tables["mail_dns_check"] != 0 || tables["network_dns_record"] != 2 {
-			t.Errorf("the check holds a burned burner, or the zone more than its null MX and its copy: %v", tables)
+			t.Errorf("the check still holds a burned burner, or the zone other than its null MX and its copy: %v", tables)
 		}
+		set.wantServed(ctx, t, "a burned burner", copied.with(maildnsSetRecords{replyingApex + " MX": {"0 ."}}))
 
 		// The first burner is still in no row, and no resolver was asked for it. For the second only URnetwork's check
 		// asked, at the two resolvers where it reads every record.
@@ -559,9 +571,8 @@ func TestE2eUserMaildns4(t *testing.T) {
 		}
 		sam.turnOffMail(ctx, t)
 		off, aliasOff := maildnsSetOff(sam.apex, sam.reports), maildnsSetOff(aliasApex, sam.reports)
-		// the devices' published keys stay as mail goes off (decision 1166), and their TLSA with them
-		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)).with(on.tlsaOf(sam.apex)))
-		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)).with(aliasOn.tlsaOf(aliasApex)))
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)).with(maildnsSetKept(on)))
+		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)).with(maildnsSetKept(aliasOn)))
 		set.elapse(ctx, t, settings.Window)
 		set.check(ctx, t, "the check with mail off", sam)
 		sam.wantScreen(ctx, t, "the check with mail off", sam.domain, "hidden", maildnsSetOk(off))
@@ -573,6 +584,15 @@ func TestE2eUserMaildns4(t *testing.T) {
 // MAILDNS-4's Also: Cleo's scope is removed, its records leave and the check stops checking it.
 func TestE2eUserMaildns4ScopeRemoved(t *testing.T) {
 	t.Skip("nothing removes a Team scope: its retirement has no format, and no head may drop a scope its base holds (DESIGN-DEFER.md, Retiring a Team scope; owner decision 678)")
+}
+
+// The rows of the zone's journal in words.
+func maildnsSetRows(rows []*dnsservice.DnsJournalRow) string {
+	words := []string{}
+	for _, row := range rows {
+		words = append(words, fmt.Sprintf("%+v", *row))
+	}
+	return fmt.Sprintf("%q", words)
 }
 
 // Whether want's records are all that row writes with a value. A row's records without one name what an edge answers

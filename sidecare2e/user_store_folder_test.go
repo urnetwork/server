@@ -540,7 +540,7 @@ func (self *userStore2Folder) serveOverHttp(ctx context.Context, t testing.TB) {
 
 // Where `ur mount add` says git's ssh serves the folder, and the host key it says to expect there.
 var (
-	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for the network's devices whose registered SSH key may use the repo)`)
+	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for your network's devices whose registered SSH key may use the repo)`)
 	userStore2SshHostKey = regexp.MustCompile(`its ssh host key is (\S+ \S+)`)
 )
 
@@ -1087,13 +1087,14 @@ func (self *userStore2Folder) revokeBetween(ctx context.Context, t testing.TB) {
 	wrote := self.onLaptop.head(ctx, t)
 	self.together = append(self.together, last)
 
-	revoking := self.desktop.Terminal(ctx, t, "devices", "revoke", laptop.Binding.SidecarId.String())
-	revoking.AnswerOrdinaryRemoval()
+	revoking := self.desktop.Revoke(ctx, t, laptop.Binding.SidecarId.String(), time.Now())
 	if screen := revoking.Await("Revoke it? [y/N] "); !strings.Contains(screen, laptop.Binding.SidecarId.String()) {
 		t.Fatalf("the desktop asks about another device: %q", screen)
 	}
 	revoking.Answer("yes")
-	revoking.Finish()
+	if words := revoking.Finish(); !strings.Contains(words, "device "+laptop.Binding.SidecarId.String()+" revoked at entry ") {
+		t.Fatalf("the desktop's words for the laptop's removal are %q", words)
+	}
 
 	self.onDesktop.run(ctx, t, "pull", "--quiet", "--ff-only", "origin", "main")
 	if head := self.onDesktop.head(ctx, t); head != wrote {
@@ -1116,7 +1117,7 @@ func (self *userStore2Folder) revokeBetween(ctx context.Context, t testing.TB) {
 	output, err := self.onLaptop.try(ctx, "push", "origin", "HEAD:refs/heads/main")
 	t.Logf("what git says to a revoked laptop that pushes: %v\n%s", err, output)
 	if err == nil {
-		t.Error("a revoked laptop pushed to the folder")
+		t.Errorf("a revoked laptop pushed to the folder\n%s\n%s", laptop.recentLogs(), self.desktop.recentLogs())
 	}
 	self.closing.Effects().Refused("commit", late)
 	self.onDesktop.run(ctx, t, "fetch", "origin")

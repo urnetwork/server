@@ -743,6 +743,7 @@ func (self *userParMachine) openSpec(ctx context.Context, t testing.TB, spec *si
 	if self.container == nil {
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
+		agent.parent = self.harness.WorkspaceParentForTest()
 	}
 	if self.container == nil {
 		request := map[string]any{"name": name, "model": spec.Model}

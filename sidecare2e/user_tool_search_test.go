@@ -256,11 +256,16 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		if len(turn.ended) != 1 || turn.ended[0].Id != waiting.parked[0].Id {
 			t.Fatalf("the acknowledged search did not end once: %+v", turn.ended)
 		}
-		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeTermsRequired) || len(parallel.Settlements()) != 0 {
-			t.Fatalf("a search ran before the clause was accepted: %s", told)
+		// the device reads the network's terms before anything else of the search (DESIGN-COMPUTE 21.5): it names the
+		// clause and who accepts it where, and doesn't ask the broker
+		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeTermsRequired) || !strings.Contains(told, "ur compute terms accept") ||
+			len(parallel.Settlements()) != 0 {
+			t.Fatalf("a search before the clause was accepted was not told of the clause: %s", told)
 		}
-		// The first request to the gateway carries the question, so the device asks nobody until the clause is accepted.
-		if len(parallel.Requests()) != 0 || len(search.wire.admissions()) != 0 || len(search.wire.authorizations()) != 0 {
+		if exchanges := search.wire.admissions(); len(exchanges) != 0 {
+			t.Fatalf("the device asked the broker %d times before the clause was accepted", len(exchanges))
+		}
+		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
 			t.Fatal("the query left before the clause was accepted")
 		}
 

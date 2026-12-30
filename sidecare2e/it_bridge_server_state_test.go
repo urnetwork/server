@@ -121,6 +121,12 @@ type ItBridgeRelayedContract struct {
 	RelayDebitRowCount  int
 }
 
+// Whether the contract still has something to come: its outcome, or what our relay carried of a stream, which server books
+// only once the outcome is committed, with a row on each of the network's balances even where that is nothing.
+func (self *ItBridgeRelayedContract) Pending() bool {
+	return self.Open || self.StreamBound && self.Relayed && self.RelayDebitRowCount == 0
+}
+
 // What server's settle counts for the contract (model's deadlineReportAmounts for an ordinary close, capped at its
 // grant): the mean of both reports, or the one report there is. Of a stream-bound contract it is the part that our relay
 // carried, which the ends don't say: what server journaled, and never more than they report. A dispute's outcomes are

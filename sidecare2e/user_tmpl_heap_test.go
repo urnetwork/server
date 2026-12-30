@@ -29,6 +29,9 @@ const (
 	tmplHeapLineCount = 160
 	// How many of the steps the goroutines stood at are named, and how many functions name one.
 	tmplStepCount, tmplStepDepth = 40, 4
+	// After how many looks the steps of those looks are named while the test goes on, and how many of them: a test that is
+	// ended from outside never comes to name them all.
+	tmplTurnLookCount, tmplTurnStepCount = 60, 8
 	// How many of the heap's holders each line on its memory names.
 	tmplHeapHolderCount = 12
 	// How much more the container has to hold for another line of who holds it.
@@ -135,15 +138,22 @@ func tmplProfileBlocks(name string) []string {
 	return blocks
 }
 
+// The names of the count steps that the most goroutines stood at, the most first.
+func tmplMostSteps(steps map[string]int, count int) []string {
+	names := slices.SortedFunc(maps.Keys(steps), func(a, b string) int { return cmp.Or(steps[b]-steps[a], strings.Compare(a, b)) })
+	return names[:min(len(names), count)]
+}
+
 // Ends the test binary with the largest holders' stacks once its heap passes the limit, until the answer is called.
 // Then it logs how many seconds the goroutines of the types in stood at each step, how large the heap was at most and how
-// many processors the test took.
+// many processors the test took. Every tmplTurnLookCount looks it says so of those looks alone.
 func watchTmplHeap(t testing.TB, in ...string) func() {
 	ended, done := make(chan struct{}), make(chan struct{})
 	step := regexp.MustCompile(`sidecar(?:test)?\.(\(\*[a-zA-Z]+\)\.[a-zA-Z0-9.]+|[a-z][a-zA-Z0-9.]+)\+0x`)
 	go func() {
 		defer close(done)
 		steps, looks, most, began := map[string]int{}, 0, uint64(0), time.Now()
+		turnSteps, turnBegan := map[string]int{}, began
 		containerMost := int64(0)
 		look := func() {
 			looks++
@@ -160,15 +170,24 @@ func watchTmplHeap(t testing.TB, in ...string) func() {
 				count := 0
 				fmt.Sscanf(block, "%d @", &count)
 				steps[strings.Join(names, " < ")] += count
+				turnSteps[strings.Join(names, " < ")] += count
 			}
+			if looks%tmplTurnLookCount != 0 {
+				return
+			}
+			lines := []string{}
+			for _, name := range tmplMostSteps(turnSteps, tmplTurnStepCount) {
+				lines = append(lines, fmt.Sprintf("%d at %s", turnSteps[name], name))
+			}
+			t.Logf("from %s to %s, in %d looks:\n%s", turnBegan.Sub(began).Round(time.Second), time.Since(began).Round(time.Second), tmplTurnLookCount, strings.Join(lines, "\n"))
+			turnSteps, turnBegan = map[string]int{}, time.Now()
 		}
 		defer func() {
 			usage := syscall.Rusage{}
 			syscall.Getrusage(syscall.RUSAGE_SELF, &usage)
 			cpu := time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 			t.Logf("the heap held at most %d MB, and the test took %.1f of %d processors for %s", most>>20, cpu.Seconds()/time.Since(began).Seconds(), runtime.GOMAXPROCS(0), time.Since(began).Round(time.Second))
-			names := slices.SortedFunc(maps.Keys(steps), func(a, b string) int { return steps[b] - steps[a] })
-			for _, name := range names[:min(len(names), tmplStepCount)] {
+			for _, name := range tmplMostSteps(steps, tmplStepCount) {
 				t.Logf("%d in %d looks at %s", steps[name], looks, name)
 			}
 		}()

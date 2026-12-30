@@ -237,7 +237,7 @@ func (self *userReviewTerminal) open(t testing.TB, name, model string) sidecar.H
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := self.view.NewAgent(string(raw))
+	id, err := beginUserChat(t.Context(), t, self.view, string(raw))
 	if err != nil {
 		t.Fatalf("open %s in the app: %v", name, err)
 	}

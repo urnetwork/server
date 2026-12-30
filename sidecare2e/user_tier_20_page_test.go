@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
 // Credits and dollars as the page prints them, with two places at least.
@@ -49,9 +51,19 @@ func (self *tierPagePrices) requireModels(t testing.TB, reading *tierPriceReadin
 		t.Fatalf("the page lists %d models under %q, want %d under %q", len(self.Models), self.Columns, len(reading.list.Models), columns)
 	}
 	for i, row := range reading.list.Models {
-		words := row.Model
+		// The model's name as the apps show it: a model of no line they know keeps its id without the provider.
+		if name := sidecar.InferModelShownName(row.Provider, row.Model); name == "" || row.Name != name {
+			t.Errorf("the list names %s/%s %q, and the apps show %q", row.Provider, row.Model, row.Name, name)
+		}
+		words := row.Name
 		if row.CommunityBuild {
 			words += " community build"
+		}
+		// The pill of who can read what the model is given, where the list names it (DESIGN-COMPUTE.md 59.3).
+		if row.Tier != "" {
+			words += " " + map[sidecar.ModelTier]string{
+				sidecar.ModelTierEnterprise: "Enterprise privacy", sidecar.ModelTierLight: "Privacy light", sidecar.ModelTierNotPrivate: "Not private",
+			}[row.Tier]
 		}
 		blended, output := tierPageMoney(row.BlendedInputNanoUsd), tierPageMoney(row.OutputNanoUsd)
 		cells := []string{tierTokens(row.ContextWindow), blended, output}
@@ -63,7 +75,7 @@ func (self *tierPagePrices) requireModels(t testing.TB, reading *tierPriceReadin
 			cells = []string{tierTokens(row.ContextWindow), tierTokens(row.MaxOutput), blended, tierPageMoney(row.InputNanoUsd), tierPageMoney(row.CachedNanoUsd), use, output}
 		}
 		if shown := self.Models[i]; shown.Words != words || !slices.Equal(shown.Cells, cells) {
-			t.Fatalf("the page's model %d reads %q %q, want %q %q", i+1, shown.Words, shown.Cells, words, cells)
+			t.Errorf("the page's model %d reads %q %q, want %q %q", i+1, shown.Words, shown.Cells, words, cells)
 		}
 	}
 }
@@ -84,7 +96,7 @@ func (self *tierPagePrices) requireLocal(t testing.TB, name string, devices stri
 	local := self.Local
 	if local == nil || local.Name != name || !local.First || local.Row != name+" Local · free "+devices || !slices.Equal(local.Cells, cells) ||
 		local.Context != contexts || local.Remote != note {
-		t.Fatalf("the page's first row is %+v, want %s %q %q", local, name, cells, contexts)
+		t.Errorf("the page's first row is %+v, want %s %q %q", local, name, cells, contexts)
 	}
 }
 
@@ -100,7 +112,7 @@ func (self *tierPagePrices) requireCard(t testing.TB, reading *tierPriceReading,
 	}
 	const lead = "The local model beside each lab's smallest, and two private models beside the lab models that score closest."
 	if !strings.HasPrefix(shown.Lead, lead) {
-		t.Fatalf("the card leads with %q", shown.Lead)
+		t.Errorf("the card leads with %q", shown.Lead)
 	}
 	goodFor := map[string]string{
 		"quick_research_web_search": "Quick research with web search", "personal_information_processing": "Personal information processing",
@@ -119,17 +131,17 @@ func (self *tierPagePrices) requireCard(t testing.TB, reading *tierPriceReading,
 
 	local := shown.Rows[0]
 	if want := card.Local.Name + " Local · free Free " + lines(card.Local.GoodFor); local.Name != card.Local.Name || local.Words != want || local.Score != "—" {
-		t.Fatalf("the card's first row reads %q at %q, want %q", local.Words, local.Score, want)
+		t.Errorf("the card's first row reads %q at %q, want %q", local.Words, local.Score, want)
 	}
 	for i, cell := range card.Local.Cells {
 		if want := cell.Model + " " + prices(cell.InputNanoUsd, cell.OutputNanoUsd) + " Smallest model Local: free"; local.Cells[i].Lab != cell.Lab || local.Cells[i].Words != want {
-			t.Fatalf("beside the local model the card shows %q, want %q", local.Cells[i].Words, want)
+			t.Errorf("beside the local model the card shows %q, want %q", local.Cells[i].Words, want)
 		}
 	}
 	for i, row := range card.Rows {
 		private := shown.Rows[i+1]
 		if want := row.Name + " " + prices(row.InputNanoUsd, row.OutputNanoUsd) + " " + lines(row.GoodFor); private.Words != want || private.Score != score(row.ScoreBasisPoints) {
-			t.Fatalf("the card's row %d reads %q at %q, want %q", i+1, private.Words, private.Score, want)
+			t.Errorf("the card's row %d reads %q at %q, want %q", i+1, private.Words, private.Score, want)
 		}
 		for j, cell := range row.Cells {
 			multiple := fmt.Sprint(cell.MultipleTenths / 10)
@@ -138,7 +150,7 @@ func (self *tierPagePrices) requireCard(t testing.TB, reading *tierPriceReading,
 			}
 			want := cell.Model + " " + score(cell.ScoreBasisPoints) + " " + prices(cell.InputNanoUsd, cell.OutputNanoUsd) + " Private " + multiple + "× less"
 			if private.Cells[j].Lab != cell.Lab || private.Cells[j].Words != want {
-				t.Fatalf("beside %s the card shows %q, want %q", row.Name, private.Cells[j].Words, want)
+				t.Errorf("beside %s the card shows %q, want %q", row.Name, private.Cells[j].Words, want)
 			}
 		}
 	}
@@ -153,7 +165,7 @@ func (self *tierPagePrices) requireCard(t testing.TB, reading *tierPriceReading,
 		"Web searches cost 0.012 credits each, whichever model asks.",
 	} {
 		if !strings.Contains(shown.Words, sentence) {
-			t.Fatalf("the card's footnote does not say %q:\n%s", sentence, shown.Words)
+			t.Errorf("the card's footnote does not say %q:\n%s", sentence, shown.Words)
 		}
 	}
 	if strings.Contains(shown.Words, "Not for") {
@@ -170,11 +182,11 @@ func (self *tierPagePrices) requireRates(t testing.TB) {
 	}
 	for i, shape := range self.Shapes {
 		if shape.Words != want[i][0] || shape.Cells[0] != want[i][1] {
-			t.Fatalf("the page's enclave %d reads %q at %q, want %q", i+1, shape.Words, shape.Cells, want[i])
+			t.Errorf("the page's enclave %d reads %q at %q, want %q", i+1, shape.Words, shape.Cells, want[i])
 		}
 	}
 	if self.Storage != "0.05 per GB a month" || self.Search != "0.012 per search" {
-		t.Fatalf("the page prices storage %q and a search %q", self.Storage, self.Search)
+		t.Errorf("the page prices storage %q and a search %q", self.Storage, self.Search)
 	}
 	for _, claim := range []string{"tenth", "10% of input", "90% off", "90% less"} {
 		if strings.Contains(strings.ToLower(self.Words), claim) {

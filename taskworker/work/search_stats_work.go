@@ -78,6 +78,8 @@ func RemoveOldSearchProviderStats(
 ) (*RemoveOldSearchProviderStatsResult, error) {
 	limit := 50000
 	model.RemoveOldSearchProviderStats(clientSession.Ctx, server.NowUtc(), limit)
+	// the daily counts of the commands `ur bash` didn't have, past their 400 days; what one run leaves, the next takes
+	model.RemoveExpiredMissingCommandTallies(clientSession.Ctx, server.NowUtc(), model.DefaultMissingCommandTallySettings())
 	return &RemoveOldSearchProviderStatsResult{}, nil
 }
 

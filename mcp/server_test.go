@@ -720,8 +720,11 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 
-		// the enclave tools name their scope themselves (oauth.McpResourceScopes)
 		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		// with the catalog listed it names the enclave's scope too, which the
+		// tools listed then need (sidecar DESIGN-MCP.md §51.4)
+		defer Testing_SetMcpCatalogListed(true)()
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch, oauth.ScopeMcpEnclave})
 	})
 }
 
@@ -749,8 +752,10 @@ func TestRetiredFetchIsNotListed(t *testing.T) {
 }
 
 // With fetch retired, a token that carries mcp:fetch is read without it, and
-// the protected resource metadata no longer names it.
+// the protected resource metadata no longer names it. What it still names is
+// what the listed tools need: the enclave's scope with the catalog alone.
 func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
+	defer Testing_SetMcpCatalogListed(true)()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer installMcpTestIssuer(t)()
 		settings := fetchTestSettings(false)
@@ -762,7 +767,9 @@ func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead})
 		connect.AssertEqual(t, oauth.HasScope(tokenInfo.Scopes, oauth.ScopeMcpFetch), false)
 
-		// the enclave tools name their scope themselves (oauth.McpResourceScopes)
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave})
+
+		defer Testing_SetMcpCatalogListed(false)()
 		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead})
 	})
 }

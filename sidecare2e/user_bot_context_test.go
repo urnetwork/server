@@ -943,6 +943,13 @@ func userBot4Rebuild(ctx context.Context, t testing.TB, record *sidecar.SidecarR
 					why = append(why, node.NodeId.String()+": "+node.Why)
 				}
 			}
+			for _, node := range view.Nodes {
+				for _, part := range node.Body.GetParts() {
+					if part.GetOmitted() {
+						why = append(why, fmt.Sprintf("a node of type %d omits %s, %d bytes", node.Body.GetType(), part.GetPointer(), part.GetSize()))
+					}
+				}
+			}
 			t.Fatalf("call %d by %s rebuilt as %s, exact=%t, fault=%q, over %d nodes: %q", i+1, rebuilt.Renderer, rebuilt.Check, rebuilt.Exact,
 				rebuilt.Fault, len(rebuilt.Path), why)
 		}

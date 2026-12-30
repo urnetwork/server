@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -177,10 +178,34 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 		}
 	}
 	self.keepToken(t, on)
+	t.Cleanup(func() {
+		if t.Failed() {
+			on.TellDaemons(t)
+		}
+	})
 	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
 	return on
+}
+
+// Prints the end of what each daemon said that a unit of the computer's runs, whoever's it is: a command that waited for
+// its daemon says only that it waited.
+func (self *userOffComputer) TellDaemons(t testing.TB) {
+	t.Helper()
+	const tailByteCount = 6000
+	files, err := filepath.Glob(self.Host("/run/user/*/units/*.log"))
+	if err != nil {
+		t.Errorf("%s: %v", self.Name, err)
+	}
+	for _, file := range files {
+		log, err := os.ReadFile(file)
+		if err != nil || len(log) == 0 {
+			continue
+		}
+		person := filepath.Base(filepath.Dir(filepath.Dir(file)))
+		t.Logf("the %s: the end of the log of person %s's %s:\n%s", self.Name, person, filepath.Base(file), log[max(0, len(log)-tailByteCount):])
+	}
 }
 
 // What ur's items in a desktop's key store are found by (cli/keychain_linux.go), and another program's.
@@ -429,11 +454,12 @@ func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
 	}
 }
 
-var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nOr on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\n\nApprove only if it shows this code:\n\n  (\S+)\n`)
+var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\n` +
+	`Or on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\n\nApprove only if it shows this code:\n\n  (\S+)\n`)
 
-// Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`,
-// with the person's yes in their browser.
-func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
+// Installs the daemon's unit, opens the keychain, gives it a pass and signs in: `ur install-daemon`, `ur unlock`,
+// `ur keychain pass` and `ur login --device` with options, with the person's yes in their browser.
+func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB, options ...string) {
 	t.Helper()
 	self.Do(ctx, t, 0, self.urCommand("install-daemon")...)
 	if err := s5Wait(ctx, func() error {
@@ -446,17 +472,47 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
 	}
 	self.Unlock(ctx, t)
-	self.SignedIn = self.login(ctx, t, self.Open(ctx, t, self.urCommand("login", "--device")...))
+	self.changePass(ctx, t, 0, "", self.World.Settings.Pass)
+	terminal := self.Open(ctx, t, self.urCommand(append([]string{"login", "--device"}, options...)...)...)
+	if index := slices.IndexFunc(options, func(option string) bool { return strings.HasPrefix(option, "--invite=") }); index < 0 {
+		self.SignedIn = self.login(ctx, t, terminal)
+	} else {
+		// ur says which team it is for, and signs in to it on the person's yes alone
+		self.Expect(ctx, t, terminal, userInviteQuestion)
+		self.Type(t, terminal, "y")
+		link := strings.TrimPrefix(options[index], "--invite=")
+		userCode, shown := self.loginCodes(ctx, t, terminal)
+		self.World.answerDevice(ctx, t, self.Name, userCode, shown, true, func(command *oauth.UrcliConsent) bool { return acceptsUserInvitation(command, link) })
+		self.SignedIn = self.finishLogin(ctx, t, terminal)
+	}
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
-// Opens the instance's keychain. The computer has no desktop keyring, where ur keeps its key in a key file and has no pass
-// to ask for (DESIGN.md 5.9): a question here fails the case.
+// Opens the instance's keychain with `ur unlock`. The computer's key store holds the key, a key file where it has no
+// desktop's, so there is nothing to ask, whether a pass is set or not (DESIGN.md 5.9): a question here fails the case.
 func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if screen := self.At(ctx, t, 0, self.urCommand("unlock")); !strings.Contains(screen, userOffUnlocked) {
-		t.Errorf("the %s's ur unlock says %q", self.Name, screen)
+		t.Fatalf("the %s's ur unlock says %q", self.Name, screen)
 	}
+	var status struct {
+		KeyStore string `json:"key_store"`
+	}
+	want := "key_file"
+	if self.Keys != nil {
+		want = "secret_service"
+	}
+	if err := self.call(ctx, "status", struct{}{}, &status); err != nil || status.KeyStore != want {
+		t.Fatalf("%s: ur's key is in %q, want its %s: %v", self.Name, status.KeyStore, want, err)
+	}
+}
+
+// Changes the pass of the instance's keychain with `ur keychain pass`, which ends with exit. current is the one it has,
+// empty for none. Answers the screen.
+func (self *userOffComputer) changePass(ctx context.Context, t testing.TB, exit int, current string, next string) string {
+	t.Helper()
+	return self.At(ctx, t, exit, self.urCommand("keychain", "pass"), userOffAnswer{Asked: "current pass: ", Typed: current},
+		userOffAnswer{Asked: "new pass: ", Typed: next}, userOffAnswer{Asked: "new pass again: ", Typed: next})
 }
 
 // Holds that the sign-in that showed screen offered the person their 12 words, once, and said after their no how they get
@@ -472,14 +528,28 @@ func (self *userOffComputer) RequireWordsOffered(t testing.TB, screen string) {
 // Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.
 func (self *userOffComputer) login(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
 	t.Helper()
-	self.Expect(ctx, t, terminal, "Approve only if it shows this code:\r\n\r\n")
+	self.answerLogin(ctx, t, terminal, true)
+	return self.finishLogin(ctx, t, terminal)
+}
+
+// The person's yes or no in their browser to the sign-in that shows its page and codes at terminal. ur shows them for
+// --device, and by itself on a computer with no browser (cli/urcli_where.go).
+func (self *userOffComputer) answerLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal, approve bool) {
+	t.Helper()
+	userCode, shown := self.loginCodes(ctx, t, terminal)
+	self.World.answerLogin(ctx, t, self.Name, userCode, shown, approve)
+}
+
+// The code that the person types at the page of the sign-in at terminal, and the one that they match there.
+func (self *userOffComputer) loginCodes(ctx context.Context, t testing.TB, terminal *computer.Terminal) (string, string) {
+	t.Helper()
+	self.Expect(ctx, t, terminal, userVariantLoginShows)
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
-	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
-	return self.finishLogin(ctx, t, terminal)
+	return prompt[2], prompt[3]
 }
 
 // What a sign-in that has its consent still asks, up to its end. Answers the screen.

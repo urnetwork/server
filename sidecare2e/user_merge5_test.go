@@ -136,7 +136,7 @@ func TestE2eUserMerge5(t *testing.T) {
 		// the sign-in alone fills the next cap, which no client that serves no egress meets
 		popCap()
 		popCap = merge5SetCap(1)
-		// and its plan has room for one device connected at a time
+		// such a client is a device like any other, though, and the plan has room for one connected at a time (owner decision 1515)
 		popEnforced, popDevices := model.Testing_SetEnforceConcurrentClients(true), model.Testing_SetConcurrentClientsLimit(1, 0)
 		popLimit := sync.OnceFunc(func() {
 			popDevices()

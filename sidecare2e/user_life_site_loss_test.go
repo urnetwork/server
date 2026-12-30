@@ -166,14 +166,18 @@ type life5Site struct {
 	incident   *sidecarrestore.Incident
 	frame      *sidecarrestore.Frame
 	popGates   func()
-	out        bytes.Buffer
+	// What sidecar.yml says since when the database lacks what was written, zero until the operator sets it.
+	restoredSince time.Time
+	// The operator's record of the clusters' builds, as it stood before the loss (sidecar.yml's file_clusters).
+	fileClustersYaml string
+	out              bytes.Buffer
 	// The close step's clock.
 	now func() time.Time
 }
 
-// Puts restore_hold and reseed in sidecar.yml with the dump's time as restored_since, as the operator does from the loss on:
-// the last stays after the hold. The rest of the world's file stays, with the builds its file clusters are recorded at,
-// without which none of them deletes a byte.
+// Puts restore_hold and reseed in sidecar.yml, as the operator does, beside restored_since once that is set: it stays
+// after the hold is cleared (§19.10). The rest of the world's file stays, with the builds its file clusters are recorded
+// at, without which none of them deletes a byte.
 func (self *life5Site) setGates(hold bool, reseed bool) {
 	worldSettings := self.world.Settings()
 	networkIds := []string{}
@@ -181,10 +185,16 @@ func (self *life5Site) setGates(hold bool, reseed bool) {
 		networkIds = append(networkIds, strconv.Quote(network.NetworkId.String()))
 	}
 	lines := append([]string{}, worldSettings.SidecarYamlLines...)
-	lines = append(lines, fmt.Sprintf("  restore_hold: %t", hold), fmt.Sprintf("  reseed: %t", reseed),
-		"  restored_since: "+self.database.dumpTime.UTC().Truncate(time.Second).Format(time.RFC3339))
+	lines = append(lines, fmt.Sprintf("  restore_hold: %t", hold), fmt.Sprintf("  reseed: %t", reseed))
+	if !self.restoredSince.IsZero() {
+		lines = append(lines, "  restored_since: "+self.restoredSince.Format(time.RFC3339))
+	}
 	yaml := worldSidecarYaml(self.world.urnetworkEdge, worldSettings.Push, worldSettings.AclContractGate, lines)
-	pop := server.Testing_PushSidecarConfig(yaml(networkIds) + sidecart3.T3WorldFileClustersYaml(self.world.T3().Net()))
+	// read once: a cluster's last answer goes stale while the site is down
+	if self.fileClustersYaml == "" {
+		self.fileClustersYaml = sidecart3.T3WorldFileClustersYaml(self.world.T3().Net())
+	}
+	pop := server.Testing_PushSidecarConfig(yaml(networkIds) + self.fileClustersYaml)
 	if self.popGates != nil {
 		self.popGates()
 	}
@@ -357,6 +367,20 @@ func (self *life5Site) step(ctx context.Context, t testing.TB, name string) {
 	if err := self.frame.RunStep(ctx, self.incident, name, &self.out, ""); err != nil {
 		t.Fatalf("the %s step: %v\n%s", name, err, self.out.String())
 	}
+}
+
+// Runs the api step as the operator meets it: it doesn't end before sidecar.yml says since when the database lacks what
+// was written, and names the line. They set it beside the hold and run the step again.
+func (self *life5Site) apiStep(ctx context.Context, t testing.TB) {
+	t.Helper()
+	since := self.database.dumpTime.UTC().Truncate(time.Second)
+	err := self.frame.RunStep(ctx, self.incident, sidecarrestore.StepApi, &self.out, "")
+	if line := "restored_since: " + since.Format(time.RFC3339); !errors.Is(err, sidecarrestore.ErrRestoredSinceUnset) || !strings.Contains(err.Error(), line) {
+		t.Fatalf("the api step with no restored_since in sidecar.yml does not ask for %q: %v\n%s", line, err, self.out.String())
+	}
+	self.restoredSince = since
+	self.setGates(true, true)
+	self.step(ctx, t, sidecarrestore.StepApi)
 }
 
 // Ends a step that a person did, by their statement.
@@ -878,7 +902,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		site.step(ctx, t, sidecarrestore.StepOps)
 		site.byHand(t, sidecarrestore.StepAbuse, "no abuse mail since the dump")
 		site.byHand(t, sidecarrestore.StepDns, "no zone in this story")
-		site.step(ctx, t, sidecarrestore.StepApi)
+		site.apiStep(ctx, t)
 		site.setGates(false, true)
 		for _, name := range blocks {
 			if err := world.Start(name); err != nil {

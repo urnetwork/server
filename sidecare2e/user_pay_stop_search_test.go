@@ -445,21 +445,22 @@ func (self *userPay7Payer) admitSearch(ctx context.Context, caller *directComput
 }
 
 // The network's Owner accepts the web search clause on device, without which no search of the network leaves a device.
-// open says whether its searches are open in place of the broker's word, for a case whose own stand-in takes them, and
-// nil leaves it to the broker.
+// open says whether its searches are open, for a case whose own stand-in takes them, and nil has them open, as the world's
+// broker takes them (installWorldSearchTerms).
 func (self *directComputeWorld) acceptSearchClause(t testing.TB, ctx context.Context, device *sidecart3.T3Device, open func() bool) {
 	t.Helper()
 	settings := self.computeLedgerWorld.settings
-	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
+	const text = "Synthetic web search clause."
 	if open == nil {
-		t.Cleanup(handler.InstallComputeTermsPublicationForTest(settings, clause))
+		t.Cleanup(installWorldSearchTerms(settings, text))
 	} else {
+		clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: text}
 		t.Cleanup(handler.InstallComputeTermsSearchOpenForTest(settings, clause, open))
 	}
 	if _, err := computeledger.ComputeRebuild(self.env, ctx, settings, device.Sidecar().Identity().NetworkId, self.inferenceBudgets); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := self.client(device).AcceptTerms(ctx, clause.Version); err != nil {
+	if _, err := self.client(device).AcceptTerms(ctx, 1); err != nil {
 		t.Fatalf("accept the web search clause: %v", err)
 	}
 }

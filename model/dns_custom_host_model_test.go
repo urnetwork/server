@@ -327,9 +327,8 @@ func TestDnsCustomHostTakesNoUnitOfAGrant(t *testing.T) {
 
 // The cap of a network's first days counts own hosts beside its published names (§21.7), whatever its plan has: a page
 // and the own host that leads to it are one, a second host is a second (owner decision 1544), and the refusal says
-// until when. A replay of a mapping
-// that stands reads nothing, and where the published names do not read a new one is refused, since this cap guards
-// against abuse. Once no cap holds, own hosts are the plan's DNS entries alone and nothing is listed for them.
+// until when. A replay of a mapping that stands reads nothing, and where the published names do not read a new one is
+// refused, since this cap guards against abuse. Once no cap holds, own hosts are the plan's DNS entries alone and nothing is listed for them.
 func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

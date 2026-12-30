@@ -244,7 +244,7 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 		t.Fatalf("Cleo's phone filed no request: %v", err)
 	}
 	approvals := self.anaPhone.GetApprovals()
-	item := awaitUserRecordApprovalItem(ctx, t, approvals, requestId)
+	item := awaitUserTeam6AskedItem(ctx, t, approvals, requestId, "Cleo's request on Ana's phone")
 	if asked := item.AccessRequest; item.Kind != sdk.SidecarApprovalKindAccessRequest || asked == nil || asked.RepoId == nil || asked.RepoId.String() != repoId.String() ||
 		asked.Access != "writer" || !asked.SubjectIsMember || asked.SubjectId == nil || asked.SubjectId.String() != self.cleo.MemberId.String() {
 		t.Fatalf("Ana's phone shows Cleo's request as %+v", item.AccessRequest)
@@ -332,8 +332,7 @@ func (self *userTeam5People) loseTablet(ctx context.Context, t testing.TB, quali
 
 	tabletId := self.cleoTablet.Sidecar().Identity().SidecarId
 	self.team.Retire(self.cleoTablet)
-	revoking := self.cleoTerminal.Terminal(ctx, t, "devices", "revoke", tabletId.String())
-	revoking.AnswerOrdinaryRemoval()
+	revoking := self.cleoTerminal.Revoke(ctx, t, tabletId.String(), time.Now())
 	plan := revoking.Await("Revoke it?")
 	self.closing.Screens().Showed("cleo's laptop", "ur devices revoke", plan)
 	self.closing.Screens().Says("cleo's laptop", "ur devices revoke", tabletId.String(), "keeps what it had already downloaded")
@@ -448,6 +447,11 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 	}
 	self.closing.Screens().Showed("ana's phone", "remove Cleo", planned.Plan.KeepsNote)
 	self.closing.Screens().Says("ana's phone", "remove Cleo", "nothing new from this network", "keep what they had already downloaded")
+	// the store's client that Cleo's phone holds: once the phone has read that she is out it gives out none
+	phoneFiles := self.cleoPhone.Core().EvsClient()
+	if phoneFiles == nil {
+		t.Fatal("Cleo's phone has no client of the store before she is removed")
+	}
 
 	if err := self.world.Stop(WorldBlockGkm); err != nil {
 		t.Fatal(err)
@@ -531,7 +535,7 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 		t.Fatal(err)
 	}
 	self.refused(ctx, t, "Cleo's laptop", laptopFiles, version)
-	self.refused(ctx, t, "Cleo's phone", self.cleoPhone.Core().EvsClient(), version)
+	self.refused(ctx, t, "Cleo's phone", phoneFiles, version)
 	for _, core := range []*sidecar.Sidecar{self.cleoLaptop.Sidecar(), self.cleoPhone.Core()} {
 		if core.GkmHeldKey(repoId, key.Generation()) != nil {
 			t.Error("a device of Cleo's holds the generation that leaves her out")

@@ -425,7 +425,7 @@ func TestE2eUserImp19Terminal(t *testing.T) {
 }
 
 // Runs each command in a shell that is a run's harness, on a terminal somebody would answer at. Each is refused as a
-// person's act, and none asks anything.
+// person's act, whatever anyone confirms there (DESIGN 16.6), and none asks anything.
 func (self *userImportDesk) requireHarnessRefused(ctx context.Context, t testing.TB, commands []string) {
 	t.Helper()
 	runs, err := self.desk.core.Runs()

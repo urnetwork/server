@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // The signed admission and the reader key must both be visible before the laptop
@@ -80,6 +81,36 @@ func userAdmitCoreTold(ctx context.Context, t testing.TB, owner *sidecart3.T3Dev
 		_, err = sidecar.GkmAdmittedReaderKey(state, signed, identity.SidecarId, time.Now().UnixMilli())
 		return err == nil, err
 	})
+}
+
+// Lets core, a device and member's first, in by link, the whole invitation that person made in inviter's app, shown as
+// shownOn's: the device asks to join, and they compare its number on the app that made the link and approve it there. No
+// other device lets a member's first one in (DESIGN.md 7.5, 8.5; owner decision 1126).
+func letInUserByInvite(ctx context.Context, t testing.TB, person *casePerson, shownOn string, inviter *sdk.Sidecar, link string, member *WorldTeamMember, core *sidecar.Sidecar) {
+	t.Helper()
+	invite, err := sidecar.ParseMemberInvite(link, nil)
+	if err != nil {
+		t.Fatalf("%s's invitation: %v", member.Name, err)
+	}
+	if err := core.AskToJoin(ctx, invite, member.MemberId, false); err != nil {
+		t.Fatalf("%s's device asks to join: %v", member.Name, err)
+	}
+	approveUserJoin(ctx, t, person, shownOn, inviter, core.Identity().IdentityPublicKey)
+}
+
+// The person who made an invitation approves the device that asks to join by it, whose identity key is identityPublicKey,
+// once the app that made it shows the device's own number.
+func approveUserJoin(ctx context.Context, t testing.TB, person *casePerson, shownOn string, inviter *sdk.Sidecar, identityPublicKey []byte) *sdk.SidecarApprovalItem {
+	t.Helper()
+	anchor, err := inviter.Core().LogAnchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := sidecar.SafetyNumber(anchor.GenesisSha256, bridge.SigningKeyHash(identityPublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return person.approve(ctx, t, shownOn, inviter, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
 }
 
 // An SDK EVS read returns the exact path version the person opened.

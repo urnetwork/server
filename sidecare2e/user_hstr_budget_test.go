@@ -794,9 +794,7 @@ func runHstr14Person(t *testing.T, qualification *userPlanQualification, closing
 		}
 		shown := terminal.planRun(t, ctx, "compute", "budget")
 		for _, line := range []string{"$5.00 a day", "$50.00 a month"} {
-			if !slices.ContainsFunc(strings.Split(shown, "\n"), func(row string) bool {
-				return strings.HasPrefix(row, fmt.Sprintf("agent %s", agentId)) && strings.Contains(row, ": "+line+", ")
-			}) {
+			if !strings.Contains(shown, fmt.Sprintf("agent %s (%s): %s, ", agentId, name, line)) {
 				t.Errorf("ur compute budget does not show Sam's agent at %s:\n%s", line, shown)
 			}
 		}

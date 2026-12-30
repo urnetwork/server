@@ -263,7 +263,9 @@ func (self *userModelMirror) refusedChunk(nth int) sidecart3.T3ApiFault {
 	return sidecart3.T3ApiFault{Method: http.MethodGet, PathPrefix: self.path + "/chunks/", Status: http.StatusServiceUnavailable, Nth: nth, Count: 1}
 }
 
-// Shares the phone's offline switch with both real storage service origins.
+// Shares the phone's offline switch with both real storage services: while it is on, no request finds a route to them.
+// An lb that answers 503 is no outage of the phone's: at an answer its person's sessions stop, and in silence they go on
+// (DESIGN-COMPUTE 7.10, owner decision 1142).
 func gateUserModelStorage(t testing.TB, world *World, mirror *userModelMirror, privacy *sidecartest.PrivacyCapture) {
 	t.Helper()
 	api := world.T3().Api()
@@ -272,17 +274,20 @@ func gateUserModelStorage(t testing.TB, world *World, mirror *userModelMirror, p
 		if err := api.ServeService(block.service, nil); err != nil {
 			t.Fatal(err)
 		}
-		capture := privacy.WrapHandler(block.service, &worldLb{block: block})
-		gated := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-			if mirror.offline.Load() {
-				mirror.offlineStorageRequests.Add(1)
-				panic(http.ErrAbortHandler)
-			}
-			capture.ServeHTTP(w, request)
-		})
-		if err := api.ServeService(block.service, gated); err != nil {
+		if err := api.ServeService(block.service, privacy.WrapHandler(block.service, &worldLb{block: block})); err != nil {
 			t.Fatal(err)
 		}
+		cut, err := api.AddFault(sidecart3.T3ApiFault{Service: block.service, Unreachable: true, Match: func(*http.Request) bool {
+			if !mirror.offline.Load() {
+				return false
+			}
+			mirror.offlineStorageRequests.Add(1)
+			return true
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cut.Stop() })
 	}
 }
 

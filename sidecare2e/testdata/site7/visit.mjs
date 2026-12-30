@@ -57,6 +57,7 @@ const tagged = (node, ...tags) => all(node, ({ tag }) => tags.includes(tag));
 const byId = (node, id) => all(node, ({ attrs }) => attrs.id === id)[0];
 const INLINE = new Set(["a", "abbr", "b", "code", "em", "i", "kbd", "small", "span", "strong", "sub", "sup", "wbr"]);
 // what a person reads of a node, the marks a screen reader skips aside
+const classed = (node, name) => (node.attrs.class ?? "").split(" ").includes(name);
 const words = (node) => node === undefined ? "" : (function read(at) {
   return at.kids.map((kid) => typeof kid === "string" ? kid :
     kid.attrs["aria-hidden"] === "true" || ["script", "style", "template", "noscript", "svg", "button"].includes(kid.tag) ? "" :
@@ -67,24 +68,27 @@ const under = (page, heading) => all(page, ({ tag, attrs }) => tag === "section"
 
 function read(page) {
   const html = tagged(page, "html")[0];
-  const main = all(page, ({ attrs }) => (attrs.class ?? "").split(" ").includes("cli-preview"))[0];
+  const main = all(page, (node) => classed(node, "cli-preview"))[0];
   if (!main) return { lang: html?.attrs.lang ?? "", dir: html?.attrs.dir ?? "", title: words(tagged(page, "h1")[0]), text: words(tagged(page, "body")[0]) };
   const describes = (at) => words(at.attrs["aria-describedby"] ? byId(main, at.attrs["aria-describedby"]) : undefined);
+  // a card's sentence, beside the label over its title
+  const says = (at) => words(tagged(at, "p").find((node) => !classed(node, "cli-label")));
+  const label = (at) => words(tagged(at, "p").find((node) => classed(node, "cli-label")));
   const box = byId(main, "install-cli");
   // an island fills in after the page is read, at a time of its own
   const still = (node) => ({ ...node, kids: node.kids.flatMap((kid) => typeof kid === "string" ? [kid] : kid.tag === "astro-island" ? [] : [still(kid)]) });
   return {
     lang: html.attrs.lang, dir: html.attrs.dir, title: words(tagged(main, "h1")[0]), text: words(still(main)),
     points: all(main, ({ attrs }) => attrs["data-cli-point"] !== undefined).map((at) => ({
-      // its label comes before its title, and its text after
-      key: at.attrs["data-cli-point"], title: words(tagged(at, "h2")[0]), text: words(tagged(at, "p").at(-1)),
+      key: at.attrs["data-cli-point"], title: words(tagged(at, "h2")[0]), text: says(at),
       figure: at.attrs["data-cli-claim-figure"] ?? "", basis: at.attrs["data-cli-claim-basis"] ?? "", note: describes(at),
     })),
-    works: all(under(main, "compatibility-title"), ({ attrs }) => (attrs.class ?? "").split(" ").includes("cli-works-row")).map((at) => ({
+    works: all(under(main, "compatibility-title"), (node) => classed(node, "cli-works-row")).map((at) => ({
       title: words(tagged(at, "h3")[0]), text: words(at), names: tagged(at, "li").map((name) => ({ text: words(name), note: describes(name) })),
     })),
-    boxes: tagged(under(main, "features-title"), "li").map((at) => ({ title: words(tagged(at, "h3")[0]), text: words(tagged(at, "p").at(-1)), links: links(at) })),
+    boxes: tagged(under(main, "features-title"), "li").map((at) => ({ label: label(at), title: words(tagged(at, "h3")[0]), text: says(at), links: links(at) })),
     topics: tagged(under(main, "docs-title"), "ul").flatMap(links),
+    notice: all(main, ({ attrs }) => attrs["data-cli-release-notice"] !== undefined).map(words).join(" "),
     install: { text: words(box), commands: tagged(box, "code").map(textOf), links: links(box), copied: "", said: "" },
     honesty: all(main, ({ attrs }) => attrs["data-honesty-line"] !== undefined).map(words).join(" "),
   };
@@ -171,9 +175,9 @@ try {
   const page = await visitor.open(asked.page);
   const followed = {};
   if (page.boxes) {
-    // the script the install box links stands on no page: INST-20 reads it
-    const guides = page.install.links.filter(({ href }) => href.startsWith("/docs/"));
-    for (const { href } of [...page.boxes.flatMap((box) => box.links), ...guides, ...page.topics]) followed[href] ??= await visitor.follow(href);
+    // the install script is what the box's command fetches, no page to read
+    const guides = [...page.boxes.flatMap((box) => box.links), ...page.install.links, ...page.topics].filter(({ href }) => href.startsWith("/docs/"));
+    for (const { href } of guides) followed[href] ??= await visitor.follow(href);
   }
   const locales = {};
   for (const locale of asked.locales) locales[locale] = await visitor.open(asked.page, locale);

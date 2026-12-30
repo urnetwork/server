@@ -1,8 +1,8 @@
 //go:build sidecar_pending
 
 // What a pay-as-you-go block owes and gives back once its invoice moves on (DESIGN-COMPUTE §48.9, §9.11, §9.12): the
-// invoices of a subscription the network has left, a payment that comes after the block was written off, an unspent
-// block's refund, a deletion with one unspent, and the gates that open with a first payment.
+// invoices of a subscription the network has left, a payment that comes after the block was written off, one that went
+// back, an unspent block's refund, a deletion with one unspent, and the gates that open with a first payment.
 package computet3
 
 import (
@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 )
 
 var (
@@ -145,6 +146,51 @@ func TestComputePaygoPaymentAfterAWriteOffIsCreditedOnce(t *testing.T) {
 	})
 }
 
+// A block whose invoice was refunded at Stripe is reversed once, and the next one is sold as the balance asks for it.
+// The bank's chargeback of the same payment takes nothing more and stops the sale until a person has looked (§9.11).
+func TestComputePaygoRefundedInvoiceSellsOnAndAChargebackDoesNot(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		n, setup, meter := testPaygoNetworkOf(t3, false)
+		reverse := func(chargeback bool, settled int64) {
+			t.Helper()
+			clock, err := n.env.Clock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for try := range 2 {
+				var reversal *controller.ComputePaygoReversal
+				finish := func() {}
+				server.Tx(t3.ctx, func(tx server.PgTx) {
+					var err error
+					reversal, finish, err = controller.ComputePaygoReverseInvoiceInTx(n.env, t3.ctx, core.DbTxOf(tx), n.settings, n.networkId, "in_returned", chargeback, clock.Now())
+					server.Raise(err)
+				})
+				finish()
+				// the refund takes the block, once, and whatever is told of its payment after that takes nothing more
+				if !reversal.Settled || reversal.Reversed != (try == 0 && !chargeback) || n.settled() != settled {
+					t.Fatalf("chargeback %t, told %d times: %+v, settled %d, want %d", chargeback, try+1, reversal, n.settled(), settled)
+				}
+			}
+		}
+		n.spend(computeT3Usd(6))
+		n.paygoStep(meter)
+		n.paygoInvoice(setup, "in_returned", 1, true, false)
+		if n.settled() != computeT3Usd(9) {
+			t.Fatalf("with the block: %d", n.settled())
+		}
+		reverse(false, computeT3Usd(4))
+		if outcome := n.paygoStep(meter); outcome != "charged" || n.settled() != computeT3Usd(9) {
+			t.Fatalf("the sale after a refund: %s, settled %d", outcome, n.settled())
+		}
+		reverse(true, computeT3Usd(9))
+		n.spend(computeT3Usd(6))
+		if outcome := n.paygoStep(meter); outcome != "skipped" || n.settled() != computeT3Usd(3) {
+			t.Fatalf("the sale after a chargeback: %s, settled %d", outcome, n.settled())
+		}
+	})
+}
+
 // A block is credit before its invoice is paid, so a person's own refund of one is refused whatever its invoice says, and
 // nothing moves or is asked. The account's closure gives back what is unspent of each block, on the invoice that paid it.
 func TestSelfServeRefundOfAPaygoBlockFollowsItsInvoice(t *testing.T) {
@@ -230,8 +276,9 @@ func TestClosureEndsPayAsYouGoAndItsUnspentBlock(t *testing.T) {
 		if answer := closeAccount(person); answer.RefundedNanoUsd != computeT3Usd(9) || answer.ForfeitedNanoUsd != 0 {
 			t.Fatalf("a person's closure refunded %d and forfeited %d", answer.RefundedNanoUsd, answer.ForfeitedNanoUsd)
 		}
-		if made, _ := computeT3Refunds.of(blockId); made == nil || made.Block == nil || made.AmountCents != 500 || made.Reason != controller.ComputeRefundReasonClosure {
-			t.Fatalf("the block's refund: %+v", made)
+		if made, _ := computeT3Refunds.of(blockId); made == nil || made.Block == nil || made.Block.CustomerId != setup.CustomerId || made.Block.InvoiceId != "" ||
+			made.Block.Paid || made.AmountCents != 500 || made.Reason != controller.ComputeRefundReasonClosure {
+			t.Fatalf("the unbilled block's refund: %+v", made)
 		}
 		if person.paygo().State != model.ComputePaygoStateOff || computeT3PaygoMeter.endCount(setup.StripeSub) != 1 {
 			t.Fatalf("after the closure: %+v, ended %d times", person.paygo(), computeT3PaygoMeter.endCount(setup.StripeSub))

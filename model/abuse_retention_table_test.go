@@ -110,6 +110,8 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: RetentionTableServicesLead, how: retentionSweepOutside, detail: "no §2.8 row: a public form's requests, which name no network, so no hold names them"},
 	{sweep: RetentionTableServicesInquiry, how: retentionSweepOutside, detail: "no §2.8 row: a public form's requests, which name no network, so no hold names them"},
 
+	{sweep: RetentionTableMissingCommandTally, row: "api-19", how: retentionSweepOutside, detail: "owner decision CO-235 keeps command names and counts alone, which name no network, so no hold names them"},
+
 	{sweep: RetentionTableStClientKeyHistory, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyHead, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyGone, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},

@@ -62,6 +62,15 @@ func (self *bridgeShareTestStates) Changed(networkId sidecar.Id) {
 	}
 }
 
+// Has our servers hold the network's log, whose verified state then says who may end
+// a share. One at home is known by api's rows alone.
+func (self *bridgeShareTestNetwork) holdLog() {
+	self.t.Helper()
+	if err := Testing_HoldNetworkLog(self.ctx, self.networkId); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
 // A personal network whose owner's devices are in api's rows and in its verified
 // state alike.
 type bridgeShareTestNetwork struct {
@@ -133,10 +142,7 @@ func TestNetworkBridgeShareEndNeedsAnOwnersOrAdminsDevice(t *testing.T) {
 		networks := newBridgeShareTestNetworks(t, ctx, states, 3)
 		x, y, z := networks[0], networks[1], networks[2]
 		for _, network := range networks {
-			// our servers hold its record, which says what api's rows do not
-			if err := Testing_HoldNetworkLog(ctx, network.networkId); err != nil {
-				t.Fatal(err)
-			}
+			network.holdLog()
 		}
 		xDevice := x.device(x.owner, x.admit(x.memberId), false)
 		zDevice := z.device(z.owner, z.admit(z.memberId), false)
@@ -232,6 +238,7 @@ func TestNetworkBridgeShareEndOfATeamNeedsTheRole(t *testing.T) {
 		t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
 		view := sidecartest.NewFakeAclView()
 		team := &bridgeShareTestNetwork{t: t, ctx: ctx, networkId: networkId, view: view, rows: &protocol.AclRows{HasDocument: true}, states: states}
+		team.holdLog()
 		device := func(role NetworkMemberRole) *bridgeShareTestSide {
 			userId := server.NewId()
 			Testing_CreateNetwork(ctx, server.NewId(), "personal-"+userId.String(), userId)

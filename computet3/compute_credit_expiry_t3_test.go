@@ -241,13 +241,17 @@ func TestCreditExpiryNoticesThenLapsesTheUnreserved(t *testing.T) {
 // charge is found for a year-old debt (computeDrawOverrunInTx): the credit was that much short all along, so it pays the
 // debt all the same, which would otherwise be left to the next purchase a second time.
 func TestCreditExpiryPaysAnOverrunBeforeItLapses(t *testing.T) {
-	t.Run("a charge in retention", func(t *testing.T) { runCreditExpiryOverrun(t, 2*365*24*time.Hour, computeT3Usd(4)) })
-	t.Run("a charge past it", func(t *testing.T) {
-		runCreditExpiryOverrun(t, model.DefaultComputeLedgerSettings().ChargeRetention, 0)
-	})
+	testCreditExpiryPaysAnOverrun(t, 2*365*24*time.Hour, computeT3Usd(4))
 }
 
-func runCreditExpiryOverrun(t *testing.T, chargeRetention time.Duration, wantDrawn int64) {
+// At the charges' own 90 days no draw finds a year-old one, and the credit about to lapse pays the debt all the same: it
+// was taken off the balance all year, and the person's next purchase does not pay it again.
+func TestCreditExpiryPaysAnOverrunPastItsChargesRetention(t *testing.T) {
+	testCreditExpiryPaysAnOverrun(t, model.DefaultComputeLedgerSettings().ChargeRetention, 0)
+}
+
+// The overrun's case with the charges kept for chargeRetention, of which the lapse says that wantDrawn was paid.
+func testCreditExpiryPaysAnOverrun(t *testing.T, chargeRetention time.Duration, wantDrawn int64) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		start := computeT3Midday(time.Now().UTC())

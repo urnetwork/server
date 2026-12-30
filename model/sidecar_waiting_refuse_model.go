@@ -47,7 +47,8 @@ const (
 )
 
 // The sidecars that refusing sidecarId would cut off: itself, and every one bound to an active descendant of its active
-// clients.
+// clients. The descendants are read whole, also of a client minted just now, as a waiting device's is, which a removal's
+// read before its locks leaves to the one under them (descendantPrewalk).
 func GetSidecarsRefusedWith(ctx context.Context, networkId server.Id, sidecarId server.Id) []server.Id {
 	sidecarIds := []server.Id{sidecarId}
 	server.Tx(ctx, func(tx server.PgTx) {

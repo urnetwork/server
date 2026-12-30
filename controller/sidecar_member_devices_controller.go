@@ -150,8 +150,8 @@ func NetworkMemberInviteJoin(args *model.NetworkMemberInviteJoinArgs, clientSess
 
 // Prompts the devices that may let sidecarId in, once it is bound for the first time or asks to join by an invite
 // (invited), to read the core topic: its member's, a team's Owners' and Admins' while self_admit is off or for one that
-// asks to join, and then the inviter's too, their browsers' among them. A device the listing leaves out, a tagged or
-// ephemeral client's or a browser's, prompts none.
+// asks to join, and then the inviter's too, their browsers' among them and a device however long ago it was set up. A
+// device the listing leaves out, a tagged or ephemeral client's or a browser's, prompts none.
 func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecarId server.Id, invited bool) {
 	settings := model.DefaultSidecarMemberDevicesSettings()
 	ctx, cancel := context.WithTimeout(ctx, settings.ListTimeout)

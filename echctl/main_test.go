@@ -891,7 +891,7 @@ func TestEnclaveSetOffersTheHybridFirstWithItsOwnConfigIds(t *testing.T) {
 	if len(configs) != 2 || configs[0].KemId != connect.EchKemMlkem768X25519 || configs[1].KemId != connect.EchKemX25519HkdfSha256 {
 		t.Fatal("the enclave list is not the hybrid then x25519")
 	}
-	output, err = runTestCommand(t, nil, "records", "--file="+splitPath, "--host=mcp.netx.ur.network")
+	output, err = runTestCommand(t, nil, "records", "--file="+splitPath, "--host=mcp.netx.ur.example")
 	if err != nil || !strings.Contains(output, keySet.EncodedConfigList()) {
 		t.Fatalf("records: %q, %v; want the hybrid-first list", output, err)
 	}

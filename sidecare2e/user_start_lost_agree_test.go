@@ -6,14 +6,19 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -26,14 +31,21 @@ func TestE2eUserStart4DevicesAgreeAtEachStart(t *testing.T) {
 	runUserStart4Agree(t, run, newCaseClose(t, "START-4", nil), nil)
 }
 
-// The case, held to its close by closing. leak nil leaves the relay to the devices' own comparisons.
+// The case, held to its close by closing. leak nil leaves the devices to their own comparisons; what any other sends goes
+// over the relay, the network's direct links being off.
 func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, leak func(ctx context.Context, t testing.TB, laptop *userSdkPhone, phone *userSdkPhone)) {
 	const laptopStartCount = 3
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana opens an app on each of her devices"
 	closing.leaveOut("the case has no effect but the two admissions, which the log's record holds once each", sidecartest.CaseCheckOnce)
 	closing.leaveOut("a device keeps when another agreed with it in its status, which no screen shows until a day has passed without", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.NetworkCount = 0 })
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
+			settings.NetworkCount = 0
+			if leak != nil {
+				// the case saves a setting right after the network's first base, and api takes one base a minute (DESIGN 7.9)
+				settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = -1
+			}
+		})
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -47,6 +59,13 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 		}
 		// the desktop runs no comparison of its own: only the apps answer one
 		desktop := network.Owner()
+		if leak != nil {
+			// the devices of a network reach each other directly unless it turns that off (owner decision 296)
+			off := false
+			if _, err := desktop.Sidecar().SaveServiceSettings(ctx, &sidecar.ServiceSettingsChange{DirectLinks: &off}, sidecar.SidecarActConfirmed); err != nil {
+				t.Fatalf("turn the network's direct links off: %v", err)
+			}
+		}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
@@ -65,13 +84,55 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 				})
 			}
 		}
+		// A device counts another as a witness at the pin it holds itself (DESIGN.md 6.4), and compares again an hour later:
+		// one that is behind, or that writes an entry meanwhile, is none until then. Dana's devices write of themselves, the
+		// first to stand her vault, and each app that it is an admin of it (11.12). None of the starts below is within that.
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), network.MemberId())
+		settled := func(when string, devices ...*userSdkPhone) {
+			t.Helper()
+			userRevokeWait(ctx, t, "Dana's devices to hold the same log, with nothing left to write "+when, func() (bool, error) {
+				newest, admins := desktop.Follower().Status().Pin, desktop.Follower().Client().State().Repo(vaultId).GetAdmins()
+				for _, device := range devices {
+					core := device.app.Core()
+					if pin := core.ConfigFollower().Status().Pin; newest == nil || !proto.Equal(newest, pin) {
+						return false, fmt.Errorf("the desktop holds %v and an app %v", newest, pin)
+					}
+					if !slices.ContainsFunc(admins, func(admin *protocol.AclRepoAdminRow) bool {
+						return bytes.Equal(admin.GetSidecarId(), core.Identity().SidecarId.Bytes())
+					}) {
+						return false, fmt.Errorf("the vault's admins are %v, without %s", admins, core.Identity().SidecarId)
+					}
+				}
+				return true, nil
+			})
+		}
+		settled("before the laptop is added", phone)
+
 		since := time.Now()
 		laptop := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId)
 		defer func() { laptop.close(t) }()
-		userFindAdmitPhone(ctx, t, desktop, laptop.app)
 		laptopId, laptopClientId := laptop.app.Core().Identity().SidecarId, laptop.app.Core().Identity().ClientId
+		// the phone hears of the laptop first, and the laptop writes nothing before they compared
+		hold := func(method string, path string) *sidecart3.T3ApiFaultRun {
+			t.Helper()
+			held, err := world.T3().Api().AddFault(sidecart3.T3ApiFault{Method: method, PathPrefix: path, Status: http.StatusServiceUnavailable, Match: userAskedBy(laptopClientId)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return held
+		}
+		reads, writes := hold(http.MethodGet, "/network/config/projection"), hold(http.MethodPost, "/network/config/delta")
+		before := desktop.Follower().Status().Pin.GetVersion()
+		go func() {
+			// ends with ctx too, and the laptop then stands no sooner. The phone is told of no entry that api doesn't hold yet
+			_, _ = phone.app.Core().ConfigFollower().Client().WaitPast(ctx, before)
+			reads.Stop()
+		}()
+		userFindAdmitPhone(ctx, t, desktop, laptop.app)
 		agree(laptop, "as the laptop is added", since)
+		writes.Stop()
 		for start := range laptopStartCount {
+			settled(fmt.Sprintf("before the laptop's app closes (%d)", start+1), phone, laptop)
 			if err := laptop.app.CloseAndWait(ctx); err != nil {
 				t.Fatalf("close the laptop's app: %v", err)
 			}

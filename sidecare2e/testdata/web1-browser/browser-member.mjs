@@ -106,7 +106,7 @@ try {
 
   step = "private HTTPS visit and stock authorization page";
   await page.goto(appPage.href, { waitUntil: "domcontentloaded", timeout });
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Sign in with URnetwork", exact: true }).click();
   const dialog = page.locator('[data-acceptance="connect-dialog"]');
   await dialog.locator('[data-acceptance="login-user-auth"]').fill(config.email);
   await dialog.locator('[data-acceptance="login-user-auth-submit"]').click();

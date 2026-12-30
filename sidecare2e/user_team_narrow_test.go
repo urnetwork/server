@@ -51,21 +51,20 @@ import (
 
 // What the team calls things in its rules, which no server may read, and the ports of build1.
 const (
-	userTeam4Contractors  = "contractors-north"
-	userTeam4Host         = "build1"
-	userTeam4PortRule     = "contractors-reach-build1"
-	userTeam4PortNote     = "Shell and preview for the northern contractors"
-	userTeam4ShellSocket  = "build1-shell-console"
-	userTeam4NotesSocket  = "build1-release-notes"
-	userTeam4DemoHost     = "cleo-demo"
-	userTeam4DocsHost     = "cleo-docs"
-	userTeam4ShellPort    = 22
-	userTeam4PreviewPort  = 8080
-	userTeam4DesktopPort  = 3389
-	userTeam4Message      = "message-1.txt"
-	userTeam4SavedEffect  = "rule change"
-	userTeam4ActsWithin   = 5 * time.Second
-	userTeam4PushQuestion = "sign and save this policy as the network's?"
+	userTeam4Contractors = "contractors-north"
+	userTeam4Host        = "build1"
+	userTeam4PortRule    = "contractors-reach-build1"
+	userTeam4PortNote    = "Shell and preview for the northern contractors"
+	userTeam4ShellSocket = "build1-shell-console"
+	userTeam4NotesSocket = "build1-release-notes"
+	userTeam4DemoHost    = "cleo-demo"
+	userTeam4DocsHost    = "cleo-docs"
+	userTeam4ShellPort   = 22
+	userTeam4PreviewPort = 8080
+	userTeam4DesktopPort = 3389
+	userTeam4Message     = "message-1.txt"
+	userTeam4SavedEffect = "rule change"
+	userTeam4ActsWithin  = 5 * time.Second
 )
 
 // One change of the team's rules takes four open flows from Cleo within five seconds and leaves the four beside them
@@ -98,8 +97,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		// Two admins save at once: Ben has his preview on the screen while Ana saves, so his yes signs nothing.
 		tip := narrow.ana.Follower().Client().Pin().GetVersion()
 		pushing := narrow.push(ctx, t, "ben-first.hujson", narrow.document(t, &userTeam4Rules{}))
-		pushing.Await(userTeam4PushQuestion)
-		pushing.Await("[y/N] ")
+		awaitUserPolicySave(t, pushing)
 		anaPin := narrow.saveAs(ctx, t, narrow.ana, &userTeam4Rules{open: true, desktop: true})
 		narrow.saved(t, anaPin.GetVersion(), "ana lets operators reach the desktop port")
 		if anaPin.GetVersion() <= tip {
@@ -123,7 +121,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 
 		// A preview Ben declines changes nothing either.
 		declined := narrow.push(ctx, t, "ben-declined.hujson", narrow.document(t, &userTeam4Rules{desktop: true}))
-		declined.Await("[y/N] ")
+		awaitUserPolicySave(t, declined)
 		declined.Answer("no")
 		if words := declined.Finish(); !strings.Contains(words, "nothing changed") {
 			t.Fatalf("Ben's declined save said %q", words)
@@ -134,7 +132,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		// the same from the version that his ur acl log then shows.
 		ends := flows.watch()
 		narrowing := narrow.push(ctx, t, "ben-second.hujson", narrow.document(t, &userTeam4Rules{desktop: true}))
-		narrowing.Await("[y/N] ")
+		awaitUserPolicySave(t, narrowing)
 		var landed time.Time
 		var version uint64
 		if qualification.falls() {
@@ -256,6 +254,7 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	}
 	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
 	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	self.confirmLaptop(ctx, t)
 
 	if _, err := team.FileStatement(ctx, self.ana, bridge.SignedType_SIGNED_ADMIN_SET, self.adminSet(self.ben, self.fay, self.gus)); err != nil {
 		self.world.FailProgress(t, "make Ben, Fay and Gus admins", err, nil)
@@ -524,23 +523,62 @@ func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *si
 	return pin
 }
 
-// The page and the code `ur` shows for the one command it wants to run.
-var userTeam4CommandPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
-
-// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members,
-// which he approves at the page it names, signed in there as himself, once the page shows his terminal's code.
+// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
-	pushing := self.benLaptop.DesktopTerminal(ctx, t, "acl", "push", self.file(t, name, source))
-	prompt := userTeam4CommandPrompt.FindStringSubmatch(pushing.Await("Approve only if the page shows this code:\r\n\r\n") + pushing.Await("\r\n\r\n"))
-	if prompt == nil {
-		t.Fatalf("ur acl push shows no page and code: %q", pushing.screen())
-	}
-	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
-	if code := answerUserCommandConsent(ctx, t, self.base, "ben's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
-		t.Fatalf("the page shows the code %s and Ben's terminal %s", code, prompt[2])
-	}
+	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
+	self.letReadMembers(ctx, t, pushing)
 	return pushing
+}
+
+// Ben says on his phone that the laptop is his, which the phone warns of since Ana alone let it in: what it approves
+// counts as his from then on (DESIGN 8.5, 16.6).
+func (self *userTeam4Narrow) confirmLaptop(ctx context.Context, t testing.TB) {
+	t.Helper()
+	phone, laptop := self.benPhone.Sidecar(), self.benLaptop.Binding
+	anchor, err := phone.LogAnchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := sidecar.SafetyNumber(anchor.GenesisSha256, bridge.SigningKeyHash(laptop.IdentityPublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warning *sidecar.SidecarApprovalItem
+	awaitPassiveVaultT3(t, ctx, "the warning of Ben's laptop on his phone", func(context.Context) (bool, error) {
+		items, err := phone.PendingApprovals()
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			if item.Kind == sidecar.SidecarApprovalAdmissionAlarm && item.SidecarId != nil && *item.SidecarId == laptop.SidecarId {
+				warning = item
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if warning.SafetyNumber != number {
+		t.Fatalf("Ben's phone shows %q for his laptop, whose number is %q", warning.SafetyNumber, number)
+	}
+	if err := phone.DecideApproval(ctx, warning.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("Ben confirms his laptop on his phone: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "Ben's word for his laptop at Ana's device", func(ctx context.Context) (bool, error) {
+		if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
+			return false, err
+		}
+		acl, err := self.ana.Follower().Client().State().Acl()
+		return err == nil && acl.ConsentedFor(laptop.SidecarId, self.ben.MemberId), err
+	})
+}
+
+// Ben lets the command in terminal read the team's members: he approves it at the page it names, signed in there as
+// himself, once he typed his terminal's code and the page shows the other one.
+func (self *userTeam4Narrow) letReadMembers(ctx context.Context, t testing.TB, terminal *userVariantTerminal) {
+	t.Helper()
+	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
+	self.base.consentCommand(ctx, t, "ben's laptop", terminal, signIn, "/network/members")
 }
 
 // Leaves a file of rules on Ben's laptop, and returns its path.
@@ -1285,20 +1323,21 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	userRecoveryWait(ctx, t, "Ana's proposal on Ben's laptop", func() (bool, error) {
 		return strings.Contains(self.benLaptop.Terminal(ctx, t, "approve").Finish(), proposalId), nil
 	})
+	// ur names whom the change is about by the team's member list, which Ben lets it read
 	approving := self.benLaptop.Terminal(ctx, t, "approve", proposalId)
+	self.letReadMembers(ctx, t, approving)
 	words := approving.Await("[y/N] ")
 	// or api's answer to Ben's signature is lost: his terminal says so, and Fay is no admin all the same
-	done, lost := "proposal "+proposalId+": approved at entry ", func() {}
+	done, lost := "Signed. In force from ", func() {}
 	if qualification.falls() {
-		done = "signed: the network's answer was lost, so the same statement is sent again until it lands"
+		done = "Signed. The network's answer was lost, so the same signature is sent again until it lands."
 		lost = qualification.put(t, self.world, userLostStatement(self.benLaptop.Binding.ClientId))
 	}
 	approving.Answer("yes")
 	words += approving.Finish()
 	lost()
-	if !strings.Contains(words, fmt.Sprintf("member %s from admin to member", self.fay.MemberId)) ||
-		!strings.Contains(words, "signed so far by "+self.team.Owner.MemberId.String()+": 1 of the 2 it takes") ||
-		!strings.Contains(words, done) {
+	if !strings.Contains(words, fmt.Sprintf("member %s: Admin now, Member then", self.fay.MemberId)) || !strings.Contains(words, "1 of 2 signatures, by ") ||
+		!strings.Contains(words, "member "+self.team.Owner.MemberId.String()+". It ends ") || !strings.Contains(words, done) {
 		t.Fatalf("ur approve of Ana's proposal: %q", words)
 	}
 	self.closing.Screens().Showed("ben's laptop", "ur approve", words)
@@ -1343,12 +1382,14 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	self.closing.Effects().Refused(userTeam4SavedEffect, "fay opens it again")
 
 	// A role outside the admin set takes one admin's signature. Ben gives it to Fay at his laptop.
+	// ur says whose rights grow by the team's member list, which Ben lets it read.
 	making := self.benLaptop.Terminal(ctx, t, "admin", "members", "role", self.fay.MemberId.String(), "auditor")
+	self.letReadMembers(ctx, t, making)
 	made := making.Await("[y/N] ")
 	making.Answer("yes")
 	made += making.Finish()
-	if !strings.Contains(made, fmt.Sprintf("change member %s from member to auditor", self.fay.MemberId)) ||
-		!strings.Contains(made, fmt.Sprintf("member %s is auditor, at entry ", self.fay.MemberId)) {
+	if !strings.Contains(made, fmt.Sprintf("%s, member %s: Member now, Auditor then", self.fay.Email, self.fay.MemberId)) ||
+		!strings.Contains(made, "Signed. In force from ") {
 		t.Fatalf("ur admin members role: %q", made)
 	}
 	self.closing.Screens().Showed("ben's laptop", "ur admin members role", made)

@@ -88,7 +88,7 @@ type web6Publisher struct {
 	leaf       []byte
 }
 
-// A host is suspended and comes back, an alias is released for good, and a lost name is reclaimed.
+// A host is suspended and comes back, an alias is released, taken back and released again, and a lost name is reclaimed.
 func TestE2eUserWeb6Names(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-6", userVariantHosted)
 	closing := newCaseClose(t, "WEB-6", defaultPebbleCaseCloseSettings("WEB-6"))
@@ -328,6 +328,15 @@ func (self *web6NamesWorld) releaseAlias(ctx context.Context, t testing.TB) {
 	closed()
 	self.awaitSerial(ctx, t, before+1)
 	self.call(ctx, t, self.kai, sidecar.NetworkDnsAliasClaimPath, &sidecar.DnsAliasClaimRequest{Name: name}, http.StatusConflict, nil)
+	releasedAgain := func(end *time.Time) {
+		t.Helper()
+		var again sidecar.DnsAliasAnswer
+		self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasReleasePath, &sidecar.DnsAliasReleaseRequest{Name: name}, http.StatusOK, &again)
+		if again.State != sidecar.DnsAliasStateRetiring || again.TombstoneTime == nil || !again.TombstoneTime.Equal(*end) {
+			t.Fatalf("a repeated release of %s answered %+v, not its end %v", full, again, end)
+		}
+	}
+	releasedAgain(released.TombstoneTime)
 
 	before = self.serial
 	var back sidecar.DnsAliasAnswer
@@ -340,17 +349,14 @@ func (self *web6NamesWorld) releaseAlias(ctx context.Context, t testing.TB) {
 	self.call(ctx, t, self.kai, sidecar.NetworkDnsAliasClaimPath, &sidecar.DnsAliasClaimRequest{Name: name}, http.StatusConflict, nil)
 
 	before = self.serial
-	var last, again sidecar.DnsAliasAnswer
+	var last sidecar.DnsAliasAnswer
 	self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasReleasePath, &sidecar.DnsAliasReleaseRequest{Name: name}, http.StatusOK, &last)
 	if last.State != sidecar.DnsAliasStateRetiring || last.TombstoneTime == nil || !released.TombstoneTime.Before(*last.TombstoneTime) {
 		t.Fatalf("Dana's next release of %s: %+v, after one that ended at %v", full, last, released.TombstoneTime)
 	}
 	closed()
 	self.awaitSerial(ctx, t, before+1)
-	self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasReleasePath, &sidecar.DnsAliasReleaseRequest{Name: name}, http.StatusOK, &again)
-	if again.State != sidecar.DnsAliasStateRetiring || again.TombstoneTime == nil || !again.TombstoneTime.Equal(*last.TombstoneTime) {
-		t.Fatalf("a repeated release of %s answered %+v, not its end %v", full, again, last.TombstoneTime)
-	}
+	releasedAgain(last.TombstoneTime)
 	t.Logf("released, %s lets no authority issue for it and Kai can't claim it; Dana took it back and released it again, its end standing at %v", full, last.TombstoneTime)
 }
 

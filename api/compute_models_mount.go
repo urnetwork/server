@@ -16,6 +16,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -29,19 +30,32 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// The model files of this process's config, asked at each request.
+// The model files of this process's config, asked at each request, and beside them the skill library's
+// (skill_pack_mount.go), which the same downloader takes.
 type computeModelConfigStore struct{}
 
 func (self computeModelConfigStore) IndexSha256(ctx context.Context, sha256 string) (string, error) {
-	return server.ConfigComputeModelStore().IndexSha256(ctx, sha256)
+	indexSha256, err := server.ConfigComputeModelStore().IndexSha256(ctx, sha256)
+	if errors.Is(err, handler.ErrComputeModelObjectAbsent) {
+		return skillPackOrigin.IndexSha256(ctx, sha256)
+	}
+	return indexSha256, err
 }
 
 func (self computeModelConfigStore) OpenIndex(ctx context.Context, sha256 string) (io.ReadCloser, error) {
-	return server.ConfigComputeModelStore().OpenIndex(ctx, sha256)
+	reader, err := server.ConfigComputeModelStore().OpenIndex(ctx, sha256)
+	if errors.Is(err, handler.ErrComputeModelObjectAbsent) {
+		return skillPackOrigin.OpenIndex(ctx, sha256)
+	}
+	return reader, err
 }
 
 func (self computeModelConfigStore) OpenChunk(ctx context.Context, sha256 string, n int) (io.ReadCloser, error) {
-	return server.ConfigComputeModelStore().OpenChunk(ctx, sha256, n)
+	reader, err := server.ConfigComputeModelStore().OpenChunk(ctx, sha256, n)
+	if errors.Is(err, handler.ErrComputeModelObjectAbsent) {
+		return skillPackOrigin.OpenChunk(ctx, sha256, n)
+	}
+	return reader, err
 }
 
 // Counts a model route's request against its caller's address. Tests replace it.

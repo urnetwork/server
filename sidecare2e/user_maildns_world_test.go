@@ -370,12 +370,6 @@ func (self maildnsSetRecords) with(records maildnsSetRecords) maildnsSetRecords 
 	return all
 }
 
-// The TLSA that these records hold for the mail host of apex.
-func (self maildnsSetRecords) tlsaOf(apex string) maildnsSetRecords {
-	key := "_25._tcp.mx." + apex + " TLSA"
-	return maildnsSetRecords{key: self[key]}
-}
-
 // The name and the type a key stands for.
 func maildnsSetKey(key string) (owner string, rrtype uint16) {
 	owner, name, _ := strings.Cut(key, " ")
@@ -873,10 +867,13 @@ func (self *maildnsSetNetwork) screen(ctx context.Context, t testing.TB, what st
 		t.Fatalf("%s: api lists no %s for %s", what, domain, self.name)
 	}
 	screen := &maildnsSetScreen{prompt: answer.Domains[index].Prompt, states: map[string]string{}, have: map[string]string{}}
-	plain := map[string]string{}
+	plain, wanted := map[string]string{}, map[string][]string{}
 	for _, record := range answer.Domains[index].Records {
 		key := record.Owner + " " + record.Type
 		plain[key] = record.State
+		if values := strings.FieldsFunc(record.Want, func(r rune) bool { return r == '\n' }); len(values) != 0 {
+			wanted[key] = append(wanted[key], values...)
+		}
 		screen.states[key], screen.have[key] = strings.TrimSpace(record.State+" "+record.Reason), record.Have
 	}
 	if self.phone != nil {
@@ -890,38 +887,56 @@ func (self *maildnsSetNetwork) screen(ctx context.Context, t testing.TB, what st
 		}
 	}
 	if self.cli != nil {
-		prompt, states := self.cliRecords(ctx, t, domain)
+		prompt, states, values := self.cliRecords(ctx, t, domain)
 		if prompt != screen.prompt || !maps.Equal(states, plain) {
 			t.Errorf("%s: ur mail records shows %s as %q %v, and api answers\n%s", what, domain, prompt, states, screen)
+		}
+		if !maps.EqualFunc(values, wanted, slices.Equal) {
+			t.Errorf("%s: ur mail records has %s's owner set %q, and api wants %q", what, domain, values, wanted)
 		}
 	}
 	return screen
 }
 
-// domain as ur mail records prints it on the laptop: its prompt, and each record's state by "owner TYPE".
-func (self *maildnsSetNetwork) cliRecords(ctx context.Context, t testing.TB, domain string) (prompt string, states map[string]string) {
+// domain as ur mail records prints it on the laptop: its prompt, and by "owner TYPE" each record's state and the values
+// to set, a line each.
+func (self *maildnsSetNetwork) cliRecords(ctx context.Context, t testing.TB, domain string) (prompt string, states map[string]string, values map[string][]string) {
 	t.Helper()
 	output, err := self.cli.command(ctx, self.cli.executable, "mail", "records").CombinedOutput()
 	if err != nil {
 		t.Fatalf("ur mail records: %v\n%s", err, output)
 	}
-	states = map[string]string{}
+	states, values = map[string]string{}, map[string][]string{}
 	listed := false
 	for line := range strings.Lines(string(output)) {
-		fields := strings.Fields(line)
 		if !strings.HasPrefix(line, "  ") {
+			fields := strings.Fields(line)
 			listed = len(fields) == 2 && fields[0] == domain
 			if listed {
 				prompt = fields[1]
 			}
 			continue
 		}
-		// a record's line has its value to set after its state; what is found there instead stands deeper
-		if listed && !strings.HasPrefix(line, "   ") && 3 <= len(fields) {
-			states[fields[0]+" "+fields[1]] = fields[2]
+		if name, state, value, ok := userMailRecordLine(line); listed && ok {
+			states[name] = state
+			if value != "" {
+				values[name] = append(values[name], value)
+			}
 		}
 	}
-	return prompt, states
+	return prompt, states, values
+}
+
+// A line of `ur mail records` for one value that a record needs: "owner TYPE", the record's state, and the value, "" for
+// a record that needs none. Not ok for what is there instead, which stands further in.
+func userMailRecordLine(line string) (name string, state string, value string, ok bool) {
+	line, indented := strings.CutPrefix(strings.TrimRight(line, "\n"), "  ")
+	if !indented || strings.HasPrefix(line, " ") {
+		return "", "", "", false
+	}
+	name, rest, ok := strings.Cut(line, "  ")
+	state, value, _ = strings.Cut(rest, "  ")
+	return name, state, value, ok && len(strings.Fields(name)) == 2
 }
 
 // Holds domain's screen to prompt and to exactly the records of want, each by "owner TYPE" with its state and reason.
@@ -1020,13 +1035,25 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 }
 
 // What answers with mail off at the names that mail on alone writes: the wildcard's SPF where a TXT is asked, and
-// nothing for a key. Their addresses are the edge's, as every name's of the zone.
+// nothing for a key, unless mail was on before (maildnsSetKept). Their addresses are the edge's, as every name's of the zone.
 func maildnsSetGone(apex string) maildnsSetRecords {
 	none := maildnsSetTxt("v=spf1 -all")
 	return maildnsSetRecords{
 		"_smtp._tls." + apex + " TXT": none, "_mta-sts." + apex + " TXT": none, "selector._domainkey." + apex + " TXT": none,
 		"_25._tcp.mx." + apex + " TLSA": {}, "b." + apex + " MX": {"0 ."}, "b." + apex + " TXT": none,
 	}
+}
+
+// What on's records keep once mail is off again (DESIGN sections 12.7, 15.6; owner decision 1166): the keys that the
+// network's devices published, their TLSA and their DKIM selectors, for mail on its way and for mail turned on again.
+func maildnsSetKept(on maildnsSetRecords) maildnsSetRecords {
+	kept := maildnsSetRecords{}
+	for key, values := range on {
+		if strings.HasSuffix(key, " TLSA") || strings.Contains(key, "._domainkey.") {
+			kept[key] = values
+		}
+	}
+	return kept
 }
 
 // Changes the network's own row at owner outside the product's writers, as a wrong hand at the database would: the

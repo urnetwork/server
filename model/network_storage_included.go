@@ -44,6 +44,16 @@ import (
 type NetworkStorageIncludedSettings struct {
 	// What a network stores with us without credit while no plan of it runs. The amounts of the plans are pro.yml's.
 	NoPlanByteCount int64
+	// What a stored gigabyte costs and for how long its price is set aside: the compute ledger's settings, which the hourly
+	// charge and the reserve run with. nil takes the ledger's defaults.
+	Ledger *sidecarmodel.ComputeLedgerSettings
+}
+
+func (self *NetworkStorageIncludedSettings) ledger() *sidecarmodel.ComputeLedgerSettings {
+	if self.Ledger == nil {
+		return sidecarmodel.DefaultComputeLedgerSettings()
+	}
+	return self.Ledger
 }
 
 func DefaultNetworkStorageIncludedSettings() *NetworkStorageIncludedSettings {
@@ -58,7 +68,7 @@ var networkStorageIncludedSettings = DefaultNetworkStorageIncludedSettings()
 // restore function. For tests: with 0 and 0 every byte is paid from the credit, as the charge's own tests count them.
 func Testing_SetNetworkStorageIncluded(byteCount int64, noPlanByteCount int64) func() {
 	prevSettings := networkStorageIncludedSettings
-	networkStorageIncludedSettings = &NetworkStorageIncludedSettings{NoPlanByteCount: noPlanByteCount}
+	networkStorageIncludedSettings = &NetworkStorageIncludedSettings{NoPlanByteCount: noPlanByteCount, Ledger: prevSettings.Ledger}
 	team := &Pro().Team
 	prevSeatQuotas := team.SeatQuotas
 	if !team.SeatQuota(quotaStorageLimitKey) {
@@ -76,20 +86,13 @@ func Testing_SetNetworkStorageIncluded(byteCount int64, noPlanByteCount int64) f
 	}
 }
 
-// What storage costs, as the hourly charge has it.
-var networkStorageLedgerSettings = sidecarmodel.DefaultComputeLedgerSettings
-
-// Has a GB of storage be gbByteCount bytes wherever a network's credit is measured against what it stores, returning a
-// restore function. For tests that store a few MB as so many GB, whose charge counts them so too.
-func Testing_SetNetworkStorageGb(gbByteCount int64) func() {
-	prev := networkStorageLedgerSettings
-	networkStorageLedgerSettings = func() *sidecarmodel.ComputeLedgerSettings {
-		ledger := prev()
-		ledger.StorageGbByteCount = gbByteCount
-		return ledger
-	}
+// Has what is refused and shown of a network's storage priced by ledger, returning a restore function. For tests whose
+// ledger's settings aren't the defaults, so that the refusal and the reserve count alike.
+func Testing_SetNetworkStorageLedger(ledger *sidecarmodel.ComputeLedgerSettings) func() {
+	prevSettings := networkStorageIncludedSettings
+	networkStorageIncludedSettings = &NetworkStorageIncludedSettings{NoPlanByteCount: prevSettings.NoPlanByteCount, Ledger: ledger}
 	return func() {
-		networkStorageLedgerSettings = prev
+		networkStorageIncludedSettings = prevSettings
 	}
 }
 
@@ -288,7 +291,7 @@ func ReadNetworkStorageCredit(ctx context.Context, networkId server.Id, addByteC
 	if addByteCount < 0 || seatCount < 0 {
 		return nil, fmt.Errorf("network storage credit: %d more bytes for %d seats", addByteCount, seatCount)
 	}
-	ledger := networkStorageLedgerSettings()
+	ledger := networkStorageIncludedSettings.ledger()
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			credit = &NetworkStorageCredit{}
@@ -361,7 +364,7 @@ func ReadNetworkStorageBundle(ctx context.Context, networkId server.Id) (bundle 
 			return
 		}
 		read.HeldByteCount = max(0, read.HeldByteCount)
-		ledger := networkStorageLedgerSettings()
+		ledger := networkStorageIncludedSettings.ledger()
 		read.MonthNanoUsd = ledger.StorageNanoUsd(read.IncludedByteCount, ledger.StorageMonthTime)
 		bundle = read
 	}); r != nil {
@@ -469,7 +472,7 @@ func getQuotaStorageUnpaid(ctx context.Context) map[server.Id]*sidecar.QuotaRefu
 		return nil
 	}
 	settings := networkQuotaStateSettings
-	ledger := networkStorageLedgerSettings()
+	ledger := networkStorageIncludedSettings.ledger()
 	refusals := map[server.Id]*sidecar.QuotaRefusal{}
 	var after *server.Id
 	for {

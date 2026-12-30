@@ -89,15 +89,20 @@ func SupportedScopes() []string {
 }
 
 // The scopes the mcp resource server advertises: those of the tools it lists
-// (mcp/tools.go), since a client asks its user for every one of them.
-// `offline_access` is deliberately absent. A tool whose scope isn't here names
-// it in its answer, and the client signs in again for it. Those the process's
-// mcp scope settings retire are left out.
+// (mcp/tools.go) and no other, since a client asks its user for every one of
+// them. So `mcp:enclave` is one exactly while the catalog is listed, and with it
+// the enclave's tools (McpCatalogListed; sidecar DESIGN-MCP.md §51.4).
+// `offline_access` is deliberately absent. Those the process's mcp scope
+// settings retire are left out.
 func McpResourceScopes() []string {
-	return CurrentMcpScopeSettings().LiveScopes([]string{
+	scopes := []string{
 		ScopeMcpRead,
 		ScopeMcpFetch,
-	})
+	}
+	if McpCatalogListed() {
+		scopes = append(scopes, ScopeMcpEnclave)
+	}
+	return CurrentMcpScopeSettings().LiveScopes(scopes)
 }
 
 type signerKeyConfig struct {

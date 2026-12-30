@@ -36,7 +36,8 @@ package controller
 //
 //	payment_intent.succeeded of a top-up   its lot credited once and counted among threshold's day and month
 //	                                       (sidecar/controller's ComputeTopUpCredit), whichever of it and the job comes
-//	                                       first; a closed account's refunded
+//	                                       first; a closed account's refunded. One whose payment went back before its
+//	                                       lot stood is reversed now (lotWentBackBefore)
 //	payment_intent.* else of a top-up      acknowledged: the job records a top-up's failures from its own answer
 //	checkout.session.completed of a tier   the subscription recorded, monthly on (ComputeMonthlySubscribed); then the
 //	                                       network's Pro subscriptions on Stripe cancelled at once with Stripe's
@@ -52,8 +53,11 @@ package controller
 //	                                       (ComputeTierGrantPro), and the end of the Pro the tier replaced
 //	                                       (endReplacedPro); a closed account's refunded and its tier cancelled. One of a
 //	                                       subscription that has ended by then credits what it paid and records no plan,
-//	                                       which nothing would end again. One of nothing, for the days a plan's
-//	                                       next bill was moved by (compute_plan_stores.go), acknowledged: it sold no month
+//	                                       which nothing would end again. One whose payment went back before it was
+//	                                       credited, a month's or an upgrade's, is reversed at once, as its refund's or
+//	                                       its dispute's own event would have (lotWentBackBefore). One of nothing, for
+//	                                       the days a plan's next bill was moved by (compute_plan_stores.go),
+//	                                       acknowledged: it sold no month
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
 //	                                       (ComputeMonthlyPaymentFailed), or as Stripe holds it now, since a late one
 //	                                       may be paid; Stripe's billing retry follows. A move its card did not pay,
@@ -1262,10 +1266,11 @@ func (self *ComputeServerStripe) topUpSucceeded(ctx context.Context, intentId st
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		return self.refundClosed(ctx, client, intent.ID)
 	}
-	if err == nil {
-		computeStripeSetBilledRegion(ctx, renewal.networkId, intent)
+	if err != nil {
+		return err
 	}
-	return err
+	computeStripeSetBilledRegion(ctx, renewal.networkId, intent)
+	return self.lotWentBackBefore(ctx, client, intent.ID)
 }
 
 // Whether subscriptionId has ended at Stripe for good. An event of it that comes late, or a second time, would put it in
@@ -1797,10 +1802,21 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		return err
 	}
 	computeStripeSetBilledRegion(ctx, renewal.networkId, paid)
+	// last, once all that the invoice brings stands: its payment may have gone back before, and then takes with it what
+	// its own event would have. What credit paid took nothing that could go back
+	wentBack := func() error {
+		if paid == nil {
+			return nil
+		}
+		return self.lotWentBackBefore(ctx, client, paymentRef)
+	}
 	// the period's Pro, after its grant, once by the invoice's id; an upgrade's invoice keeps the period its renewal
 	// granted, which already holds Pro
 	if upgrade {
-		return self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId)
+		if err := self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId); err != nil {
+			return err
+		}
+		return wentBack()
 	}
 	_, err = ComputeTierGrantPro(ctx, self.deps.TierPro, &ComputeTierProPeriod{
 		NetworkId: renewal.networkId, Tier: renewal.tier, StartTime: periodStart, PaidEndTime: periodEnd,
@@ -1815,7 +1831,10 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	if err := self.tierUpdated(ctx, subscriptionId); err != nil {
 		return err
 	}
-	return self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId)
+	if err := self.tierEndedMeanwhile(ctx, renewal.networkId, subscriptionId); err != nil {
+		return err
+	}
+	return wentBack()
 }
 
 // What an upgrade's prorated invoice credits: the two tiers' difference for the part of the month, ending periodEnd,

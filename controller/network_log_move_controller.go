@@ -16,7 +16,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -64,9 +63,20 @@ type NetworkConfigAdoptResult struct {
 }
 
 type NetworkLogMoveDevice struct {
-	ClientId          server.Id `json:"client_id"`
-	SidecarId         server.Id `json:"sidecar_id"`
-	IdentityKeySha256 []byte    `json:"identity_key_sha256"`
+	ClientId  server.Id `json:"client_id"`
+	SidecarId server.Id `json:"sidecar_id"`
+	// Its identity key's hash as a log's row holds it (bridge.SigningKeyHash): the device that moves the log compares the
+	// two, and takes one whose key is another for a device that nobody let in.
+	IdentityKeySha256 []byte `json:"identity_key_sha256"`
+}
+
+func listedNetworkLogMoveDevice(device *model.NetworkLogDevice) *NetworkLogMoveDevice {
+	identityKeySha256 := bridge.SigningKeyHash(device.IdentityPublicKey)
+	return &NetworkLogMoveDevice{
+		ClientId:          device.ClientId,
+		SidecarId:         device.SidecarId,
+		IdentityKeySha256: identityKeySha256[:],
+	}
 }
 
 func networkLogMoveUnavailable(err error) error {
@@ -187,12 +197,7 @@ func networkLogMoveCheck(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 		return nil, networkLogMoveUnavailable(err)
 	}
 	for _, device := range devices {
-		identityKeySha256 := sha256.Sum256(device.IdentityPublicKey)
-		result.Devices = append(result.Devices, &NetworkLogMoveDevice{
-			ClientId:          device.ClientId,
-			SidecarId:         device.SidecarId,
-			IdentityKeySha256: identityKeySha256[:],
-		})
+		result.Devices = append(result.Devices, listedNetworkLogMoveDevice(device))
 	}
 	credit, err := model.ReadNetworkStorageCredit(ctx, networkId, args.ByteCount, args.SeatCount)
 	if err != nil {

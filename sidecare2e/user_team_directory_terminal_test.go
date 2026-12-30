@@ -2,7 +2,8 @@
 
 // TEAM-6 at the terminals. Ana and Ben each have the stock `ur` alone: she names her repo in the team's directory, he
 // finds it and asks to read it and to write it, and she lets him read and declines the rest. What a person wrote is shown
-// on a terminal and withheld from a pipe, which may feed an agent.
+// on a terminal and withheld from a pipe, which may feed an agent. Her runs stay hers: a stock `ur` announces none that
+// nobody showed (TestE2eUserTeam6 has the runs of a team whose devices do).
 //
 // A daemon reads the directory at most every 30 seconds (SidecarDirectorySettings.ViewCoalesce), so the case asks for
 // what one read can bring at once.
@@ -146,11 +147,13 @@ func (self *userTeam6Terminals) open(ctx context.Context, t testing.TB, base *us
 	}
 }
 
-// `ur directory arguments` at native's terminal, answered yes at question. Answers its last words.
-func (self *userTeam6Terminals) confirm(ctx context.Context, t testing.TB, native *userVariantNative, question string, arguments ...string) string {
+// `ur directory arguments` at native's terminal, answered yes once it says all of question. Answers its last words.
+func (self *userTeam6Terminals) confirm(ctx context.Context, t testing.TB, native *userVariantNative, question []string, arguments ...string) string {
 	t.Helper()
 	command := native.Terminal(ctx, t, append([]string{"directory"}, arguments...)...)
-	command.Await(question)
+	for _, line := range question {
+		command.Await(line)
+	}
 	command.Await("[y/N] ")
 	command.Answer("yes")
 	return command.Finish()
@@ -208,7 +211,7 @@ func (self *userTeam6Terminals) announce(ctx context.Context, t testing.TB) {
 	t.Helper()
 	repo := "repo " + self.repoId.String()
 	self.shows(ctx, t, self.anaTerminal, []string{"no announcement shows"}, "ls", "--kind=repo")
-	words := self.confirm(ctx, t, self.anaTerminal, "Announce "+repo+" in the team directory, its name and description to every member and agent?",
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Announce " + repo + " in the team directory, its name and description to every member and agent?"},
 		"announce", "repo", self.repoId.String(), "--description="+userTeam6TerminalAbout, "--topics=tides,harbor", "--requests=open")
 	if !strings.Contains(words, repo+" is announced") {
 		t.Fatalf("Ana's ur directory announce: %s", words)
@@ -223,7 +226,7 @@ func (self *userTeam6Terminals) announce(ctx context.Context, t testing.TB) {
 func (self *userTeam6Terminals) request(ctx context.Context, t testing.TB, role string) sidecar.Id {
 	t.Helper()
 	target := "repo:" + self.repoId.String()
-	words := self.confirm(ctx, t, self.benTerminal, "File a request for access to "+target+", signed as your own?",
+	words := self.confirm(ctx, t, self.benTerminal, []string{"File a request for access to " + target + ", signed as your own?"},
 		"request", target, "--role="+role, "--reason="+userTeam6TerminalReason)
 	_, rest, _ := strings.Cut(words, "request ")
 	id, pending, _ := strings.Cut(rest, ": ")
@@ -247,9 +250,14 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 	self.shows(ctx, t, self.anaTerminal, []string{readId + " pending", writeId + " pending", fmt.Sprintf("untrusted reason: %q", userTeam6TerminalReason)}, incoming...)
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
+	// what Ana reads before each yes: who asks for what and on which device, and Ben's words as his
+	decides := func(requestId string, role string) []string {
+		return []string{fmt.Sprintf("Request %s: member ", requestId), self.benId.String(), " on sidecar ", self.benTerminal.Binding.SidecarId.String(),
+			fmt.Sprintf(" asks for %s access to repo:%s", role, self.repoId), fmt.Sprintf("Their words: %q", userTeam6TerminalReason)}
+	}
 	// a chaos run loses api's answer to the grant she signs, or evs's to the push of her no: neither is done twice
 	granting := qualification.disturb(t, self.world, userLostStatement(self.anaTerminal.Binding.ClientId))
-	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Approve request %s?", readId), "approve", readId)
+	self.confirm(ctx, t, self.anaTerminal, append(decides(readId, "reader"), "A yes gives it to all their devices, until it is taken back.", "Approve it?"), "approve", readId)
 	granting()
 	// her one yes grants Ben once, on all his devices as he asked in person, and her no nothing: the network's log says so
 	self.closing.Effects().Did(userTeam6ReadEffect, self.benId.String()+" reader")
@@ -261,7 +269,7 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 		t.Fatalf("the team's directories are %v: %v", directoryIds, err)
 	}
 	denying := qualification.disturb(t, self.world, userLostPushBy(self.anaTerminal.Binding.ClientId, directoryIds[0]))
-	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
+	self.confirm(ctx, t, self.anaTerminal, append(decides(writeId, "writer"), "Deny it?"), "deny", writeId, "--note="+userTeam6TerminalNote)
 	denying()
 
 	self.shows(ctx, t, self.benTerminal, []string{readId + " approved", writeId + " denied", fmt.Sprintf("untrusted note: %q", userTeam6TerminalNote)},
@@ -391,31 +399,40 @@ func (self *userTeam6Terminals) endSessions(t testing.TB) {
 	self.sessions = nil
 }
 
-// Ben's directory lists a run of Ana's for each of shown's projects, and none for hidden's.
-func (self *userTeam6Terminals) runsOf(ctx context.Context, t testing.TB, shown []string, hidden []string) {
+// Ana's computer leaves Ben's directory, or her repo's name does. What her terminal announced before either stands in the
+// directory by then.
+func (self *userTeam6Terminals) leaves(ctx context.Context, t testing.TB, what string, kind string, gone ...string) {
 	t.Helper()
-	self.until(ctx, t, fmt.Sprintf("Ben's directory to list Ana's runs in %q and none in %q", shown, hidden), func() error {
-		words := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind=run", "--active").Finish()
-		for _, project := range shown {
-			if !strings.Contains(words, project) {
-				return fmt.Errorf("it does not list %s:\n%s", project, words)
-			}
-		}
-		for _, project := range hidden {
-			if strings.Contains(words, project) {
-				return fmt.Errorf("it lists %s:\n%s", project, words)
-			}
+	self.until(ctx, t, what+" to leave Ben's directory", func() error {
+		words := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind="+kind).Finish()
+		if slices.ContainsFunc(gone, func(each string) bool { return strings.Contains(words, each) }) {
+			return fmt.Errorf("it shows:\n%s", words)
 		}
 		return nil
 	})
 }
 
-// Each session of Ana's is announced until she opts out: for one project at her terminal, which takes its running session
-// back at once, then for every project on her other computer, which her terminal then follows. A project she turns on
-// again is announced alone.
-func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
+// How long a run that starts under auto takes to its announcement, where it is announced.
+func awaitUserTeam6Announced(ctx context.Context, t testing.TB) {
+	t.Helper()
+	delay := time.NewTimer(2 * sidecar.DefaultDirectoryRunsSettings().StartDelay)
+	defer delay.Stop()
+	select {
+	case <-ctx.Done():
+		t.Fatalf("waiting for a run's announcement to be due: %v", ctx.Err())
+	case <-delay.C:
+	}
+}
+
+// Ana starts Claude Code in two projects and takes her computer out of the directory, then chooses what her runs may
+// announce and takes back the name of her repo. No release announces a run that nobody showed
+// (SidecarDirectorySettings.AnnounceUnasked), so Ben never finds one, under the default and under her own yes to auto.
+// Her choices stand for the day they are: off for one project at her terminal, for every project on her other computer,
+// which her terminal then follows, and an agent of hers decides nothing for her other computers.
+func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const tides, moorings, ferries = "tide-notes", "mooring-notes", "ferry-notes"
+	const held = "runs are not announced to a team yet, whatever this value says"
 	defer self.endSessions(t)
 	root := t.TempDir()
 	folder := func(project string) string { return filepath.Join(root, project) }
@@ -424,39 +441,43 @@ func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
 			t.Fatal(err)
 		}
 	}
+	noRuns := func() {
+		t.Helper()
+		if words := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind=run").Finish(); !strings.Contains(words, "no announcement shows") {
+			t.Errorf("Ben's directory shows a run that nobody showed him:\n%s", words)
+		}
+	}
 	runs := func(wants string, project string, value ...string) {
 		t.Helper()
 		words := self.shows(ctx, t, self.anaTerminal, []string{wants}, slices.Concat([]string{"runs"}, value, []string{"--project=" + folder(project)})...)
-		if strings.Contains(words, "only this computer keeps the value") {
-			t.Errorf("Ana's other computers keep announcing %s:\n%s", project, words)
+		if strings.Contains(words, "only this computer keeps the value") || strings.Contains(words, held) {
+			t.Errorf("Ana's other computers do not keep her choice for %s:\n%s", project, words)
 		}
 	}
+	runs(": auto (", tides)
 	self.startSession(ctx, t, folder(tides), "tides-1")
-	self.runsOf(ctx, t, []string{tides}, nil)
-
-	// less is announced at once
-	runs(": off (", tides, "off")
-	self.runsOf(ctx, t, nil, []string{tides})
-	// the next session there starts before one elsewhere, whose announcement therefore comes after any of its own
-	self.startSession(ctx, t, folder(tides), "tides-2")
 	self.startSession(ctx, t, folder(moorings), "moorings-1")
-	self.runsOf(ctx, t, []string{moorings}, []string{tides})
+	awaitUserTeam6Announced(ctx, t)
+	self.shows(ctx, t, self.anaTerminal, []string{"worker item: off"}, "worker", "off")
+	self.leaves(ctx, t, "Ana's computer", "worker", "sidecar "+self.anaTerminal.Binding.SidecarId.String())
+	noRuns()
 
+	runs(": off (", tides, "off")
 	_, directory := userDayTeamRecord(ctx, t, self.ana)
 	if err := directory.SetRuns(ctx, "", sidecar.DirectoryRunClaimsOff); err != nil {
 		t.Fatalf("Ana opts out on her other computer: %v", err)
 	}
 	runs(": off ("+sidecar.SidecarClaimsSourceMember+")", ferries)
 
-	// more only on her yes, for this project alone
-	words := self.confirm(ctx, t, self.anaTerminal, "Announce this project's runs in the team directory under auto, wider than its off now?",
+	// more only on her yes, for this project alone, and she reads that nothing is announced under it yet
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Announce this project's runs in the team directory under auto, wider than its off now?"},
 		"runs", "auto", "--project="+folder(tides))
-	if !strings.Contains(words, ": auto (") || strings.Contains(words, "only this computer keeps the value") {
+	if !strings.Contains(words, ": auto (") || !strings.Contains(words, held) {
 		t.Errorf("Ana's ur directory runs auto: %s", words)
 	}
 	self.startSession(ctx, t, folder(ferries), "ferries-1")
-	session := self.startSession(ctx, t, folder(tides), "tides-3")
-	self.runsOf(ctx, t, []string{tides}, []string{ferries})
+	session := self.startSession(ctx, t, folder(tides), "tides-2")
+	awaitUserTeam6Announced(ctx, t)
 
 	// her agent may announce less here, and decides nothing for her other computers
 	kept := func() string {
@@ -481,29 +502,13 @@ func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
 	if after := kept(); after != before {
 		t.Errorf("Ana's agent changed what her computers announce from %s to %s", before, after)
 	}
-	self.runsOf(ctx, t, nil, []string{tides, ferries})
-}
 
-// Ana opts out of announcing her runs, takes her computer out of the directory and takes back the name of her repo. Ben
-// finds none of them any more.
-func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
-	t.Helper()
-	self.optOutRuns(ctx, t)
-
-	self.shows(ctx, t, self.anaTerminal, []string{"worker item: off"}, "worker", "off")
 	repo := "repo " + self.repoId.String()
-	words := self.confirm(ctx, t, self.anaTerminal, "Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?",
+	words = self.confirm(ctx, t, self.anaTerminal, []string{"Revoke " + repo + "'s announcement, so the directory stops naming it and its copies are erased?"},
 		"revoke", self.repoId.String())
 	if !strings.Contains(words, repo+": private marker version") {
 		t.Errorf("Ana's ur directory revoke: %s", words)
 	}
-	worker := "sidecar " + self.anaTerminal.Binding.SidecarId.String()
-	self.until(ctx, t, "Ana's computer and her repo's name to leave Ben's directory", func() error {
-		repos := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind=repo").Finish()
-		workers := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind=worker").Finish()
-		if strings.Contains(repos, userTeam6TerminalAbout) || strings.Contains(repos, "topics") || strings.Contains(workers, worker) {
-			return fmt.Errorf("it shows:\n%s%s", repos, workers)
-		}
-		return nil
-	})
+	self.leaves(ctx, t, "her repo's name", "repo", userTeam6TerminalAbout, "topics")
+	noRuns()
 }

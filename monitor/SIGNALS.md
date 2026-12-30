@@ -55187,8 +55187,7 @@ The metrics:
   and the kinds §33.1, §33.2 and §33.4 name beside their classes. Each kind
   the code raises has a rule, or its reason to have none in
   `signal_compute_alarm_kinds_test.go`: a gauge pages for it, or no process
-  installs what raises it (Partner P's dollar account, the search
-  reconciliation and volume review, the abuse hold's listener).
+  installs what raises it (Partner P's dollar account).
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
 `urnetwork_compute_refusals_total`, `urnetwork_compute_request_seconds`) and
@@ -55213,20 +55212,13 @@ Classes:
 - `compute-other-plan` **PAGE**: a store that has not turned another compute
   plan's renewal off, or moved the new plan's next bill past its paid days, in
   eight tries (`other_plan`; DESIGN-COMPUTE §48.6) within the alarm window.
-- `compute-suspend-missed` **PAGE** (`suspend_listener`, `abuse_hold_listener`):
-  the ledger suspended or resumed a network and its enclaves' side failed, as
-  where the broker fails to suspend a provider. A suspended network's enclaves may run on unpaid, or a
+- `compute-suspend-missed` **PAGE** (`suspend_listener`): the ledger suspended
+  or resumed a network and its enclaves' side failed, as where the broker fails
+  to suspend a provider. A suspended network's enclaves may run on unpaid, or a
   paying one's stay stopped. `compute_suspend`'s next pass tries a standing
   suspension again; a resumption waits for the account's next change. Read the
   log for the store that failed, and compare the network's enclave rows with
-  its account. After an abuse hold the kind is `abuse_hold_listener`: the
-  network's enclaves had not begun to stop within the act's wait. The compute
-  block goes on stopping them while the hold stands: run the hold's command
-  again, which waits for them again.
-- `compute-sales-unheard` **PAGE** (`sales_questions`): a broker started without
-  hearing the sellers' questions, so it opens no sale. Another broker still
-  answers; with none, nobody can buy compute credit. Repair the broker's Redis
-  and restart the broker.
+  its account.
 - `compute-notice-unowed` **PAGE** (`notice_unowed`): a billing notice, of a low
   balance, a suspension or a storage deletion, was owed in a process that
   started without its notifier. Nobody was told. Roll the process back, then
@@ -55235,14 +55227,25 @@ Classes:
 - `compute-abuse-hold-unprojected` **WARN** (`abuse_hold_projection`): an abuse
   hold is committed, and every broker reads it once the old projection expires.
   Check Redis, and run the hold's command again to project it now.
+- `compute-abuse-hold-enclaves` **WARN** (`abuse_hold_listener`): an abuse hold
+  is committed, and some of the network's enclaves had not begun to stop when
+  its command answered `failed`, ten seconds on (DESIGN-COMPUTE §17.2). The
+  compute block goes on stopping them while the hold stands. Read its log for
+  the provider that does not take the stop, and run the hold's command again
+  until it answers `stopped`.
+- `compute-sales-unheard` **WARN** (`sales_questions`): a broker started without
+  its Redis subscription to the questions whether a network may buy compute
+  credit. Where no other broker answers, credit, compute plans and pay as you go
+  read "Not on sale right now" for everybody. The broker's log says why. It asks
+  for the subscription only at its start: repair Redis and restart it.
 - `compute-purchase-review` **WARN** (`purchase_flagged`, `purchase_refused`,
   `purchase_mismatch`, `purchase_refund_partial`, `purchase_dispute_won`,
   `purchase_card_detached`, `purchase_closed_refunded`, `paygo_setup_unused`): a
-  purchase of credit waits for a person. api's log names the kind. Settle a partial refund or a
-  dispute won with an adjustment, review a flagged store purchase or a refused
-  payer, and find what made a payment no checkout of ours made. A detached card,
-  a closed network's refund or a pay as you go setup that could not be used,
-  whose page says why, needs nothing more.
+  purchase of credit waits for a person. api's log names the kind. Settle a
+  partial refund or a dispute won with an adjustment, review a flagged store
+  purchase or a refused payer, and find what made a payment no checkout of ours
+  made. A detached card, a closed network's refund or a pay as you go setup that
+  could not be used, whose page says why, needs nothing more.
 - `compute-broker-route-fault` **WARN** (`refusal_code`, `hijack_route`,
   `stream_route`, `stream_deadline`): a broker route answered in a way its row
   does not allow. The request was refused whole. It is a fault of the release,
@@ -55322,11 +55325,12 @@ Classes:
   its `compute_direct_mismatch` row (§9.11): the network's own, which stands
   against its direct calls, or the provider's or no fault, which is dismissed.
   An amount past the call's reservation is §2.33's.
-- `compute-chutes-uncounted` **WARN** (`chutes_usage`): an answer from Chutes
-  came without its count, so the device got none of it and it cost nothing. One
-  app may ask for an answer that hides its count. Where every Chutes answer
-  fails, Chutes changed the form of its count: close the provider
-  (`sidecarctl compute provider gate`, result `fail`) until the broker reads it.
+- `compute-chutes-uncounted` **WARN** (`chutes_usage`): a Chutes answer came
+  without its count of tokens, so none of it went to the device and it costs
+  nothing. One alone can be an app's request that hides the count. Where many
+  come, Chutes changed the form of its count: compare a raw answer with what the
+  broker reads, and `sidecarctl compute provider suspend` it until the broker
+  reads it.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
@@ -55407,9 +55411,9 @@ Classes:
 - `compute-search-engine-closed` **WARN** (`search_engine_day_cap`,
   `search_engine_payee`): the signer closed one engine, at its own daily cap or
   because a sanctions list names its address; the other goes on.
-- `compute-search-volume-review` **WARN** (`search_volume_review`): a network
-  new to paying reached its search cap on each of its last days.
-  `sidecarctl compute search-review <env>` names the networks.
+- `compute-search-volume-review` **WARN** (`search_volume_review`): a network new
+  to paying reached its search cap on each of its last days. `sidecarctl compute
+  search-review <env>` names the networks.
 - `compute-search-payer-transfer`, `compute-search-nonce-unknown`,
   `compute-search-sanctions-record`, `compute-search-base-disagree`,
   `compute-search-row-retained` **PAGE**: each its alarm within the window.

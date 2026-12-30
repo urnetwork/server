@@ -28,19 +28,15 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/urnetwork/glog"
-
-	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/oauth"
 )
 
 //go:embed catalog.json
@@ -190,47 +186,17 @@ func (self *CatalogDocument) answerError(entry *CatalogEntry) *jsonrpc.Error {
 
 // ----- the gate -----
 
-type mcpConfigYaml struct {
-	Mcp struct {
-		// false lists no catalog (this file's doc)
-		Catalog *bool `yaml:"catalog"`
-	} `yaml:"mcp"`
-}
-
-var mcpCatalogListedConfig = sync.OnceValue(func() bool {
-	// OPTIONAL: absent, the catalog is listed. One that is there and doesn't
-	// read may be the brake, so it stops the list
-	resource, err := server.Config.SimpleResource("mcp.yml")
-	if err != nil {
-		return errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable)
-	}
-	var config mcpConfigYaml
-	if err := resource.UnmarshalYamlE(&config); err != nil {
-		glog.Errorf("[mcp]mcp.yml could not be parsed; the catalog is not listed. err = %s\n", err)
-		return false
-	}
-	return config.Mcp.Catalog == nil || *config.Mcp.Catalog
-})
-
-var mcpCatalogListedOverride atomic.Pointer[bool]
-
-// Whether the server lists the whole catalog (mcp.yml's `catalog`). The scopes
-// in oauth.McpResourceScopes are those of the tools listed without it: they
-// change together with this answer.
+// Whether the server lists the whole catalog (mcp.yml's `catalog`), with it the
+// enclave's tools. oauth has the answer, since the scopes the resource names
+// change together with it (oauth.McpResourceScopes).
 func McpCatalogListed() bool {
-	if listed := mcpCatalogListedOverride.Load(); listed != nil {
-		return *listed
-	}
-	return mcpCatalogListedConfig()
+	return oauth.McpCatalogListed()
 }
 
 // Makes McpCatalogListed answer listed until the returned function restores
 // it. Tests only; a server built before the call keeps its list.
 func Testing_SetMcpCatalogListed(listed bool) func() {
-	previous := mcpCatalogListedOverride.Swap(&listed)
-	return func() {
-		mcpCatalogListedOverride.Store(previous)
-	}
+	return oauth.Testing_SetMcpCatalogListed(listed)
 }
 
 // ----- control-plane handlers -----

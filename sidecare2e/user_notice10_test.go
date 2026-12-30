@@ -2,7 +2,7 @@
 
 // NOTICE-10 (QD-1725, QD-1762): what a person accepts about support is the whole text the policy's signers published, at
 // its version. The first version names the company that sorts the messages. The second replaces it whole, with the company
-// named in the same policy's list alone, and stops the next message until accepted.
+// named in the same policy's list and in its line alone, and stops the next message until accepted.
 
 package sidecare2e
 
@@ -170,10 +170,10 @@ func TestE2eUserNotice10(t *testing.T) {
 				t.Errorf("the second notice does not say that %s: %q", words, replaced)
 			}
 		}
-		// the authored words are generic about the model's provider; with a company on the signed list the notice names it,
-		// and the days it keeps what it reads (owner decision 1420)
+		// the authored words are generic about the model's provider; with a company on the signed list the notice names it
+		// once, in the line of its own that has the days it keeps what it reads (owner decision 1420)
 		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(second.summary, notice10Company) ||
-			!strings.Contains(replaced, notice10Company+" reads it and keeps it 0 days.") {
+			strings.Count(replaced, notice10Company) != 1 || !strings.Contains(replaced, notice10Company+" reads it and keeps it 0 days.") {
 			t.Errorf("the second notice does not name the company beside its generic words: %q", replaced)
 		}
 		requireNotice10Company(t, cleo)

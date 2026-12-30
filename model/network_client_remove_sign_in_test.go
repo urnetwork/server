@@ -410,12 +410,13 @@ func (self *testOwedLog) app(t testing.TB) *testSignedInApp {
 	return app
 }
 
+// The owner's removal of the device. One for a compromise says since when, as it has to (DESIGN.md section 7.9's cascade).
 func (self *testOwedLog) revoke(t testing.TB, device *testRemoveSignedDevice, reason bridge.SidecarRevokeReason) {
 	t.Helper()
 	header := self.world.Header()
 	revoke := &bridge.SidecarRevoke{Header: header, SidecarId: device.sidecarId.Bytes(), Reason: reason}
 	if reason == testReasonCompromise {
-		// used by somebody else from the tip on, as such a removal has to say
+		// used by somebody else from the tip on
 		revoke.SinceN = header.GetAt().GetVersion()
 	}
 	if _, err := self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, revoke)); err != nil {

@@ -523,8 +523,7 @@ func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB, qual
 	spareId := spare.SidecarId
 	expectUserStartGone(t, self.closing, "Ben's lost laptop", spare.ClientId.String())
 	self.team.Retire(self.benSpare)
-	revoking := self.benTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
-	revoking.AnswerOrdinaryRemoval()
+	revoking := self.benTerminal.Revoke(ctx, t, spareId.String(), time.Now())
 	revoking.Await("Revoke it?")
 	revoking.Await("[y/N] ")
 	// or api's answer to his signature is lost: his terminal posts it again, and the log has one event of it

@@ -66,6 +66,7 @@ func sidecarPendingMigrations() []any {
 		sidecarPlanEndNoticeMigrations(),
 		// the network names' group (db_migrations_network_names_pending.go)
 		networkNamesMigrations(),
+		missingCommandMigrations(),
 	)
 }
 
@@ -3156,5 +3157,26 @@ func servicesInquiryMigrations() []any {
 		`),
 		// the group's marker (ServicesInquiryLinked); it changes nothing
 		newCodeMigration(servicesInquiryMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The commands that scripts asked `ur bash` for and that it doesn't have (model/missing_command_model.go; sidecar
+// DESIGN-COMPUTE §61.4), by day: how often each was missing, and in how many reports. command_name is one from the
+// public list of known commands, or "other" for every name that isn't on it. No row says who reported, or when in the
+// day.
+func missingCommandMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE missing_command_tally (
+				tally_day date NOT NULL,
+				command_name text NOT NULL,
+				missing_count bigint NOT NULL,
+				report_count bigint NOT NULL,
+
+				PRIMARY KEY (tally_day, command_name)
+			)
+		`),
+		// the group's marker (MissingCommandLinked); it changes nothing
+		newCodeMigration(missingCommandMigrationId, func(ctx context.Context) {}),
 	}
 }

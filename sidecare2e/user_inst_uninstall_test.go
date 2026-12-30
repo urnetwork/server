@@ -126,12 +126,8 @@ func (self *userOffWorld) WriteNote(ctx context.Context, t testing.TB, privacy *
 // lists the computer by itself, once api names it among her devices.
 func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
-	// what ur login says after the line, since the address before it has a port of five digits too
-	_, shown, waits := strings.Cut(on.SignedIn, userVariantWaitsWords+"\n")
-	if !waits {
-		t.Fatalf("the %s's ur login does not say that it waits for an approval, and by which number:\n%s", on.Name, on.SignedIn)
-	}
-	item := self.dana.approve(ctx, t, userOffPhone, self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{userVariantNumber(t, shown)}})
+	number := userTerminalSafetyNumber(t, on.SignedIn, userTerminalWaits)
+	item := self.dana.approve(ctx, t, userOffPhone, self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
 	if item.SidecarId == nil || item.SidecarId.String() != on.Binding.SidecarId.String() {
 		t.Fatalf("the card with the %s's number is another device's: %v", on.Name, item.SidecarId)
 	}
@@ -300,7 +296,8 @@ var (
 	// The daemon writes its logs, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
 	// writes on in her vault, how far it has read each repo (§11.9's pins, and the reads beside them), which it is
 	// subscribed to, which it ends as it stops, and the map of a ref's names it is making, which it goes on with when it
-	// runs again (evs/epoch).
+	// runs again (evs/epoch). Each write goes first to the end of the network's log (DESIGN-COMPUTE §53.2), which
+	// userOffStateLook's appended holds.
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(gone|changed|new) log/ur\.log(\.[0-9])?$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
 		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|evs/reads|record/read)(/[0-9a-f-]+)?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
@@ -310,13 +307,13 @@ var (
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
 	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
-	// place, a spool it has sent, and a segment of a network's log, once every file that the segment wrote is on the disk
-	// itself, as at an orderly stop (state_network_log.go). The identity,
-	// the keys, the configuration and what Dana keeps never go, whichever program removes them.
-	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*|net/[0-9a-f-]+/log/[0-9]{20})$`)
-	userOffNetworkLog  = regexp.MustCompile(`/net/[0-9a-f-]+/log/[0-9]{20}$`)
-	// A change kept beside the file it changes, <file>.<number> (state_document.go). A daemon that stops writes the file
-	// whole and removes its changes, which only it may do and only where the file stands (userOffFolded).
+	// place, and a spool it has sent. The identity, the keys, the configuration and what Dana keeps never go, whichever
+	// program removes them.
+	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
+	// A segment of a network's log (state_network_log.go), and a change kept beside the file it changes, <file>.<number>
+	// (state_document.go). Only a daemon removes them, once their content stands elsewhere (userOffFolded; DESIGN-COMPUTE
+	// 53.2).
+	userOffNetworkLog = regexp.MustCompile(`/net/[0-9a-f-]+/log/[0-9]{20}$`)
 	userOffFileChange = regexp.MustCompile(`^(.*/net/[0-9a-f-]+/.+)\.[0-9]{20}$`)
 	// ur uninstall retires its records of the harnesses it left, and with the last one the port and the token that their
 	// telemetry reached this daemon by.
@@ -373,28 +370,19 @@ func (self *userOffStateLook) appended(on *userOffComputer, name string) bool {
 // network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
 // bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
 // a file a daemon removed, but for userOffDaemonDrops, a kept config head that newer ones replaced in after, the files
-// of <state> now, and a change of a file that stands there.
-func (self *userOffStateLook) daemonsWrote(on *userOffComputer, after map[string]string) *regexp.Regexp {
-	written, dropped := []string{}, []string{}
+// of <state> now, and what after holds in another file.
+func (self *userOffStateLook) daemonsWrote(t testing.TB, on *userOffComputer, after map[string]string) *regexp.Regexp {
+	t.Helper()
+	written, dropped, logged := []string{}, []string{}, userOffLogged(t, on)
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
 			written = append(written, regexp.QuoteMeta(name))
-			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, after)) {
+			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after, logged)) {
 				dropped = append(dropped, regexp.QuoteMeta(name))
 			}
 		}
 	}
 	return regexp.MustCompile(`^(changed|new) (` + strings.Join(written, "|") + `)$|^gone (` + strings.Join(dropped, "|") + `)$`)
-}
-
-// Whether name, a path in a computer's <state>, is a change of a file that stands whole in files.
-func userOffFolded(name string, files map[string]string) bool {
-	change := userOffFileChange.FindStringSubmatch(name)
-	if change == nil {
-		return false
-	}
-	_, there := files[change[1]]
-	return there
 }
 
 // Whether name, a path in a computer's <state>, is a kept config head whose place newer ones took: as many as a daemon
@@ -413,12 +401,55 @@ func userOffHeadReplaced(name string, files map[string]string) bool {
 	return sidecar.DefaultEvsConfigHeadSettings().KeptHeadCount <= newer
 }
 
+// Whether name, a path in a computer's <state>, is a file whose content a daemon has moved into another one of after: a
+// change kept beside its file, whose whole was written again since before, or a part of the network's log,
+// which a later part follows. A daemon that stops in order leaves no part, once every file holds what the log did: then
+// logged, the networks of which the daemon says otherwise (userOffLogged), has not this one.
+func userOffFolded(name string, before map[string]string, after map[string]string, logged []sidecar.Id) bool {
+	if whole := userOffFileChange.FindStringSubmatch(name); whole != nil {
+		content, there := after[whole[1]]
+		return there && content != before[whole[1]]
+	}
+	if !userOffNetworkLog.MatchString(name) {
+		return false
+	}
+	parts := []string{}
+	for file := range after {
+		if userOffNetworkLog.MatchString(file) && path.Dir(file) == path.Dir(name) {
+			parts = append(parts, file)
+		}
+	}
+	if len(parts) == 0 {
+		networkId, err := sidecar.ParseId(path.Base(path.Dir(path.Dir(name))))
+		return err == nil && !slices.Contains(logged, networkId)
+	}
+	return name < slices.Max(parts)
+}
+
+// The networks whose files may be behind their log, as sidecar.json has them: a daemon names one before its first write to
+// the log, and takes it back only once it stopped and the files hold everything (DESIGN-COMPUTE 53.2's version).
+func userOffLogged(t testing.TB, on *userOffComputer) []sidecar.Id {
+	t.Helper()
+	data, err := on.ReadFile(on.State() + "/sidecar.json")
+	document := struct {
+		Version          int          `json:"version"`
+		LoggedNetworkIds []sidecar.Id `json:"logged_network_ids"`
+	}{}
+	if err == nil {
+		err = json.Unmarshal(data, &document)
+	}
+	if err != nil || document.Version < 1 || (document.Version == 1) != (len(document.LoggedNetworkIds) == 0) {
+		t.Fatalf("%s: what sidecar.json says of the networks' logs: version %d, %v: %v", on.Name, document.Version, document.LoggedNetworkIds, err)
+	}
+	return document.LoggedNetworkIds
+}
+
 // Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,
 // configuration and content byte for byte.
 func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffStateLook, allowed ...*regexp.Regexp) {
 	t.Helper()
 	after := userOffFiles(t, on, on.State(), nil)
-	allowed = append(allowed, before.daemonsWrote(on, after))
+	allowed = append(allowed, before.daemonsWrote(t, on, after))
 	for _, change := range userOffChanges(before.files, after) {
 		if name, changed := strings.CutPrefix(change, "changed "); changed && before.appended(on, name) {
 			continue
@@ -622,7 +653,11 @@ func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func
 	if ran := on.Ran(execs, func(exec *computer.Exec) bool { return exec.Root || path.Base(exec.Path) == "sudo" }); len(ran) != 0 {
 		t.Errorf("%s: %s ran %q", on.Name, what, ran)
 	}
+	// a daemon looks for a release once a day, at a minute it draws, and keeps when it did, under a lock beside it
+	looked := path.Dir(on.State()) + "/update.json"
+	lookedNow := false
 	for _, write := range on.Writes()[writes:] {
+		lookedNow = lookedNow || daemons[write.Pid] && write.Kind == "rename" && write.Path == looked
 		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
 		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
 		if !daemons[write.Pid] && !rpm && !userOffUnitAsked(&write) && !on.shellKeeps(write.Path) {
@@ -631,7 +666,7 @@ func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func
 	}
 	changes := slices.DeleteFunc(userOffChanges(tree, userOffTree(t, on)), func(change string) bool {
 		_, name, _ := strings.Cut(change, " ")
-		return on.shellKeeps(name)
+		return on.shellKeeps(name) || lookedNow && (name == looked || name == path.Dir(looked)+"/update.lock")
 	})
 	if len(changes) != 0 {
 		t.Errorf("%s: %s changed the computer: %q", on.Name, what, changes)

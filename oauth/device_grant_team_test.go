@@ -81,7 +81,14 @@ func TestLoginReachesATeamThatTakesItsProviderAlone(t *testing.T) {
 		if err != nil || team.Error != nil {
 			t.Fatalf("team-create: %v %+v", err, team)
 		}
+		// the team has the provider that it takes alone, and the person signed in through it
 		server.Tx(ctx, func(tx server.PgTx) {
+			idpId := server.NewId()
+			server.RaisePgResult(tx.Exec(ctx,
+				`INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
+				idpId, *team.NetworkId, "https://idp.example", "synthetic-client", model.NetworkIdpClientAuthPrivateKeyJwt,
+			))
+			server.Raise(model.LinkIdpIdentityInTx(ctx, tx, idpId, "synthetic-subject", userId))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, *team.NetworkId))
 			// the provider, which knows the person since they signed in with it
 			idpId := server.NewId()
@@ -109,6 +116,7 @@ func TestLoginReachesATeamThatTakesItsProviderAlone(t *testing.T) {
 		device := startTestDeviceLogin(t, ctx, testUrcliCommand(), server.NowUtc())
 		user := &AuthorizingUser{
 			UserId: page.UserId, NetworkId: page.NetworkId, NetworkName: page.NetworkName, AuthTime: server.NowUtc(), CredentialTime: page.CreateTime,
+			TeamIdp: true,
 		}
 		connect.AssertEqual(t, device.approve(ctx, user, DefaultDeviceGrantSettings()), nil)
 		response, err := device.poll(ctx, server.NowUtc().Add(time.Minute), device.proof())

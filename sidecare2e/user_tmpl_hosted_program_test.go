@@ -225,9 +225,10 @@ func TestE2eUserTmpl17(t *testing.T) {
 		fetched := len(world.own.web.Requests())
 		world.calendar.expire(ctx, t, due)
 		dana.awaitSchedule(ctx, t, installed.Program, "the schedule still to wait past its due time", waits)
-		// so does the copy she changed, and both ends are looked at before the update's own
+		// so is the copy she changed, whose words want an approval of their own (DESIGN-COMPUTE 29.10), and both ends are
+		// looked at before the update's own
 		for _, schedule := range []sidecar.Id{installed.Schedule, hers.Schedule} {
-			world.reports.awaitRefused(ctx, t, schedule)
+			world.reports.awaitUncovered(ctx, t, schedule)
 		}
 		if len(world.own.web.Requests()) != fetched || len(world.git.Pushes()) != counts.writes-len(world.git.Writes()) {
 			t.Fatal("a run started before the update's approval")
