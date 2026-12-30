@@ -147,7 +147,7 @@ func TestWindowClientStatsCollectorExportsTheFixedVocabulary(t *testing.T) {
 			t.Errorf("no series has state %q", state)
 		}
 	}
-	for _, cause := range []string{"drain", "silent", "unhealthy", "starved", "capacity", "quarantine", "family_swap", "verdict", "transport_down", "collapse", "handover", "closed", "idle_trim", "receive_gap", "retire", "retired"} {
+	for _, cause := range []string{"drain", "silent", "unhealthy", "starved", "capacity", "quarantine", "family_swap", "retire", "verdict", "transport_down", "collapse", "handover", "closed", "idle_trim", "receive_gap", "retired"} {
 		if !labels["cause"][cause] {
 			t.Errorf("no series has cause %q", cause)
 		}

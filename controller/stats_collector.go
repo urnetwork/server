@@ -91,7 +91,7 @@ package controller
 //	urnetwork_stats_provider_egress_index            connected valid public providers per bucket and egress index {bucket, index} (db)
 //	urnetwork_stats_provider_excluded                of those, the ones the egress rules leave out of a bucket {reason} (db)
 //	urnetwork_stats_provider_online_success_exempt   per country the URL-success rule exempts, the providers the exemption keeps online {country_code} (redis, written by the score export)
-//	urnetwork_stats_provider_modern_gate_shadow      of the providers the other rules admit to quality and speed, those the modern provider gate keeps and each reason it would take one out {bucket, outcome} (db)
+//	urnetwork_stats_provider_modern_members          the members of each bucket by what the probe evidence says of them, modern or the reason not {bucket, outcome} (db)
 //	urnetwork_stats_provider_egress_capability       of those, each bucket's providers by the capability labels of the classified decision (FP2-PROTOCOL.md §8.1) {bucket, ip, protocol} (db)
 //	urnetwork_stats_provider_post_quantum            of those, each bucket's providers by the classified decision and their post-quantum signal in the window (FP2-PROTOCOL.md §8.1, §12.4) {bucket, signal} (db)
 //
@@ -444,16 +444,14 @@ var statsProviderOnlineSuccessExemptGauge = newStatsGaugeVec(
 	"country_code",
 )
 
-// The modern provider gate's shadow (FP2FIX.md, 2026-10-14): of the
-// providers the other rules admit to quality and to speed, how many the probe
-// has shown to be modern and why each other one is not, whether or not the
-// gate is on. Every outcome but modern is what the gate takes out of the
-// bucket once it is on. The online bucket, which the gate never holds, counts
-// the Online members by modern outcome (FP2-MODERN.md). Three buckets and
-// five outcomes, every series published every refresh, zero included.
-var statsProviderModernGateShadowGauge = newStatsGaugeVec(
-	"provider_modern_gate_shadow",
-	"Connected valid public providers the other egress rules admit to quality or speed, by what the modern provider gate decides for them",
+// The members of each bucket by modern outcome (FP2-MODERN.md): how many the
+// probe has shown to be modern and why each other one is not. Every lookup
+// answers only modern providers, so every other outcome is a member no lookup
+// reaches. Three buckets and five outcomes, every series published every
+// refresh, zero included.
+var statsProviderModernMembersGauge = newStatsGaugeVec(
+	"provider_modern_members",
+	"Connected valid public providers of each bucket, by what the latest probe evidence says of them",
 	"bucket",
 	"outcome",
 )
@@ -486,12 +484,6 @@ var statsProviderPostQuantumGauge = newStatsGaugeVec(
 	"signal",
 )
 
-// The modern provider gate under this process's provider.yml at the last
-// refresh (FP2FIX.md; FP2-MODERN.md): one while it holds quality and speed to
-// modern providers, which only quality_speed_requires_modern_provider: true
-// does since modern-first priority replaced the gate. The monitor's
-// readiness signal (monitor SIGNALS.md §2.29) reads it per taskworker, to
-// see that the fleet decides the gate alike.
 // The seal-proven providers, the online bucket's positive post-quantum signal,
 // by whether the platform lists a post-quantum identity key for them, and the
 // listed share, which starts strict post-quantum identity at 80% (owner
@@ -511,11 +503,6 @@ var statsProviderPostQuantumIdentityShareGauge = newStatsGauge(
 var statsProviderPostQuantumIdentityStrictGauge = newStatsGauge(
 	"post_quantum_identity_strict",
 	"One once strict post-quantum identity has started: post-quantum clients use only providers whose post-quantum identity checks out",
-)
-
-var statsProviderModernGateOnGauge = newStatsGauge(
-	"provider_modern_gate_on",
-	"One while the modern provider gate holds quality and speed to modern providers under this process's provider.yml",
 )
 
 var statsProviderEgressAvailableGauge = newStatsGauge(
@@ -1247,11 +1234,9 @@ func statsRefreshProviderCountries(ctx context.Context) {
 	))
 }
 
-// Publishes the pool as the egress rules decide it, with the rollout flag as
-// it is now (model.CountProviderEgress), and the modern provider gate first,
-// so it stays current while a refresh is unavailable.
+// Publishes the pool as the egress rules decide it
+// (model.CountProviderEgress).
 func statsRefreshProviderEgress(ctx context.Context) {
-	statsPublishProviderModernGate(server.NowUtc())
 	statsProviderEgressAvailableGauge.set(0)
 	snapshot, err := getStatsProviderEgressSnapshot(ctx, statsProviderEgressPolicyKey(ctx))
 	server.Raise(err)
@@ -1261,17 +1246,6 @@ func statsRefreshProviderEgress(ctx context.Context) {
 	statsProviderEgressStartedGauge.set(statsSourceTimestampSeconds(snapshot.StartedAt))
 	statsProviderEgressCompletedGauge.set(statsSourceTimestampSeconds(snapshot.CompletedAt))
 	statsProviderEgressAvailableGauge.set(1)
-}
-
-// Publishes whether the modern provider gate is on under this process's
-// provider.yml at now. The gate has no start any more (FP2-MODERN.md), so
-// urnetwork_stats_provider_modern_gate_start_seconds is not published.
-func statsPublishProviderModernGate(now time.Time) {
-	onValue := 0.0
-	if model.GetModernProviderGateOn(now) {
-		onValue = 1
-	}
-	statsProviderModernGateOnGauge.set(onValue)
 }
 
 func statsPublishProviderEgressCounts(counts *model.ProviderEgressCounts) {
@@ -1296,24 +1270,16 @@ func statsPublishProviderEgressCounts(counts *model.ProviderEgressCounts) {
 	}
 	statsProviderExcludedGauge.replace(reasonValues)
 
-	shadowValues := []statsLabeledValue{}
-	for _, bucket := range model.ProviderModernGateBuckets {
+	modernValues := []statsLabeledValue{}
+	for _, bucket := range model.ProviderEgressBuckets {
 		for _, outcome := range model.ProviderModernOutcomes {
-			shadowValues = append(shadowValues, statsLabeledValue{
+			modernValues = append(modernValues, statsLabeledValue{
 				labelValues: []string{bucket, outcome},
-				value:       float64(counts.ModernGateShadowCounts[bucket][outcome]),
+				value:       float64(counts.ModernCounts[bucket][outcome]),
 			})
 		}
 	}
-	// Online is no gate bucket: its members by outcome, the supply modern
-	// requests draw from in the Online fallback (FP2-MODERN.md)
-	for _, outcome := range model.ProviderModernOutcomes {
-		shadowValues = append(shadowValues, statsLabeledValue{
-			labelValues: []string{model.ProviderEgressBucketOnline, outcome},
-			value:       float64(counts.ModernOnlineCounts[outcome]),
-		})
-	}
-	statsProviderModernGateShadowGauge.replace(shadowValues)
+	statsProviderModernMembersGauge.replace(modernValues)
 
 	capabilityValues := []statsLabeledValue{}
 	postQuantumValues := []statsLabeledValue{}

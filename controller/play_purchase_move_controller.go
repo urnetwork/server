@@ -371,25 +371,25 @@ func verifyPlayPurchaseOfAnotherNetwork(
 ) (*VerifyStorePurchaseResult, error) {
 	sessionNetworkId := clientSession.ByJwt.NetworkId
 	namedNetworkId := purchase.networkId
-	refused := func(reason string) (*VerifyStorePurchaseResult, error) {
+	refused := func(result storePurchaseMoveResult) (*VerifyStorePurchaseResult, error) {
 		glog.Infof(
 			"[sub]verify play purchase %s: it names network %s, session is %s: %s\n",
 			purchase.sub.LatestOrderId,
 			namedNetworkId,
 			sessionNetworkId,
-			reason,
+			result.reason,
 		)
-		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+		return result.wrongNetworkResult(), nil
 	}
 	if len(purchase.sub.LineItems) == 0 {
-		return refused("it has no line items")
+		return refused(storePurchaseMoveRefused("it has no line items"))
 	}
 	var err error
 	if purchase.startTime, err = purchase.sub.ParseStartTime(); err != nil {
-		return refused("its start can't be read")
+		return refused(storePurchaseMoveRefused("its start can't be read"))
 	}
 	if purchase.maxExpiryTime, purchase.minExpiryTime, err = playLineItemExpiryRange(purchase.sub); err != nil {
-		return refused("its expiry can't be read")
+		return refused(storePurchaseMoveRefused("its expiry can't be read"))
 	}
 	purchase.sku = playSkusFunc()[purchase.sub.LineItems[0].ProductId]
 
@@ -404,7 +404,7 @@ func verifyPlayPurchaseOfAnotherNetwork(
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	}
 	if !result.commit {
-		return refused(result.reason)
+		return refused(result)
 	}
 	glog.Infof(
 		"[sub]verify play purchase %s of network %s for network %s: %s (%s)\n",

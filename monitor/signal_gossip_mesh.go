@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,8 @@ import (
 // A replica's links are its exported peer count (urnetwork_gossip_peers),
 // and on a gossip build that predates it, its open file descriptors, which
 // count every link plus a few tens of the process's own. The watermark is the
-// replica's exported one, else gossip/run.go's 1024.
+// replica's exported one, which follows its memory limit
+// (gossip/link_capacity.go), else the 1024 of a build that exports none.
 func NewGossipMeshSignal() Signal {
 	return NewGossipMeshSignalWithSettings(DefaultGossipMeshSettings())
 }
@@ -59,10 +61,12 @@ type GossipMeshSettings struct {
 	DropShare  float64
 	DropWindow time.Duration
 	DropHold   time.Duration
-	// heap: a replica's heap in use above HeapMaxBytes at every evaluation of
-	// HeapHold
-	HeapMaxBytes float64
-	HeapHold     time.Duration
+	// heap: a replica's heap in use above HeapLimitShare of its soft memory
+	// limit at every evaluation of HeapHold, or above HeapMaxBytes on a replica
+	// that exports no limit or runs without one
+	HeapLimitShare float64
+	HeapMaxBytes   float64
+	HeapHold       time.Duration
 	// the most gaps one alert lists
 	MaxListed int
 	// the one history read
@@ -81,6 +85,7 @@ func DefaultGossipMeshSettings() *GossipMeshSettings {
 		DropShare:         0.5,
 		DropWindow:        3 * time.Hour,
 		DropHold:          15 * time.Minute,
+		HeapLimitShare:    0.75,
 		HeapMaxBytes:      4 * 1024 * 1024 * 1024,
 		HeapHold:          30 * time.Minute,
 		MaxListed:         8,
@@ -91,7 +96,7 @@ func DefaultGossipMeshSettings() *GossipMeshSettings {
 func (self *GossipMeshSettings) valid() bool {
 	return self != nil && 0 < self.DefaultHighWater && 0 < self.NearShare && self.NearShare < 1 &&
 		0 < self.DropShare && self.DropShare < 1 && self.DropWindow >= time.Minute && self.DropWindow%time.Minute == 0 &&
-		0 < self.HeapMaxBytes && 0 < self.MaxListed &&
+		0 < self.HeapLimitShare && self.HeapLimitShare < 1 && 0 < self.HeapMaxBytes && 0 < self.MaxListed &&
 		self.StormReadSettings.valid(self.NearHold, self.OverHold, self.DropHold, self.HeapHold)
 }
 
@@ -132,6 +137,7 @@ func gossipMeshQuery(environment string, settings *GossipMeshSettings) string {
 		fleetPart("fds", byHost("process_open_fds")),
 		fleetPart("high", "max by (host) (urnetwork_gossip_conn_manager_watermark{env="+strconv.Quote(environment)+`,service="gossip",level="high"})`),
 		fleetPart("heap", byHost("go_memstats_heap_inuse_bytes")),
+		fleetPart("limit", byHost("go_gc_gomemlimit_bytes")),
 		fleetPart("started", byHost("process_start_time_seconds")),
 		fleetPart("peers_total", peers),
 		fleetPart("peers_peak", "max_over_time("+peers+subquery+")"),
@@ -145,6 +151,7 @@ var gossipMeshShapes = map[string]stormShape{
 	"fds":         {keys: []string{"host"}},
 	"high":        {keys: []string{"host"}},
 	"heap":        {keys: []string{"host"}},
+	"limit":       {keys: []string{"host"}},
 	"started":     {keys: []string{"host"}},
 	"peers_total": {},
 	"peers_peak":  {},
@@ -252,7 +259,7 @@ func (self gossipMeshProbe) check(ctx context.Context, env *probeEnv) ([]finding
 					stormNumber(history.reading("started", host, at), "%.0f"), at),
 				evidence: "One bounded Mimir range read of urnetwork_gossip_peers (else process_open_fds, which counts every link plus the process's own descriptors) and urnetwork_gossip_conn_manager_watermark{level=\"high\"} per gossip host.",
 				context:  "Members link to the replica behind the lb they reach, and nginx sends each lb's gossip to its own host's replica, so one replica can fill while another has room. The fleet's demand is the sum over replicas; the capacity is the replicas times the high watermark.",
-				action:   "Raise the replicas' watermarks (gossip/run.go connManagerLowWater/HighWater, sized to the member population) or add gossip replicas, and deploy gossip one host at a time. Until then, expect the trim loop's closures in the lb's gossip log and a heap that grows with them (gossip-heap-high).",
+				action:   "Raise the gossip process's soft memory limit, which its watermarks follow (gossip/link_capacity.go), or add gossip replicas, and deploy gossip one host at a time. A replica that exports a high watermark of 1024 under a limit over 2 GiB runs a build whose watermarks were constants: deploy the current one. Until then, expect the trim loop's closures in the lb's gossip log and a heap that grows with them (gossip-heap-high).",
 				verify:   fmt.Sprintf("Every evaluation of a complete %s hold reads the replica at or under %.0f%% of its high watermark.", settings.NearHold, 100*settings.NearShare),
 				playbook: "SIGNALS.md §28.4",
 			}
@@ -261,7 +268,19 @@ func (self gossipMeshProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		heapAt := func(step int64) stormReading {
 			return history.reading("heap", host, step)
 		}
-		heap := stormHoldOf(history.last(settings.holdSteps(settings.HeapHold)), stormLevel{threshold: settings.HeapMaxBytes}, heapAt)
+		// the most heap in use the replica's own memory limit allows for
+		heapMaxAt := func(step int64) float64 {
+			limit := history.reading("limit", host, step)
+			// a process without a limit exports the largest int64
+			if !limit.present || limit.value <= 0 || float64(math.MaxInt64) <= limit.value {
+				return settings.HeapMaxBytes
+			}
+			return settings.HeapLimitShare * limit.value
+		}
+		heapShareAt := func(step int64) stormReading {
+			return stormScaled(heapAt(step), 1/heapMaxAt(step))
+		}
+		heap := stormHoldOf(history.last(settings.holdSteps(settings.HeapHold)), stormLevel{threshold: 1}, heapShareAt)
 		if !heap.complete {
 			gaps = append(gaps, host+"/heap[missing]")
 		}
@@ -269,16 +288,16 @@ func (self gossipMeshProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		judge("gossip-heap-high", heapTarget, heap, func() finding {
 			return finding{
 				probeId: gossipMeshProbeId, tier: tierWarn, class: "gossip-heap-high", target: heapTarget, sustain: 1,
-				symptom:   fmt.Sprintf("Gossip replica %s holds %s GiB of heap in use, above %.1f GiB at every evaluation for %s", host, stormNumber(stormScaled(heapAt(at), 1.0/(1024*1024*1024)), "%.2f"), settings.HeapMaxBytes/(1024*1024*1024), settings.HeapHold),
+				symptom:   fmt.Sprintf("Gossip replica %s holds %s GiB of heap in use, above %.1f GiB at every evaluation for %s", host, stormNumber(stormScaled(heapAt(at), 1.0/(1024*1024*1024)), "%.2f"), heapMaxAt(at)/(1024*1024*1024), settings.HeapHold),
 				mechanism: "A replica's live heap grows with the links it churns, not the links it holds: the replicas started on 2026-10-30 at 0.1-0.6 GB and held 5.3-5.5 GB on edge-3 and edge-4 by 11-11 with about a thousand links each, and only 0.2-0.7 GB was freed when 12k links left. What holds it is not traced (no heap profile yet). The heap grows until the replica restarts.",
-				baseline:  fmt.Sprintf("Under 0.1 GB right after the 2026-11-11 22:15Z restart, and under 1 GB until a replica has churned for days. WARN above %.1f GiB at every evaluation for %s.", settings.HeapMaxBytes/(1024*1024*1024), settings.HeapHold),
-				observed: fmt.Sprintf("host=%s heap_inuse_bytes=%s links=%s replica_started_unix=%s evaluation_unix=%d",
-					host, stormNumber(heapAt(at), "%.0f"), stormNumber(links, "%.0f"),
+				baseline:  fmt.Sprintf("Under 0.1 GB right after the 2026-11-11 22:15Z restart, and under 1 GB until a replica has churned for days. WARN above %.0f%% of the replica's soft memory limit, or above %.1f GiB on one that exports none, at every evaluation for %s.", 100*settings.HeapLimitShare, settings.HeapMaxBytes/(1024*1024*1024), settings.HeapHold),
+				observed: fmt.Sprintf("host=%s heap_inuse_bytes=%s heap_max_bytes=%.0f links=%s replica_started_unix=%s evaluation_unix=%d",
+					host, stormNumber(heapAt(at), "%.0f"), heapMaxAt(at), stormNumber(links, "%.0f"),
 					stormNumber(history.reading("started", host, at), "%.0f"), at),
-				evidence: "One bounded Mimir range read of go_memstats_heap_inuse_bytes{service=\"gossip\"} per gossip host.",
-				context:  "The edges have about a terabyte of memory each and gossip sets no memory limit, so this is a leak to fix before it matters, not memory pressure. A replica in the trim loop (gossip-mesh-saturated) grows fastest.",
+				evidence: "One bounded Mimir range read of go_memstats_heap_inuse_bytes{service=\"gossip\"} and go_gc_gomemlimit_bytes{service=\"gossip\"} per gossip host.",
+				context:  "The limit is soft and far under the memory of an edge, so this is a leak to fix before it matters, not memory pressure on the host: near the limit the collector takes processor time from the links. A replica in the trim loop (gossip-mesh-saturated) grows fastest.",
 				action:   "Take a heap profile of the replica before restarting it (factury/research/gossip-drop-2026-11-11.md follow-up 4), then restart the gossip unit of one host at a time and confirm the container restarted. A restart drops the replica's links, which redial within seconds.",
-				verify:   fmt.Sprintf("Every evaluation of a complete %s hold reads the replica's heap in use at or under %.1f GiB.", settings.HeapHold, settings.HeapMaxBytes/(1024*1024*1024)),
+				verify:   fmt.Sprintf("Every evaluation of a complete %s hold reads the replica's heap in use at or under %.1f GiB.", settings.HeapHold, heapMaxAt(at)/(1024*1024*1024)),
 				playbook: "SIGNALS.md §28.4",
 			}
 		})

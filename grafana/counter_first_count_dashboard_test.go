@@ -27,7 +27,7 @@ const onboardingClientEventsPanel = 101
 // The api dashboard's panel of Services requests beside Embed, by kind and
 // result (model/services_inquiry_model.go): a few a day at most, so nearly each
 // one is its process's first of its labels.
-const servicesInquiryPanel = 176
+const servicesInquiryPanel = 294
 
 // Each panel, evaluated by promtool an hour into its series: a series that
 // began within the hour reads its whole count, where a plain increase reads 0

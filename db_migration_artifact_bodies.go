@@ -171,6 +171,22 @@ func ProviderWorkSessionHeadRetentionGuardMigrationVersion() int {
 	return sqlMigrationVersion(providerWorkSessionHeadRetentionGuardSql)
 }
 
+// The v776 journal trigger's body, which appends for every connection.
+func ProviderWorkSessionMutationBodySql() string {
+	return strings.Split(providerWorkSessionSchemaSql, "$session_mutation$")[1]
+}
+
+// The journal trigger's body that appends only for a transaction that opts in.
+func ProviderWorkSessionMutationOptInBodySql() string {
+	return strings.Split(providerWorkSessionMutationOptInSql, "$session_mutation$")[1]
+}
+
+// The version of the migration that publishes the opt-in trigger body, found by
+// its SQL. Zero when the list lacks it.
+func ProviderWorkSessionMutationOptInMigrationVersion() int {
+	return sqlMigrationVersion(providerWorkSessionMutationOptInSql)
+}
+
 // Read-only consumers pin the provider successor's exact bodies without
 // changing any historical migration or reproducing its replacement logic.
 func CompetitionWinnerReviewProviderBodiesSql() (provider, roundInsertGuard, winnerSourceAuthorized, winnerReviewGuard string) {

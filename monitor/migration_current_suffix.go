@@ -1058,10 +1058,18 @@ var migrationCurrentSuffixHandContracts = migrationCatalogValue(func() []snMainn
 				providerWorkSessionProviderAppendCustodyPredicates()...).removedAt(server.ProviderWorkSessionHeadRetentionGuardMigrationVersion()),
 		},
 		// the journal's head guard with the head retention's deletes, which
-		// supersedes the provider append's contract, versioned by its position
+		// supersedes the provider append's contract, versioned by its position;
+		// the journal's opt-in supersedes it
 		[]snMainnetMigrationContract{
 			migrationCurrentSuffix(server.ProviderWorkSessionHeadRetentionGuardMigrationVersion(), "provider session custody with the head retention",
-				providerWorkSessionHeadRetentionCustodyPredicates()...),
+				providerWorkSessionHeadRetentionCustodyPredicates()...).removedAt(server.ProviderWorkSessionMutationOptInMigrationVersion()),
+		},
+		// the journal's trigger that appends only for a transaction that opts
+		// in, which supersedes the head retention guard's contract, versioned by
+		// its position
+		[]snMainnetMigrationContract{
+			migrationCurrentSuffix(server.ProviderWorkSessionMutationOptInMigrationVersion(), "provider session custody with events for an opted-in writer only",
+				providerWorkSessionMutationOptInCustodyPredicates()...),
 		},
 		// the key history floor at 7 days, which supersedes the 30-day floor's
 		// contract, versioned by its position
@@ -1309,6 +1317,14 @@ var migrationCurrentSuffixHandContracts = migrationCatalogValue(func() []snMainn
 		// by its position
 		[]snMainnetMigrationContract{playPurchaseMoveMigrationContract()},
 		[]snMainnetMigrationContract{locationMergeMigrationContract()},
+		// the day a guest account was last used, versioned by its position
+		[]snMainnetMigrationContract{guestUseDayMigrationContract()},
+		[]snMainnetMigrationContract{providerEgressCountryTrialMigrationContract()},
+		// the providers held in reserve for countries with too few, versioned
+		// by its position
+		[]snMainnetMigrationContract{providerCountryReserveMigrationContract()},
+		// the last destination catalog that loaded, versioned by its position
+		[]snMainnetMigrationContract{providerEgressCatalogMigrationContract()},
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
 		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},

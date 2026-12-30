@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // NOTICE-3: what a reviewer may read of the launch campaigns by arm. The product's own scan decides who qualifies for
-// the relaunch, its own steps write and hold out, and the report is the admin endpoint's. One reader of the relaunch
+// the relaunch, its own steps write and hold out, and the report is the nightly rollup's stored rows. One reader of the relaunch
 // then downloads a model to her phone and runs it there, and the report by arm says nothing of it.
 //
 // The aggregate count of local model use is not built: Q-OB-43's weekly opt-in row has no writer and no table. What a
@@ -13,8 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -30,13 +28,11 @@ import (
 )
 
 const (
-	noticeAdminBearer = "synthetic-notice-admin"
-	noticeReportPath  = "/admin/reengagement/results"
-	noticePhoneSpec   = "17.1 pixel 8 pro"
-	noticeAppleSpec   = "17.1 iPhone"
+	noticePhoneSpec = "17.1 pixel 8 pro"
+	noticeAppleSpec = "17.1 iPhone"
 	// How long ago the measured cohort was written to: every window has closed since.
 	noticeCohortDays = 100
-	// An arm has this many readers, the fewest the report shows one with.
+	// An arm has this many readers.
 	noticeArmSize = 10
 	// What Sam asks his phone's own model, and what it says.
 	noticeLocalPrompt = "When does the causeway by the old ferry dry out?"
@@ -44,14 +40,29 @@ const (
 	noticeLocalChat   = "the chat on Sam's phone"
 )
 
-// GET /admin/reengagement/results, as a reviewer's browser reads it.
+// The rows of reengagement_results_daily, as a reviewer's readout reads them, and what the rollup says they leave out. A
+// count the row's measured bits leave out is null.
 type noticeReport struct {
-	Rows         []map[string]any `json:"rows"`
-	NextCursor   *string          `json:"next_cursor"`
-	MinExposures int              `json:"min_exposures"`
-	NotMeasured  []struct {
-		Measure, Campaign, Reason, Detail string
-	} `json:"not_measured"`
+	Rows        []map[string]any
+	NotMeasured []*reengagement.NotMeasured
+}
+
+// The bit each outbound count of a row is held under.
+var noticeReportMeasures = map[string]reengagement.ResultsMeasures{
+	"reactivation_90d":      reengagement.MeasureReactivation90d,
+	"teams_21d":             reengagement.MeasureTeams,
+	"cli_two_devices_21d":   reengagement.MeasureCliTwoDevices,
+	"teammates_invited_21d": reengagement.MeasureTeammatesInvited,
+	"answers_machines":      reengagement.MeasureAnswers,
+	"answers_domain":        reengagement.MeasureAnswers,
+	"answers_agents":        reengagement.MeasureAnswers,
+	"answers_files":         reengagement.MeasureAnswers,
+	"answers_security":      reengagement.MeasureAnswers,
+	"answers_other":         reengagement.MeasureAnswers,
+	"answers_bill":          reengagement.MeasureBillAndLabs,
+	"answers_labs":          reengagement.MeasureBillAndLabs,
+	"burner_address_14d":    reengagement.MeasureBurnerAddress,
+	"bot_released":          reengagement.MeasureBotReleased,
 }
 
 // One count of an arm over its rows. A count no row holds is unavailable, which is not zero.
@@ -107,38 +118,48 @@ func (self *noticeReport) fixed() []map[string]any {
 	return rows
 }
 
-// Runs the nightly rollup over the cohort's days and reads the report of them.
-func (self *noticeCampaign) report(api http.Handler, from time.Time, to time.Time) *noticeReport {
+// Runs the nightly rollup over the cohort's days and reads the outbound rows it stored of them.
+func (self *noticeCampaign) report(from time.Time, to time.Time) *noticeReport {
 	t := self.t
 	t.Helper()
-	if _, err := controller.RunReengagementResultsRollup(self.ctx, from, to); err != nil {
+	rollup, err := controller.RunReengagementResultsRollup(self.ctx, from, to)
+	if err != nil {
 		t.Fatalf("the nightly rollup: %v", err)
 	}
-	query := "?from=" + from.Format(time.DateOnly) + "&to=" + to.Format(time.DateOnly) + "&stream=" + reengagement.StreamOutbound
-	read := func(bearer string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, "https://"+tierSiteApiHost+noticeReportPath+query, nil)
-		request.RemoteAddr = "[2001:db8:fffc::1]:40000"
-		if bearer != "" {
-			request.Header.Set("Authorization", "Bearer "+bearer)
-		}
-		response := httptest.NewRecorder()
-		api.ServeHTTP(response, request)
-		return response
-	}
-	if refused := read(""); refused.Code != http.StatusUnauthorized || strings.Contains(refused.Body.String(), "exposures") {
-		t.Errorf("the report without a bearer answers %d %s", refused.Code, refused.Body)
-	}
-	response, report := read(noticeAdminBearer), &noticeReport{}
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), report) != nil || report.NextCursor != nil {
-		t.Fatalf("the report answers %d %s", response.Code, response.Body)
-	}
-	for _, reader := range self.readers {
-		for _, held := range []string{reader.email, reader.networkId.String()} {
-			if strings.Contains(response.Body.String(), held) {
-				t.Errorf("the report names a reader: %s", held)
+	report := &noticeReport{NotMeasured: rollup.NotMeasured}
+	server.Db(self.ctx, func(conn server.PgConn) {
+		report.Rows = []map[string]any{}
+		result, err := conn.Query(self.ctx, `
+			SELECT to_jsonb(reengagement_results_daily)::text
+			FROM reengagement_results_daily
+			WHERE cohort_day >= $1 AND cohort_day <= $2 AND stream = $3
+			ORDER BY cohort_day, experiment, variant, platform, tier
+		`, from, to, reengagement.StreamOutbound)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				stored, row := "", map[string]any{}
+				server.Raise(result.Scan(&stored))
+				server.Raise(json.Unmarshal([]byte(stored), &row))
+				for _, reader := range self.readers {
+					for _, held := range []string{reader.email, reader.networkId.String()} {
+						if strings.Contains(stored, held) {
+							t.Errorf("the report names a reader: %s", held)
+						}
+					}
+				}
+				measured, ok := row["measured"].(float64)
+				if !ok {
+					t.Errorf("the report's row says nothing of what it measured: %s", stored)
+				}
+				for name, measure := range noticeReportMeasures {
+					if !reengagement.ResultsMeasures(measured).Has(measure) {
+						row[name] = nil
+					}
+				}
+				report.Rows = append(report.Rows, row)
 			}
-		}
-	}
+		})
+	})
 	return report
 }
 
@@ -187,12 +208,6 @@ func TestE2eUserNotice3(t *testing.T) {
 			map[string]map[string]string{reengagement.TemplateRelaunchBot: {
 				"ios": cohortDay.Format(time.DateOnly), "android": scanDay.AddDate(0, 1, 0).Format(time.DateOnly),
 			}})
-		restore, err := controller.Testing_UseOnboardingAdminBearer(noticeAdminBearer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer restore()
-		apiRoutes := newNoticeApi(ctx, t)
 		device := func(reader *noticeReader, spec string) {
 			model.Testing_CreateDevice(ctx, reader.networkId, server.NewId(), server.NewId(), "synthetic phone", spec)
 		}
@@ -319,13 +334,13 @@ func TestE2eUserNotice3(t *testing.T) {
 		some := func(count int) noticeCount { return noticeCount{available: true, count: count} }
 		requireWhole := func(what string) {
 			t.Helper()
-			report := campaign.report(apiRoutes, cohortFrom, cohortTo)
+			report := campaign.report(cohortFrom, cohortTo)
 			requireCounts(what, report, noticeTeamExperiment, map[string]map[string]noticeCount{
 				noticeControlArm:               {"exposures": some(noticeArmSize), "teams_21d": some(1), "teammates_invited_21d": some(1), "cli_two_devices_21d": zero},
 				model.ExperimentVariantHoldout: {"exposures": some(noticeArmSize), "virtual_exposures": some(noticeArmSize), "teams_21d": zero, "teammates_invited_21d": zero, "cli_two_devices_21d": zero},
 			})
-			if left := report.leavesOut(); len(left) != 0 || report.MinExposures != noticeArmSize {
-				t.Errorf("%s: with every source there the report leaves out %q and shows arms of %d", what, left, report.MinExposures)
+			if left := report.leavesOut(); len(left) != 0 {
+				t.Errorf("%s: with every source there the report leaves out %q", what, left)
 			}
 		}
 		requireWhole("with every source")
@@ -335,7 +350,7 @@ func TestE2eUserNotice3(t *testing.T) {
 			})
 		}
 		moveTeamEvents("network_admin_event", "network_admin_event_gone")
-		withoutTeams := campaign.report(apiRoutes, cohortFrom, cohortTo)
+		withoutTeams := campaign.report(cohortFrom, cohortTo)
 		moveTeamEvents("network_admin_event_gone", "network_admin_event")
 		requireCounts("with no Team tables", withoutTeams, noticeTeamExperiment, map[string]map[string]noticeCount{
 			noticeControlArm:               {"exposures": some(noticeArmSize), "teams_21d": gone, "teammates_invited_21d": gone, "cli_two_devices_21d": zero},
@@ -468,7 +483,7 @@ func TestE2eUserNotice3(t *testing.T) {
 				}
 			}
 		}
-		before := campaign.report(apiRoutes, cohortFrom, cohortTo)
+		before := campaign.report(cohortFrom, cohortTo)
 		requireRelaunch("before the local run", before, 0)
 
 		available := mirror.index.ChunkCount()
@@ -511,14 +526,14 @@ func TestE2eUserNotice3(t *testing.T) {
 			t.Fatalf("local model use: %d index reads, %d loads, %d turns, %d credentials and %d requests to a remote model",
 				mirror.indexes.Load(), host.loads.Load(), host.calls.Load(), mirror.credentials.Load(), mirror.inferenceRequests.Load())
 		}
-		after := campaign.report(apiRoutes, cohortFrom, cohortTo)
+		after := campaign.report(cohortFrom, cohortTo)
 		requireRelaunch("after the local run", after, 0)
 		if !reflect.DeepEqual(after.fixed(), before.fixed()) || !reflect.DeepEqual(after.NotMeasured, before.NotMeasured) {
 			t.Errorf("local model use changed the report by arm:\n%v\nwas\n%v", after.fixed(), before.fixed())
 		}
 		// The same report does move with what it counts: one more reader of the arm connects within 90 days.
 		campaign.happened(quiet, model.EventConnectDay, quietAt.AddDate(0, 0, 88))
-		requireRelaunch("after one more connection", campaign.report(apiRoutes, cohortFrom, cohortTo), 1)
+		requireRelaunch("after one more connection", campaign.report(cohortFrom, cohortTo), 1)
 		campaign.brevo.requireNothingStrange(t)
 
 		screens.Says("phone", noticeLocalChat, noticeLocalPrompt, noticeLocalAnswer)

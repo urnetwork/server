@@ -229,7 +229,7 @@ func cryptoScan(
 		result.Watched = len(watched)
 	}
 
-	walletReceipts, walletHeight, err := wallet.IncomingSince(ctx, minHeight)
+	walletReceipts, listedHeight, err := wallet.IncomingSince(ctx, minHeight)
 	if err != nil {
 		return err
 	}
@@ -237,7 +237,15 @@ func cryptoScan(
 	if err != nil {
 		return err
 	}
-	walletHeight = max(walletHeight, heightWallet)
+	walletHeight := max(listedHeight, heightWallet)
+	// The next scan starts from the height the listing was asked at. A wallet
+	// goes on scanning while it is read, by thousands of blocks at once when it
+	// catches up: a payment in those is in the next listing only.
+	nextHeight := listedHeight
+	if nextHeight == 0 {
+		// a reader that lists without a height
+		nextHeight = walletHeight
+	}
 	result.WalletHeight = walletHeight
 	result.Receipts = len(walletReceipts)
 	now := server.NowUtc()
@@ -491,7 +499,7 @@ func cryptoScan(
 	if chain != nil {
 		model.SetCryptoScanCursorChainSuccessInConn(nil, ctx, asset, int64(walletHeight), int64(nodeHeight), int64(networkHeight), now, chain)
 	} else {
-		model.SetCryptoScanCursorSuccessInConn(nil, ctx, asset, int64(walletHeight), int64(walletHeight), int64(nodeHeight), int64(networkHeight), now)
+		model.SetCryptoScanCursorSuccessInConn(nil, ctx, asset, int64(nextHeight), int64(walletHeight), int64(nodeHeight), int64(networkHeight), now)
 	}
 	cryptoPayScanLastSuccess.WithLabelValues(asset).Set(float64(now.Unix()))
 	cryptoPayHeights.WithLabelValues(asset, "wallet").Set(float64(walletHeight))

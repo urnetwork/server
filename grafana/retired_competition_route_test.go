@@ -15,7 +15,7 @@ import (
 func existingCompetitionReceiverContacts() []grafanaContactPoint {
 	return append(teamCoreContacts(),
 		grafanaContactPoint{Uid: DefaultAlertContactUid, Name: DefaultAlertContactName, Type: "slack", Settings: map[string]any{"url": syntheticSlackWebhookUrl}},
-		grafanaContactPoint{Uid: CompetitionAlertContactUid, Name: CompetitionAlertContactName, Type: "email", Settings: map[string]any{"addresses": CompetitionIncidentContact}},
+		grafanaContactPoint{Uid: "sim-latency-support-email", Name: competitionAlertContactName, Type: "email", Settings: map[string]any{"addresses": "support@ur.xyz"}},
 	)
 }
 
@@ -30,7 +30,7 @@ func competitionCanonicalRoute(receiver string) map[string]any {
 // email contact, are dropped, every other route keeps its place, contacts are
 // not written, and a second run changes nothing.
 func TestReconcileAlertRoutingDropsTheRetiredCompetitionRoute(t *testing.T) {
-	resembling := competitionCanonicalRoute(CompetitionAlertContactName)
+	resembling := competitionCanonicalRoute(competitionAlertContactName)
 	resembling["group_wait"] = "5s"
 	otherReceiver := competitionCanonicalRoute("team-core")
 	teamRoute := map[string]any{"receiver": "team-core", "object_matchers": []any{[]any{"team", "=", "core"}}}
@@ -40,7 +40,7 @@ func TestReconcileAlertRoutingDropsTheRetiredCompetitionRoute(t *testing.T) {
 		"group_by": []any{"alertname"},
 		"routes": []any{
 			teamRoute,
-			competitionCanonicalRoute(CompetitionAlertContactName),
+			competitionCanonicalRoute(competitionAlertContactName),
 			resembling,
 			competitionCanonicalRoute(DefaultAlertContactName),
 			otherReceiver,
@@ -117,7 +117,7 @@ func TestReconcileAlertRoutingWithoutMainIntegrationReportsTheRoot(t *testing.T)
 // Only the exact signatures reconciliation once wrote are dropped; a shared
 // service or contact name does not make a route the competition's.
 func TestCompetitionManagedRouteRequiresExactSignature(t *testing.T) {
-	for _, receiver := range []string{CompetitionAlertContactName, DefaultAlertContactName} {
+	for _, receiver := range []string{competitionAlertContactName, DefaultAlertContactName} {
 		if !managedCompetitionRoute(competitionCanonicalRoute(receiver)) {
 			t.Fatal("canonical signature was not recognized")
 		}
@@ -127,7 +127,7 @@ func TestCompetitionManagedRouteRequiresExactSignature(t *testing.T) {
 		Route map[string]any
 	}{
 		{Name: "custom-receiver", Route: competitionCanonicalRoute("synthetic-manual-receiver")},
-		{Name: "unrelated-email-use", Route: map[string]any{"receiver": CompetitionAlertContactName, "object_matchers": []any{[]any{"service", "=", "synthetic-other"}}}},
+		{Name: "unrelated-email-use", Route: map[string]any{"receiver": competitionAlertContactName, "object_matchers": []any{[]any{"service", "=", "synthetic-other"}}}},
 		{Name: "only-service", Route: map[string]any{"receiver": DefaultAlertContactName, "object_matchers": []any{[]any{"service", "=", "sim-latency"}}}},
 		{Name: "extra-setting", Route: map[string]any{"receiver": DefaultAlertContactName, "object_matchers": []any{[]any{"service", "=", "sim-latency"}, []any{"severity", "=~", "warn|page"}}, "continue": false}},
 		{Name: "wrong-severity", Route: map[string]any{"receiver": DefaultAlertContactName, "object_matchers": []any{[]any{"service", "=", "sim-latency"}, []any{"severity", "=", "page"}}}},

@@ -125,24 +125,15 @@ func ProviderEgressDestinationToWire(row *model.ProviderEgressDestination) (egre
 	return destination, nil
 }
 
-// The pool's first contents are the deployment's explicit URL contracts.
-// Missing or invalid configuration is an observation failure, never a silent
-// fallback to compiled-in destinations.
-func ProviderEgressDestinationSeed() ([]*model.ProviderEgressDestination, error) {
-	sites, err := LoadProviderEgressSites()
-	if err != nil {
-		return nil, err
-	}
-	return sites.Destinations, nil
-}
-
-// Seeds an empty pool from configured destinations, and reports whether it did.
+// Seeds an empty pool from the destinations of the served catalog, the
+// deployment's explicit URL contracts, and reports whether it did. No catalog is
+// an observation failure, never a silent fallback to compiled-in destinations.
 func EnsureProviderEgressDestinationsSeeded(ctx context.Context) (bool, error) {
-	seed, err := ProviderEgressDestinationSeed()
+	sites, err := LoadServedProviderEgressSites(ctx)
 	if err != nil {
 		return false, err
 	}
-	return model.SeedProviderEgressDestinations(ctx, seed), nil
+	return model.SeedProviderEgressDestinations(ctx, sites.Destinations), nil
 }
 
 // The parsed qualityprobe.yml: refresh settings, request policy and the
@@ -158,6 +149,10 @@ type ProviderEgressSites struct {
 	// CountryTurnShares are the shares of the lists that have one of their own
 	// (country_lists); every other list has egresshealth.DefaultCountryTurnShare.
 	CountryTurnShares map[string]float64
+	// The country sites the refresh graduated into scoring, read for one served
+	// pool; none is what a parse holds. Only these are drawn in place of a
+	// general destination (servedCountryLists).
+	scoredCountrySites map[model.ProviderEgressCountrySiteKey]bool
 	// Profile is the served request profile; the prober module's default when
 	// the file names none.
 	Profile        egresshealth.RequestProfile
@@ -166,7 +161,7 @@ type ProviderEgressSites struct {
 	// would run it, none named like a destination.
 	Candidates []*model.ProviderEgressDestination
 	// Refused are the entries the parse kept out, each with its reason; the
-	// rest of the file stands. LoadProviderEgressSites counts and logs them.
+	// rest of the file stands. The loads count and log them.
 	Refused []ProviderEgressCatalogRefusal
 	// CountrySettings are the countries whose probe settings differ from the
 	// defaults (country_settings), served with the pool: today, the countries
@@ -271,15 +266,19 @@ type providerEgressDownloadYaml struct {
 	ByteCount int64 `yaml:"byte_count"`
 }
 
-// Reads one egress-sites.yml. Every destination and candidate must be one the
+// Reads one qualityprobe.yml. Every destination and candidate must be one the
 // prober can run -- the same Destination.Validate it applies to a served pool
-// -- with a category, and a name unique in its list: a broken one is refused
-// with the file rather than promoted into a pool the prober would then refuse
-// whole.
+// -- with a category, and a name unique in its list. The file is refused whole
+// when it has no usable destination, or when more of either list than
+// ProviderEgressCatalogSettings.MaxGeneralRefusedShare is broken: that is the
+// file's fault, not an entry's, and the rest of it is not what was meant.
 //
-// Entries that are each valid but cannot stand together are refused one by
-// one, and the rest of the file stands (each refusal is in Refused):
+// Other entries are refused one by one, and the rest of the file stands (each
+// refusal is in Refused):
 //
+//   - a destination or candidate the prober could not run, without a category,
+//     or repeating a name of its list: one slip costs its own entry, not every
+//     measurement;
 //   - a candidate named like a destination: the destination's contract is
 //     authoritative, so a candidate never silently replaces it;
 //   - a country site that repeats the name or the website (ProviderEgressSiteKey)
@@ -405,15 +404,26 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 		}
 		return rows, problems
 	}
-	// the general lists are refused whole on any problem
-	parseGeneral := func(entries []providerEgressSitesCandidateYaml) ([]*model.ProviderEgressDestination, error) {
-		rows, problems := parseDestinations(entries, "candidate")
-		if 0 < len(problems) {
+	// a general list's broken entries are refused alone, and past the share the
+	// settings allow, the file with them; list is the file's key the entries are
+	// under, "" for the candidates
+	maxRefusedShare := DefaultProviderEgressCatalogSettings().MaxGeneralRefusedShare
+	parseGeneral := func(entries []providerEgressSitesCandidateYaml, noun string, list string) ([]*model.ProviderEgressDestination, error) {
+		rows, problems := parseDestinations(entries, noun)
+		if maxRefusedShare*float64(len(entries)) < float64(len(problems)) {
 			messages := []string{}
 			for _, problem := range problems {
 				messages = append(messages, problem.problem)
 			}
-			return nil, errors.New("qualityprobe catalog: " + strings.Join(messages, "; "))
+			return nil, fmt.Errorf("qualityprobe catalog: %d of %d %ss cannot be run: %s", len(problems), len(entries), noun, strings.Join(messages, "; "))
+		}
+		for _, problem := range problems {
+			sites.Refused = append(sites.Refused, ProviderEgressCatalogRefusal{
+				Reason: ProviderEgressRefusalGeneralInvalid,
+				Name:   problem.name,
+				Detail: "cannot be run: " + problem.problem,
+				List:   list,
+			})
 		}
 		return rows, nil
 	}
@@ -435,7 +445,7 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 		}
 		return named
 	}
-	destinations, err := parseGeneral(document.Destinations)
+	destinations, err := parseGeneral(document.Destinations, "destination", "destinations")
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +453,7 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 	if len(sites.Destinations) == 0 {
 		return nil, errors.New("qualityprobe.yml names no destination by host: every one names an IP address")
 	}
-	candidates, err := parseGeneral(document.Candidates)
+	candidates, err := parseGeneral(document.Candidates, "candidate", "")
 	if err != nil {
 		return nil, err
 	}
@@ -694,26 +704,24 @@ func downloadsNotAtRest(targets []download.Target, atRest map[string]bool) []dow
 
 var providerDownloadSiteAtRest = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "urnetwork_provider_download_site_at_rest",
-	Help: "Whether a site (host) of the full tests' downloads (qualityprobe.yml downloads) was left out of the pool this process built last (1) or served (0). A site rests for a day once it refuses or fails too many downloads of an hour, and until the next UTC day once it carried its day's bytes",
-}, []string{"download_host"})
+	Help: "Whether a site (site_host) of the full tests' downloads (qualityprobe.yml downloads) was left out of the pool this process built last (1) or served (0). A site rests for a day once it refuses or fails too many networks within four hours, and until the next UTC day once it carried its day's bytes",
+}, []string{"site_host"})
 
 func init() {
 	prometheus.MustRegister(providerDownloadSiteAtRest)
 }
 
-// Reads qualityprobe.yml; absent or unusable catalogs return an error. The
-// entries the parse refused are counted and logged under the parse stage.
+// Reads the deployment's qualityprobe.yml as it stands; an absent or unusable
+// file is an error. It is for judging the file: what serves or judges by the
+// catalog reads LoadServedProviderEgressSites. The entries the parse refused are
+// counted and logged under the parse stage.
 func LoadProviderEgressSites() (*ProviderEgressSites, error) {
-	resource, err := server.Config.SimpleResource(model.ProviderEgressSitesResourceName)
+	file, err := readProviderEgressCatalogFile(ParseProviderEgressSites)
 	if err != nil {
 		return nil, err
 	}
-	sites, err := ParseProviderEgressSites(resource.UnmarshalYamlE)
-	if err != nil {
-		return nil, err
-	}
-	RecordProviderEgressCatalogRefusals(ProviderEgressRefusalStageParse, sites.Refused)
-	return sites, nil
+	RecordProviderEgressCatalogRefusals(ProviderEgressRefusalStageParse, file.sites.Refused)
+	return file.sites, nil
 }
 
 // The pool the prober is served: every active row, probation included (a site
@@ -728,8 +736,7 @@ func LoadProviderEgressSites() (*ProviderEgressSites, error) {
 //
 // Version identifies the contents, canary draws aside, so a log line can say
 // which pool a pass ran. The pool is validated as the prober validates it: a
-// pool it would refuse whole is refused here, so the prober's fallback is the
-// server's decision and says why.
+// pool it would refuse whole is refused here, where the log says why.
 func BuildProviderEgressDestinationPool(
 	rows []*model.ProviderEgressDestination,
 	profile egresshealth.RequestProfile,
@@ -784,9 +791,9 @@ func BuildProviderEgressDestinationPool(
 
 // Serves the pool (GET /network/provider-egress-destinations). A first request
 // seeds an empty pool from the configured contracts without waiting for the
-// refresh task; every response intersects stored state with current config.
+// refresh task; every response intersects stored state with the served catalog.
 func GetProviderEgressDestinationPool(ctx context.Context) (*egresshealth.Pool, error) {
-	sites, err := LoadProviderEgressSites()
+	sites, err := LoadServedProviderEgressSites(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -799,7 +806,54 @@ func GetProviderEgressDestinationPool(ctx context.Context) (*egresshealth.Pool, 
 		}
 		sites.Downloads = downloadsNotAtRest(sites.Downloads, atRest)
 	}
+	sites.loadScoredCountrySites(ctx)
 	return sites.servePool(model.GetProviderEgressDestinations(ctx), server.NowUtc(), nil)
+}
+
+// Serves each country's sites by whether they are scored. A scored site is drawn
+// in place of a general destination, since its outcome counts like one's. A site
+// on probation is only loaded beside a turn's general load
+// (egresshealth.Pool.CountryChecks): in its place it would cost the provider a
+// scored check. While country checks are off (settings.country_checks) it is not
+// served at all. Each part keeps the list's turn share in proportion to its sites,
+// so a site's requests do not depend on how many of the others are scored.
+//
+// A list whose sites are all scored and that has no share of its own is served
+// under countries; every other scored part has a share, and is served where a
+// prober that predates shares does not look.
+func (self *ProviderEgressSites) servedCountryLists(countries map[string][]egresshealth.Destination, pool *egresshealth.Pool) {
+	pool.Countries = map[string][]egresshealth.Destination{}
+	for country, destinations := range countries {
+		scored, unscored := []egresshealth.Destination{}, []egresshealth.Destination{}
+		for _, destination := range destinations {
+			if self.scoredCountrySites[model.ProviderEgressCountrySiteKey{Name: destination.Name, CountryCode: country}] {
+				scored = append(scored, destination)
+			} else {
+				unscored = append(unscored, destination)
+			}
+		}
+		share, own := self.CountryTurnShares[country]
+		if !own {
+			share = egresshealth.DefaultCountryTurnShare
+		}
+		part := func(sites []egresshealth.Destination) egresshealth.CountryList {
+			return egresshealth.CountryList{TurnShare: share * float64(len(sites)) / float64(len(destinations)), Destinations: sites}
+		}
+		if len(unscored) == 0 && !own {
+			pool.Countries[country] = scored
+		} else if 0 < len(scored) {
+			if pool.CountryLists == nil {
+				pool.CountryLists = map[string]egresshealth.CountryList{}
+			}
+			pool.CountryLists[country] = part(scored)
+		}
+		if 0 < len(unscored) && self.Settings.CountryChecks {
+			if pool.CountryChecks == nil {
+				pool.CountryChecks = map[string]egresshealth.CountryList{}
+			}
+			pool.CountryChecks[country] = part(unscored)
+		}
+	}
 }
 
 // The pool served over the stored rows: the general pool of the configured
@@ -829,18 +883,7 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 	}
 	countries, dropped := self.servedCountries(pool.Destinations)
 	RecordProviderEgressCatalogRefusals(ProviderEgressRefusalStageServe, dropped)
-	pool.Countries = countries
-	for country, share := range self.CountryTurnShares {
-		// a list with a share is served apart, where a prober that predates
-		// shares does not look
-		if destinations := countries[country]; 0 < len(destinations) {
-			if pool.CountryLists == nil {
-				pool.CountryLists = map[string]egresshealth.CountryList{}
-			}
-			pool.CountryLists[country] = egresshealth.CountryList{TurnShare: share, Destinations: destinations}
-			delete(countries, country)
-		}
-	}
+	self.servedCountryLists(countries, pool)
 	pool.UrlProbePolicy = &self.UrlProbePolicy
 	if 0 < len(self.CountrySettings) {
 		pool.CountrySettings = self.CountrySettings
@@ -858,8 +901,9 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 		UrlProbePolicy  egresshealth.UrlProbePolicy             `json:"url_probe_policy"`
 		CountrySettings map[string]egresshealth.CountrySettings `json:"country_settings,omitempty"`
 		CountryLists    map[string]egresshealth.CountryList     `json:"country_lists,omitempty"`
+		CountryChecks   map[string]egresshealth.CountryList     `json:"country_checks,omitempty"`
 		Downloads       []download.Target                       `json:"downloads,omitempty"`
-	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists, Downloads: pool.Downloads})
+	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists, CountryChecks: pool.CountryChecks, Downloads: pool.Downloads})
 	if err != nil {
 		return nil, err
 	}

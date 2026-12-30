@@ -140,7 +140,10 @@ type NetworkEmbed struct {
 	// the Embed plan's top-level client allowance, 0 for a network without one,
 	// which has no limit of them
 	ClientLimit int `json:"client_limit"`
-	// exactly what the create cap counts (countNetworkActiveTopLevelClients)
+	// what the create cap counts: exact for an Embed plan's allowance
+	// (countNetworkActiveTopLevelClients); without one, where nothing caps a
+	// create, the devices (countNetworkActiveDevices), of a network with very
+	// many clients those among the first topLevelClientCountExamineBudget
 	ActiveClientCount int `json:"active_client_count"`
 
 	// self-serve Embed (network_embed_request_model.go): none, requested,
@@ -184,8 +187,13 @@ func getNetworkEmbedAt(ctx context.Context, networkId server.Id, settings *Netwo
 	embed := &NetworkEmbed{}
 	server.Db(ctx, func(conn server.PgConn) {
 		embed.Enabled, embed.EverEnabled = readNetworkEmbedState(ctx, conn, networkId)
-		embed.ClientLimit, _ = readNetworkTopLevelClientLimit(ctx, conn, networkId)
-		embed.ActiveClientCount = countNetworkActiveTopLevelClients(ctx, conn, networkId, MaxNetworkTopLevelClientLimit+1, MaxNetworkTopLevelClientLimit+1)
+		clientLimit, override := readNetworkTopLevelClientLimit(ctx, conn, networkId)
+		embed.ClientLimit = clientLimit
+		if override {
+			embed.ActiveClientCount = countNetworkActiveTopLevelClients(ctx, conn, networkId, MaxNetworkTopLevelClientLimit+1, MaxNetworkTopLevelClientLimit+1)
+		} else {
+			embed.ActiveClientCount = countNetworkActiveDevices(ctx, conn, networkId, topLevelClientCountExamineBudget, topLevelClientCountExamineBudget)
+		}
 		fillNetworkEmbedSelfServe(ctx, conn, embed, networkId, settings, now)
 	})
 	return embed

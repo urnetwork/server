@@ -1001,7 +1001,7 @@ func TestArindbCanaryPublicationSkipsTheSlotReadWhenSingle(t *testing.T) {
 			return c.pair.latest, c.pair.old, c.pair.err
 		}
 		filter := testCanaryFilter(nil)
-		if _, err := decideArindbCanaryForPublication(t.Context(), testCanaryClock, rows, &filter, DefaultEgressIndexSettings(), false, map[int]float64{}); err != nil {
+		if _, err := decideArindbCanaryForPublication(t.Context(), testCanaryClock, rows, &filter, DefaultEgressIndexSettings(), map[int]float64{}); err != nil {
 			t.Fatal(err)
 		}
 		if len(reads) != c.reads || (c.reads == 1 && (len(reads[0]) != 1 || reads[0][0] != rows[0].score.ClientId)) {
@@ -1021,7 +1021,7 @@ func TestArindbCanaryFallbackKeepsTheLatestRiskVeto(t *testing.T) {
 	applyArindbServingEpoch(&filter, testCanarySlotIds(slots), slots, testCanaryOldEpoch)
 	passing := true
 	facts := filter.egressFacts(riskyUnderLatest, nil, nil, &passing, DefaultEgressIndexSettings())
-	decision := decideProviderEgress(facts, false)
+	decision := decideProviderEgress(facts)
 	if !filter.hasHardEgressFailure(riskyUnderLatest) || !decision.hardExcluded || decision.quality || decision.speed || decision.online {
 		t.Fatalf("fallback readmitted a provider the latest calls risky: %+v", decision)
 	}
@@ -1065,7 +1065,7 @@ func TestArindbCanaryMembershipIsTheExportRule(t *testing.T) {
 	filter.healthCounts[failing] = ProviderEgressHealthCounts{MeasuredAt: testCanaryClock, FirstMeasuredAt: testCanaryClock.Add(-4 * time.Hour), OKCount: 1, Total: 10}
 	filter.healthCounts[unreliable] = filter.healthCounts[healthy]
 	minimums := map[int]float64{1: 0.95, 2: 0.7, 3: 0.6}
-	membership := arindbCanaryMembershipRule(&filter, DefaultEgressIndexSettings(), false, minimums)
+	membership := arindbCanaryMembershipRule(&filter, DefaultEgressIndexSettings(), minimums)
 	provider := func(clientId server.Id, weight float64) *arindbCanaryProvider {
 		return &arindbCanaryProvider{clientId: clientId, egress: &clientScoreEgress{}, weights: map[int]float64{1: weight}}
 	}

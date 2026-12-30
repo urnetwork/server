@@ -158,6 +158,7 @@ func TestServePoolDropsOnlyACountrySiteCollidingWithAServedEntry(t *testing.T) {
 	sites.Countries["de"] = append([]egresshealth.Destination{{
 		Name: "de-shop", Class: egresshealth.ClassSite, Url: "https://shop.example/", Expect: egresshealth.ExpectBody,
 	}}, sites.Countries["de"]...)
+	testScoreCountrySites(sites)
 	stored := []*model.ProviderEgressDestination{{Name: "candidate-shop", Active: true, Probation: true}}
 	dropped := testutil.ToFloat64(providerEgressCatalogRefusalsTotal.WithLabelValues(ProviderEgressRefusalStageServe, ProviderEgressRefusalCountryConflict))
 
@@ -175,7 +176,7 @@ func TestServePoolDropsOnlyACountrySiteCollidingWithAServedEntry(t *testing.T) {
 	}
 	names := func(country string) string {
 		list := []string{}
-		for _, destination := range pool.Countries[country] {
+		for _, destination := range pool.CountrySites()[country] {
 			list = append(list, destination.Name)
 		}
 		return strings.Join(list, ",")

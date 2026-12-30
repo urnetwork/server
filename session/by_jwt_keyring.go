@@ -30,14 +30,16 @@
 // a forgery, not a rotation.
 //
 // Keys are only added while the process runs. A key the vault no longer lists
-// keeps verifying until restart and no longer signs.
+// keeps verifying until restart and no longer signs. The signed tokens that are
+// no sign-in tokens follow their own rules (derived_key.go), and the vault is
+// read again before their keys are used, at most once a minute.
 //
 // Pinning. A key path names every version of its file (`tls/<domain>/<domain>.key`
 // holds each `tls/<version>/<domain>/<domain>.key`, newest first), so a renewed
 // web certificate under it becomes a token key. A path that names one version
 // (`tls/<version>/<domain>/<domain>.key`) holds that version alone: listing
-// each held version this way pins the token keys, and a later certificate is a
-// web key only. A file is held once however many listed paths resolve to it.
+// the versions that verify this way pins the token keys, and a later certificate
+// is a web key only. A file is held once however many listed paths resolve to it.
 // A pinned version a host lacks holds nothing there, at first use and at every
 // reread, and never stops the host gaining keys under the other paths: a
 // reread that cannot resolve a path keeps the keys the read before held under
@@ -47,6 +49,11 @@
 // (by_jwt_verified_cache.go). Installing a key set that no longer holds a key
 // the previous set held raises the removal generation, which ends every
 // remembered verification at once; gaining keys ends none.
+//
+// Revoked keys. jwt.yml may also name public keys whose tokens must never be
+// accepted again (`revoked_public_keys`, by_jwt_revoked_key.go). They verify
+// nothing: they only give the refusal of a token one of them signed a cause of
+// its own.
 //
 // Signing. A shared secret signs from its `sign_from`; of several, the one
 // whose `sign_from` is latest at or before now. A shared secret without one only
@@ -153,6 +160,9 @@ type byJwtKeyringSettings struct {
 	keyPaths func() ([]byJwtKeyPath, error)
 	// the vault shared secrets (jwt.yml `hs512_keys`); nil reads none
 	secretKeys func() ([]byJwtSecretKeySource, error)
+	// the pem public keys whose tokens are never accepted again (jwt.yml
+	// `revoked_public_keys`); nil reads none
+	revokedPublicKeys func() ([]string, error)
 	// the vault files of a key path, newest version first
 	resourcePaths  func(keyPath string) ([]string, error)
 	now            func() time.Time
@@ -186,6 +196,28 @@ type byJwtKeyringSettings struct {
 	// bounded by its share of the entry count. 16: twice the api's 8 threads,
 	// so lookups rarely wait on one another.
 	verifiedCacheShardCount int
+	// the most refused tokens a second a process checks against a revoked key,
+	// each one signature verification (by_jwt_revoked_key.go). 20: far above
+	// the refusals a process sees in ordinary use, and a small part of one core
+	// (BenchmarkRevokedKeyCheck). Non-positive checks none.
+	revokedKeyMaxChecksPerSecond int
+	// how old a process's view of the vault keys may be when it signs or
+	// verifies a derived token (derived_key.go). 1m: far below every grace
+	// period, and one read of jwt.yml and its key files' times a minute costs
+	// nothing measurable. Non-positive reads them at every use, as often as the
+	// reread interval allows.
+	derivedKeyRefreshInterval time.Duration
+	// how long a process keeps verifying derived tokens with a replaced key
+	// after it first read the key that replaced it, however long ago that one
+	// settled. 1h: a key push reaches every host within it, and each process
+	// reads the vault at least every refresh interval while it signs or
+	// verifies. Non-positive leaves the purposes' grace periods alone.
+	derivedKeyRolloutPeriod time.Duration
+	// the most refused derived tokens a second a process checks against the
+	// held keys that may not sign them. 5: anybody can send a junk token, each
+	// check is an HMAC per held key, and one hit is enough to be seen.
+	// Non-positive checks none.
+	derivedKeyMaxRefusedChecksPerSecond int
 }
 
 func defaultByJwtKeyringSettings() *byJwtKeyringSettings {
@@ -229,17 +261,35 @@ func defaultByJwtKeyringSettings() *byJwtKeyringSettings {
 			}
 			return jwtYml.Hs512Keys, nil
 		},
+		revokedPublicKeys: func() ([]string, error) {
+			resource, err := server.Vault.SimpleResource("jwt.yml")
+			if err != nil {
+				return nil, err
+			}
+			var jwtYml struct {
+				RevokedPublicKeys []string `yaml:"revoked_public_keys"`
+			}
+			if err := resource.UnmarshalYamlE(&jwtYml); err != nil {
+				// the decoder's error can quote a value of jwt.yml
+				return nil, errors.New("jwt.yml revoked_public_keys is not a list of pem public keys")
+			}
+			return jwtYml.RevokedPublicKeys, nil
+		},
 		resourcePaths:  server.Vault.ResourcePaths,
 		now:            time.Now,
 		rereadInterval: byJwtKeyRereadInterval,
 		signingDelay:   byJwtKeySigningDelay,
 		// not set yet: the owner sets it after counting the apps that cannot
 		// swap (PQ plan G3)
-		classicalKeyStopTime:       time.Time{},
-		appVerificationMaxSeries:   400,
-		verifiedCacheMaxEntryCount: 64 * 1024,
-		verifiedCacheMaxEntryAge:   10 * time.Minute,
-		verifiedCacheShardCount:    16,
+		classicalKeyStopTime:                time.Time{},
+		appVerificationMaxSeries:            400,
+		verifiedCacheMaxEntryCount:          64 * 1024,
+		verifiedCacheMaxEntryAge:            10 * time.Minute,
+		verifiedCacheShardCount:             16,
+		revokedKeyMaxChecksPerSecond:        20,
+		derivedKeyRefreshInterval:           time.Minute,
+		derivedKeyRolloutPeriod:             time.Hour,
+		derivedKeyMaxRefusedChecksPerSecond: 5,
 	}
 }
 
@@ -257,11 +307,18 @@ type byJwtKeyring struct {
 	stateLock sync.Mutex
 	// nil until the first read
 	keys *byJwtKeys
+	// the last time the vault was read, the first use included, or tried
+	readTime time.Time
 
 	// the verified tokens' claims; nil when the settings remember none
 	verifiedCache *byJwtVerifiedCache
 	// the label sets of urnetwork_auth_jwt_app_verifications_total
 	appVerificationCounts *byJwtAppVerificationCounts
+	// which refused tokens are checked against a revoked key
+	revokedKeyChecks *byJwtRevokedKeyChecks
+	// which refused derived tokens are checked against the held keys that may
+	// not sign them
+	derivedKeyRefusedChecks *secondLimit
 }
 
 func newByJwtKeyring(settings *byJwtKeyringSettings) *byJwtKeyring {
@@ -269,6 +326,12 @@ func newByJwtKeyring(settings *byJwtKeyringSettings) *byJwtKeyring {
 		settings:              settings,
 		verifiedCache:         newByJwtVerifiedCache(settings),
 		appVerificationCounts: newByJwtAppVerificationCounts(authAppVerificationCounter, settings.appVerificationMaxSeries),
+		revokedKeyChecks: &byJwtRevokedKeyChecks{
+			maxChecksPerSecond: settings.revokedKeyMaxChecksPerSecond,
+		},
+		derivedKeyRefusedChecks: &secondLimit{
+			maxPerSecond: settings.derivedKeyMaxRefusedChecksPerSecond,
+		},
 	}
 }
 
@@ -287,8 +350,32 @@ func (self *byJwtKeyring) heldKeys() *byJwtKeys {
 	if err != nil {
 		panic(err)
 	}
+	self.setReadTime(self.settings.now())
 	self.setKeys(keys)
 	return keys
+}
+
+func (self *byJwtKeyring) setReadTime(readTime time.Time) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.readTime = readTime
+}
+
+// The held keys, read again first when this process last read the vault maxAge
+// ago or longer. A read that fails keeps the held keys, and the next one waits
+// as after any read.
+func (self *byJwtKeyring) freshKeys(maxAge time.Duration) *byJwtKeys {
+	keys := self.heldKeys()
+	due := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return !self.settings.now().Before(self.readTime.Add(maxAge))
+	}()
+	if !due {
+		return keys
+	}
+	self.reread(keys)
+	return self.heldKeys()
 }
 
 func (self *byJwtKeyring) loadedKeys() *byJwtKeys {
@@ -330,6 +417,7 @@ func (self *byJwtKeyring) reread(seenKeys *byJwtKeys) bool {
 	now := self.settings.now()
 	if self.rereadTime.IsZero() || !now.Before(self.rereadTime.Add(self.settings.rereadInterval)) {
 		self.rereadTime = now
+		self.setReadTime(now)
 		readKeys, err := readByJwtKeys(self.settings, keys)
 		if err != nil {
 			glog.Infof("[jwt]reread kept the held keys. err = %s\n", err)
@@ -421,6 +509,11 @@ type byJwtKey struct {
 	kid string
 	// the vault no longer lists it: it verifies and does not sign
 	retired bool
+	// a web certificate's key, by the key path that lists it: it derives no key
+	// while the vault lists a token key of its own (derived_key.go)
+	webKey bool
+	// when this process first held the key
+	firstReadTime time.Time
 }
 
 // What the token's signature is checked against: a shared secret's bytes, or a
@@ -432,14 +525,25 @@ func (self *byJwtKey) verificationKey() any {
 	return self.publicKey
 }
 
-// The algorithm a private key signs and verifies with: its curve's ES algorithm
-// for an ECDSA key, RS512 for an RSA key, the pair alg for a pair, and none for
-// any other key.
+// The algorithm a private key signs and verifies with: its public key's, the
+// pair alg for a pair, and none for any other key.
 func byJwtKeyAlgorithm(privateKey crypto.PrivateKey) string {
 	switch v := privateKey.(type) {
 	case *byJwtPairPrivateKey:
 		return byJwtAlgPair
 	case *ecdsa.PrivateKey:
+		return byJwtPublicKeyAlgorithm(&v.PublicKey)
+	case *rsa.PrivateKey:
+		return byJwtPublicKeyAlgorithm(&v.PublicKey)
+	}
+	return ""
+}
+
+// The algorithm a public key verifies: its curve's ES algorithm for an ECDSA
+// key, RS512 for an RSA key, and none for any other key.
+func byJwtPublicKeyAlgorithm(publicKey crypto.PublicKey) string {
+	switch v := publicKey.(type) {
+	case *ecdsa.PublicKey:
 		switch v.Curve.Params().N.BitLen() {
 		case 256:
 			return byJwtAlgorithmEs256
@@ -448,7 +552,7 @@ func byJwtKeyAlgorithm(privateKey crypto.PrivateKey) string {
 		case 521:
 			return byJwtAlgorithmEs512
 		}
-	case *rsa.PrivateKey:
+	case *rsa.PublicKey:
 		return byJwtAlgorithmRs512
 	}
 	return ""
@@ -509,6 +613,9 @@ type byJwtKeys struct {
 	// the listed key files held under each key path, so a reread that cannot
 	// resolve the path keeps them
 	keyPathKeys map[byJwtKeyPath][]*byJwtKey
+	// what jwt.yml lists as revoked; nil when it was never read. None of them
+	// is in the fields above, so none verifies a token.
+	revokedKeys *byJwtRevokedKeys
 	// raised whenever an installed set drops a key the set before it verified
 	// with (`byJwtKeyring.setKeys`); a verification remembered under an older
 	// generation no longer answers
@@ -554,9 +661,14 @@ func (self *byJwtKeys) signingKey(now time.Time, signingDelay time.Duration) *by
 // newest ecdsa key, else the newest rsa key. Retired keys never sign. Nil when
 // no listed key file can sign.
 func (self *byJwtKeys) classicalSigningKey(now time.Time, signingDelay time.Duration) *byJwtKey {
+	return classicalSigningKeyOf(self.keys, now, signingDelay)
+}
+
+// classicalSigningKey among keys, in vault order.
+func classicalSigningKeyOf(keys []*byJwtKey, now time.Time, signingDelay time.Duration) *byJwtKey {
 	settleTime := now.Add(-signingDelay)
 	var settledEcdsaKey, settledRsaKey, newestEcdsaKey, newestRsaKey *byJwtKey
-	for _, key := range self.keys {
+	for _, key := range keys {
 		if key.retired {
 			continue
 		}
@@ -606,25 +718,6 @@ func (self *byJwtKeys) pairSigningKey(now time.Time, signingDelay time.Duration)
 		}
 	}
 	return newestKey
-}
-
-// The private keys of the single key files in order, the signing key first.
-// With no signing key, in order. Shared secrets have none, and pairs are left
-// out.
-func (self *byJwtKeys) privateKeysSigningFirst(signingKey *byJwtKey) []crypto.PrivateKey {
-	privateKeys := []crypto.PrivateKey{}
-	if signingKey != nil && signingKey.privateKey != nil {
-		privateKeys = append(privateKeys, signingKey.privateKey)
-	}
-	for _, key := range self.keys {
-		if _, ok := key.privateKey.(*byJwtPairPrivateKey); ok {
-			continue
-		}
-		if key != signingKey && key.privateKey != nil {
-			privateKeys = append(privateKeys, key.privateKey)
-		}
-	}
-	return privateKeys
 }
 
 // Reads the keys the vault lists, reusing every file that previous holds and
@@ -723,11 +816,13 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			}
 			logLoadedPrivateKey(keyType, path)
 			key := &byJwtKey{
-				path:       path,
-				modifyTime: modifyTime,
-				privateKey: privateKey,
-				publicKey:  publicKey(privateKey),
-				algorithm:  byJwtKeyAlgorithm(privateKey),
+				path:          path,
+				modifyTime:    modifyTime,
+				privateKey:    privateKey,
+				publicKey:     publicKey(privateKey),
+				algorithm:     byJwtKeyAlgorithm(privateKey),
+				webKey:        !keyPath.pair && isWebKeyPath(keyPath.name),
+				firstReadTime: settings.now(),
 			}
 			if kid, err := jwtKid(key.publicKey); err == nil {
 				key.kid = kid
@@ -762,6 +857,7 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			continue
 		}
 		secretKids[key.kid] = true
+		key.firstReadTime = settings.now()
 		if previous != nil {
 			if heldKey := previous.kidKeys[key.kid]; heldKey != nil && heldKey.secret != nil && !heldKey.retired && heldKey.signFrom.Equal(key.signFrom) {
 				key = heldKey
@@ -811,6 +907,12 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			keys.algorithmKeys[key.algorithm] = append(keys.algorithmKeys[key.algorithm], key)
 		}
 	}
+
+	var previousRevokedKeys *byJwtRevokedKeys
+	if previous != nil {
+		previousRevokedKeys = previous.revokedKeys
+	}
+	keys.revokedKeys = readByJwtRevokedKeys(settings, previousRevokedKeys)
 	return keys, nil
 }
 
@@ -877,6 +979,7 @@ func Testing_UseByJwtSharedSecret(secret []byte) func() {
 	settings.keyPaths = func() ([]byJwtKeyPath, error) {
 		return nil, nil
 	}
+	settings.revokedPublicKeys = nil
 	settings.secretKeys = func() ([]byJwtSecretKeySource, error) {
 		return []byJwtSecretKeySource{
 			{
@@ -892,6 +995,32 @@ func Testing_UseByJwtSharedSecret(secret []byte) func() {
 	}
 }
 
+// Testing_UseByJwtVault makes the process read its key files from the vault
+// directory vaultRoot, as if its jwt.yml listed keyPaths and nothing else, and
+// returns the function that restores the process keyring. For tests of which
+// keys count through a service. It replaces the keyring, so no goroutine that
+// signs or verifies may run while it is called.
+func Testing_UseByJwtVault(vaultRoot string, keyPaths ...string) func() {
+	previous := defaultByJwtKeyring
+	settings := defaultByJwtKeyringSettings()
+	settings.keyPaths = func() ([]byJwtKeyPath, error) {
+		paths := make([]byJwtKeyPath, 0, len(keyPaths))
+		for _, keyPath := range keyPaths {
+			paths = append(paths, byJwtKeyPath{name: keyPath})
+		}
+		return paths, nil
+	}
+	settings.secretKeys = nil
+	settings.revokedPublicKeys = nil
+	settings.resourcePaths = func(keyPath string) ([]string, error) {
+		return server.ResolveResourcePaths(vaultRoot, "test", keyPath)
+	}
+	defaultByJwtKeyring = newByJwtKeyring(settings)
+	return func() {
+		defaultByJwtKeyring = previous
+	}
+}
+
 // A copy of the set that also holds addedKeys, listed after its own.
 func (self *byJwtKeys) withKeys(addedKeys ...*byJwtKey) *byJwtKeys {
 	keys := &byJwtKeys{
@@ -901,6 +1030,7 @@ func (self *byJwtKeys) withKeys(addedKeys ...*byJwtKey) *byJwtKeys {
 		pathKeys:              self.pathKeys,
 		pathFailedModifyTimes: self.pathFailedModifyTimes,
 		keyPathKeys:           self.keyPathKeys,
+		revokedKeys:           self.revokedKeys,
 	}
 	for _, key := range addedKeys {
 		if _, ok := keys.kidKeys[key.kid]; !ok && key.kid != "" {

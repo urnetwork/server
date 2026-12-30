@@ -230,12 +230,13 @@ func (self *encryptionResetPair) connect(t testing.TB, ctx context.Context, name
 	if err := waitForTestConnectPlatformTransport(ctx, []*connect.PlatformTransport{side.transport}, self.settings.ProgressTimeout); err != nil {
 		t.Fatalf("client %s's transport: %v", name, err)
 	}
-	if err := waitForTestConnectProvideModes(ctx, self.settings.ProgressTimeout, func(ackCallback func(error)) {
-		side.client.ContractManager().SetProvideModesWithAckCallback(map[protocol.ProvideMode]bool{
-			protocol.ProvideMode_Network: true,
-			protocol.ProvideMode_Public:  true,
-		}, ackCallback)
-	}); err != nil {
+	ack := make(chan struct{})
+	sendTime := time.Now()
+	side.client.ContractManager().SetProvideModesWithAckCallback(map[protocol.ProvideMode]bool{
+		protocol.ProvideMode_Network: true,
+		protocol.ProvideMode_Public:  true,
+	}, func(error) { close(ack) })
+	if err := waitForTestConnectProvide(ctx, side.clientId, model.ProvideModePublic, ack, sendTime, self.settings.ProgressTimeout); err != nil {
 		t.Fatalf("client %s's provide modes: %v", name, err)
 	}
 }

@@ -34,6 +34,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // api's vault file of flagger key digests.
@@ -112,7 +113,7 @@ func NewAbuseFlaggerVerifier(data []byte, listedIds []string) (*AbuseFlaggerVeri
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(file); err != nil {
-		return nil, refuse("%v", err)
+		return nil, fmt.Errorf("%w: %w", ErrAbuseFlaggerFileRefused, yamlerror.Decode(AbuseFlaggerFileName, data, file, err))
 	}
 	self := &AbuseFlaggerVerifier{}
 	seen := map[string]bool{}

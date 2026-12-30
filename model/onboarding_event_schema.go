@@ -163,6 +163,12 @@ const (
 	// in-app offer test's arm. The step shows the offer in every arm, so the
 	// rollup counts the network in neither.
 	EventOfferExtensionExposed = "offer.extension.exposed"
+	// EventProductUpdatesUnsubscribeApplied records that the daily pass over
+	// the unsubscribes Brevo keeps turned the network's product updates off:
+	// when the address unsubscribed, and what an undo restores, the preference
+	// as it was and the consent that ended
+	// (UnsubscribeProductUpdatesOnNetworkInTx).
+	EventProductUpdatesUnsubscribeApplied = "product_updates.unsubscribe_applied"
 )
 
 // The re-engagement program's events (mmm/reengagement/PLAN.md
@@ -559,6 +565,14 @@ var eventSpecs = func() map[string]*EventSpec {
 		{Name: EventOfferExtensionExposed, ServerOnly: true, Owner: EventOwnerS3, Props: map[string]*EventPropSpec{
 			// whether the answer had an offer that can be redeemed
 			"shows": propBool(true),
+		}},
+		{Name: EventProductUpdatesUnsubscribeApplied, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
+			"unsubscribe_time": propToken(true),
+			// false when product updates were on by default
+			"had_preference": propBool(true),
+			"source":         propToken(false),
+			"source_time":    propToken(false),
+			"consent_id":     propToken(false),
 		}},
 		{Name: EventReengageEpisodeStarted, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
 			"stream":     propEnum(true, ReengagementStreamValues...),

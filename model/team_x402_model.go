@@ -477,9 +477,9 @@ func teamX402RequireTeamInTx(ctx context.Context, tx server.PgTx, networkId serv
 // is an agent-only one, the month from now, or from where the live chain ends,
 // for TeamX402PeriodDuration, its renewal and its team grant with no credit
 // line. The paid Pro days that the month covers come after it
-// (team_pro_days_model.go). The caller refreshes the tier after commit (UpdateProNetwork). prices
-// names the seats sold; the grant reads the Team's data from pro.yml. Returns
-// the window.
+// (team_pro_days_model.go). The caller refreshes the tier after commit
+// (UpdateProNetwork). prices names the seats sold; the grant reads the Team's
+// data from pro.yml. Returns the window.
 func GrantTeamX402MonthInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -528,8 +528,10 @@ func GrantTeamX402MonthInTx(
 }
 
 // A Team month where the binary links no Team (the file header): the month's own
-// row, the Pro renewal and Pro's data for the same window. The paid Pro days that the
-// month covers are added after everything the network has paid for.
+// row, the Pro renewal and Pro's data for the same window. It starts at now, or where
+// the live chain ends, in a second no other x402 month has (X402MonthStartInTx). The
+// paid Pro days that the month covers are added after everything the network has paid
+// for.
 func grantTeamX402MonthBeforeTeamsInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -544,6 +546,7 @@ func grantTeamX402MonthBeforeTeamsInTx(
 	if plan.Live && plan.EndTime != nil {
 		startTime = *plan.EndTime
 	}
+	startTime = X402MonthStartInTx(tx, ctx, networkId, startTime, TeamX402PeriodDuration)
 	endTime = startTime.Add(TeamX402PeriodDuration)
 	addTeamX402PeriodInTx(ctx, tx, networkId, &teamX402Period{
 		transactionId: transactionId,

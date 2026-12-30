@@ -44,6 +44,9 @@ func (redisProcessProbe) check(ctx context.Context, env *probeEnv) ([]finding, e
 // The bounded collector reads only proc stat/boot identity, never process argv.
 // Both complete censuses and every same-generation interval must succeed before
 // any CPU row is published. Source failures cannot discard kernel evidence.
+// A census that a busy host disturbed (it ran past its budget, or a process
+// ended between the listing and its read) is taken again, at most
+// MAX_CENSUS_TRIES times; what a census read wrong is never read again.
 const redisProcessCpuScript = `import hashlib
 import os
 import re
@@ -55,7 +58,11 @@ MAX_ENTRIES = 16384
 MAX_REDIS = 512
 MAX_STAT_BYTES = 4096
 MAX_CENSUS_NS = 250000000
+MAX_CENSUS_TRIES = 3
 MAX_UINT64 = 18446744073709551615
+
+class Disturbed(Exception):
+    pass
 
 def read_bounded(path, limit):
     with open(path, "rb") as source:
@@ -78,7 +85,13 @@ def boot_id():
         raise ValueError()
     return value
 
-def sample():
+def within_budget(began, observed):
+    if observed < began:
+        raise ValueError()
+    if observed - began > MAX_CENSUS_NS:
+        raise Disturbed()
+
+def census():
     began = time.monotonic_ns()
     if began <= 0:
         raise ValueError()
@@ -96,12 +109,13 @@ def sample():
         raise ValueError()
     processes = {}
     for pid in sorted(pids):
-        if not 0 <= time.monotonic_ns() - began <= MAX_CENSUS_NS:
-            raise ValueError()
-        raw = read_bounded("/proc/" + str(pid) + "/stat", MAX_STAT_BYTES)
+        within_budget(began, time.monotonic_ns())
+        try:
+            raw = read_bounded("/proc/" + str(pid) + "/stat", MAX_STAT_BYTES)
+        except (FileNotFoundError, ProcessLookupError):
+            raise Disturbed()
         observed = time.monotonic_ns()
-        if not 0 <= observed - began <= MAX_CENSUS_NS:
-            raise ValueError()
+        within_budget(began, observed)
         prefix = (str(pid) + " (").encode("ascii")
         end = raw.rfind(b") ")
         if not raw.startswith(prefix) or end < len(prefix):
@@ -119,9 +133,18 @@ def sample():
             processes[pid] = (start, user, system, observed, virt, rss)
             if len(processes) > MAX_REDIS:
                 raise ValueError()
-    if boot != boot_id() or not 0 <= time.monotonic_ns() - began <= MAX_CENSUS_NS:
+    if boot != boot_id():
         raise ValueError()
+    within_budget(began, time.monotonic_ns())
     return boot, processes, began
+
+def sample():
+    for _ in range(MAX_CENSUS_TRIES - 1):
+        try:
+            return census()
+        except Disturbed:
+            pass
+    return census()
 
 try:
     ticks = os.sysconf("SC_CLK_TCK")

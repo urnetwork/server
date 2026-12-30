@@ -152,6 +152,10 @@ type clientScoreSupply struct {
 	// absent, and by decision, zero included. Nil for none.
 	countryFloor      map[clientScoreCountryFloorKey]int
 	countryFloorFleet map[string]int
+	// The providers on offer from their country's reserve
+	// (provider_country_reserve.go), which countries and fleet count with the
+	// rest, by country; a country without one is absent. Nil for none.
+	countryReserve map[string]int
 }
 
 // Counts the admitted providers of every country target, and of every
@@ -254,6 +258,17 @@ var (
 		"Providers the country floor admitted to Online below the URL bar in all country targets, by decision, from the same export",
 		[]string{"decision"}, nil,
 	)
+	// a country without a provider on reserve has no series
+	clientScoreCountryReserveProvidersDesc = prometheus.NewDesc(
+		"urnetwork_client_score_country_reserve_providers",
+		"Providers on offer from their country's reserve, which waives the reliability rule alone where a country has too few without it, by country target, from the same export",
+		[]string{"country"}, nil,
+	)
+	clientScoreCountryReserveCountriesDesc = prometheus.NewDesc(
+		"urnetwork_client_score_country_reserve_countries",
+		"Countries with a provider on offer from the country reserve, from the same export",
+		nil, nil,
+	)
 )
 
 // Publishes this process's latest measurement atomically, so a scrape sees
@@ -314,6 +329,7 @@ func (self *clientScoreSupplyCollector) publish(ctx context.Context, supply *cli
 			pool:              supply.pool,
 			countryFloor:      maps.Clone(supply.countryFloor),
 			countryFloorFleet: maps.Clone(supply.countryFloorFleet),
+			countryReserve:    maps.Clone(supply.countryReserve),
 		}
 	}()
 	self.publication(ctx)
@@ -409,6 +425,8 @@ func (self *clientScoreSupplyCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- clientScoreSupplyMeasuredDesc
 	ch <- clientScoreCountryFloorProvidersDesc
 	ch <- clientScoreCountryFloorProvidersFleetDesc
+	ch <- clientScoreCountryReserveProvidersDesc
+	ch <- clientScoreCountryReserveCountriesDesc
 }
 
 func (self *clientScoreSupplyCollector) Collect(ch chan<- prometheus.Metric) {
@@ -438,5 +456,13 @@ func (self *clientScoreSupplyCollector) Collect(ch chan<- prometheus.Metric) {
 	for decision, count := range supply.countryFloorFleet {
 		ch <- prometheus.MustNewConstMetric(clientScoreCountryFloorProvidersFleetDesc, prometheus.GaugeValue, float64(count), decision)
 	}
+	countryReserveCountries := 0
+	for country, count := range supply.countryReserve {
+		if clientScoreSupplyCountry(country) && 0 < count {
+			countryReserveCountries += 1
+			ch <- prometheus.MustNewConstMetric(clientScoreCountryReserveProvidersDesc, prometheus.GaugeValue, float64(count), country)
+		}
+	}
+	ch <- prometheus.MustNewConstMetric(clientScoreCountryReserveCountriesDesc, prometheus.GaugeValue, float64(countryReserveCountries))
 	ch <- prometheus.MustNewConstMetric(clientScoreSupplyMeasuredDesc, prometheus.GaugeValue, float64(supply.measuredAt.Unix()))
 }

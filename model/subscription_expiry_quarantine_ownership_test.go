@@ -94,7 +94,7 @@ func TestExpiryNativeCloseTakesNoProviderPublicationOwner(t *testing.T) {
 		pendingOwners := func() (pending int) {
 			server.Db(ctx, func(conn server.PgConn) {
 				server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name=ANY($1)`,
-					[]string{task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName(),
+					[]string{removedProviderTotalsFunctionName,
 						task.NewTaskTarget(ApplyLegacyNetEscrowMirror).TargetFunctionName()}).Scan(&pending))
 			})
 			return

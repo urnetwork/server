@@ -161,8 +161,8 @@ func (self *offerCodeMoveFakeStore) NetworkDeleted(networkId server.Id) bool {
 	return false
 }
 
-func (self *offerCodeMoveFakeStore) GuestReach(networkId server.Id, now time.Time) (string, bool, error) {
-	return "it is not a guest account", self.state.networks[networkId], nil
+func (self *offerCodeMoveFakeStore) GuestReach(networkId server.Id, now time.Time) (model.GuestReach, bool, error) {
+	return model.GuestReach{Reason: "it is not a guest account"}, self.state.networks[networkId], nil
 }
 
 func (self *offerCodeMoveFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {

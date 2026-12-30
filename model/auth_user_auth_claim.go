@@ -7,7 +7,8 @@ package model
 //     proved it) or not;
 //   - an Apple or Google sign-in row with that email (the provider verified
 //     it);
-//   - network_user.user_auth, the identity the account was created with.
+//   - network_user.user_auth, the identity the account was created with, until
+//     the account removes that sign-in (auth_account_user_auth.go).
 //
 // A hold is pending when it rests on an unverified password row alone: an email
 // or phone sign-up nobody verified (the row, and the legacy column of the
@@ -57,6 +58,10 @@ type userAuthHold struct {
 	sso bool
 	// network_user.user_auth is the address
 	legacy bool
+	// network_user.user_auth is the address of a sign-in the account removed,
+	// or of a user without a network: it holds nothing
+	// (settleAccountUserAuthHoldInTx)
+	removed bool
 	// network_user.auth_type
 	createAuthType string
 }
@@ -80,8 +85,13 @@ func (self *userAuthHold) proven() bool {
 		(self.legacy && isSsoAuthType(self.createAuthType))
 }
 
+// The account has the address as a sign-in, proven or not.
+func (self *userAuthHold) held() bool {
+	return self.passwordRow || self.sso || self.legacy
+}
+
 // The hold rests on an unverified sign-in alone. An address the legacy column
-// holds without a row (a sign-in its account removed) is not pending: that
+// holds without a row (a sign-in that never got one) is not pending: that
 // column cannot tell whether it was ever verified, so it keeps refusing others.
 func (self *userAuthHold) pending() bool {
 	return self.passwordRow && !self.proven()
@@ -92,9 +102,9 @@ func (self *userAuthHold) stale(now time.Time) bool {
 }
 
 // Whether the hold yields to a claim on its address: to a proof at once, to
-// another claim once it is stale.
+// another claim once it is stale. A removed sign-in yields to any.
 func (self *userAuthHold) yields(proof bool, now time.Time) bool {
-	return self.pending() && (proof || self.stale(now))
+	return self.removed || self.pending() && (proof || self.stale(now))
 }
 
 // Reads every account's hold on userAuth, a normalized email or phone, in the
@@ -179,6 +189,10 @@ func userAuthHoldsInTx(ctx context.Context, tx server.PgTx, userAuth string) []*
 		}
 	})
 
+	for _, hold := range holds {
+		settleAccountUserAuthHoldInTx(ctx, tx, hold)
+	}
+
 	return holds
 }
 
@@ -235,8 +249,13 @@ func releaseUserAuthHoldsInTx(ctx context.Context, tx server.PgTx, userAuth stri
 // unverified row is deleted, and a sign-up's legacy column is cleared, so the
 // address no longer names the account anywhere. An account left with another
 // sign-in method owes its admin the sign-in notice of the removal; a sign-up
-// that was never verified is left with none, and has no one to tell.
+// that was never verified is left with none, and has no one to tell. A sign-in
+// the account removed itself owed its notice then.
 func releaseUserAuthHoldInTx(ctx context.Context, tx server.PgTx, userAuth string, hold *userAuthHold) {
+	if hold.removed {
+		releaseAccountUserAuthInTx(ctx, tx, hold.userId, userAuth)
+		return
+	}
 	watch := watchSignInMethodsInTx(ctx, tx, hold.userId)
 	_, userAuthType := NormalUserAuth(userAuth)
 

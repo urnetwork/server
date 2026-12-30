@@ -17,6 +17,12 @@ const UrlSourceSecurityRecheck = "security_recheck"
 // site on probation is not scored and its post-quantum result would be lost.
 const UrlSourceGeneralPostQuantum = "general_post_quantum"
 
+// Whether a turn of this UrlSource drew the general list as every turn of its
+// provider would: no recheck, no post-quantum turn, no country draw.
+func UrlSourceGeneralDraw(source string) bool {
+	return source == "general" || source == "general_country_unavailable"
+}
+
 // The share of a provider's normal turns drawn from its country's list, unless
 // the list has one of its own (Pool.CountryLists).
 const DefaultCountryTurnShare = 0.5
@@ -70,7 +76,9 @@ func checkUrlProbe(ctx context.Context, client *http.Client, opts Options) (*Res
 		standIns = nil
 	} else {
 		if len(country) == 0 {
-			source = "general_country_unavailable"
+			if !opts.CountryChecked {
+				source = "general_country_unavailable"
+			}
 		} else if opts.E2e != nil {
 			source = UrlSourceGeneralPostQuantum
 		} else if rng.Float64() < opts.countryTurnShare() {

@@ -91,12 +91,12 @@ func TestProvidersDeviceVersionPromqlUsesOneFreshSnapshot(t *testing.T) {
 		inputs := []map[string]string{
 			series("urnetwork_stats_provider_egress_source_started_seconds", "old", "", "1180"),
 			series("urnetwork_stats_provider_egress_source_started_seconds", "new", "", "1190"),
-			series("urnetwork_stats_provider_modern_gate_shadow", "old", labels+`,outcome="modern"`, "99"),
-			series("urnetwork_stats_provider_modern_gate_shadow", "new", labels+`,outcome="modern"`, "6"),
-			series("urnetwork_stats_provider_modern_gate_shadow", "new", labels+`,outcome="not_post_quantum"`, "1"),
-			series("urnetwork_stats_provider_modern_gate_shadow", "new", labels+`,outcome="no_resizable_windows"`, "1"),
-			series("urnetwork_stats_provider_modern_gate_shadow", "new", labels+`,outcome="no_evidence"`, "1"),
-			series("urnetwork_stats_provider_modern_gate_shadow", "new", labels+`,outcome="stale_evidence"`, "1"),
+			series("urnetwork_stats_provider_modern_members", "old", labels+`,outcome="modern"`, "99"),
+			series("urnetwork_stats_provider_modern_members", "new", labels+`,outcome="modern"`, "6"),
+			series("urnetwork_stats_provider_modern_members", "new", labels+`,outcome="not_post_quantum"`, "1"),
+			series("urnetwork_stats_provider_modern_members", "new", labels+`,outcome="no_resizable_windows"`, "1"),
+			series("urnetwork_stats_provider_modern_members", "new", labels+`,outcome="no_evidence"`, "1"),
+			series("urnetwork_stats_provider_modern_members", "new", labels+`,outcome="stale_evidence"`, "1"),
 		}
 		tests = append(tests, map[string]any{"name": bucket + ": modern share includes unknown outcomes and excludes older replica", "interval": "1m", "input_series": inputs, "promql_expr_test": []map[string]any{{"expr": expression, "eval_time": "20m", "exp_samples": []map[string]any{{"labels": "{}", "value": 0.6}}}}})
 	}

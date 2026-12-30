@@ -30,6 +30,9 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 	env.ApplyDbMigrations = false
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		// the reserve would send held providers to the website checks, whose tables
+		// aren't here
+		egressTestCountryReserveOff(t)
 		cohortTestTables(ctx)
 		country, group := cohortTestId(1000000), cohortTestId(2000000)
 		cohortTestExec(ctx, `INSERT INTO location VALUES($1,'country','Synthetic',NULL,NULL,NULL,'us');`, country)
@@ -109,13 +112,12 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 		observer, closeObservation := cohortObserveQueries(t, ctx)
 		defer closeObservation()
 		settings := egressIndexSettings()
-		// ModernOnlineCounts joined the dashboard counts with 92a738f17
-		// (FP2-MODERN.md); every Online member counts under its modern outcome
+		// every member of a bucket counts under its modern outcome
 		// CapabilityCounts and PostQuantumCounts joined them with FP2-PROTOCOL.md
 		// §8.1: every provider here is v4-only with one run in the window, so it
 		// keeps its advertised labels, ipv4+dualproto, and has no
 		// post-quantum outcome
-		wantCounts := &ProviderEgressCounts{BucketIndexCounts: map[string]map[string]int64{}, ReasonCounts: map[string]int64{}, MaxIndex: settings.MaxIndex(), ModernGateShadowCounts: newProviderModernGateShadowCounts(), ModernOnlineCounts: newProviderModernOnlineCounts(), CapabilityCounts: newProviderEgressCapabilityCounts(), PostQuantumCounts: newProviderPostQuantumCounts(),
+		wantCounts := &ProviderEgressCounts{BucketIndexCounts: map[string]map[string]int64{}, ReasonCounts: map[string]int64{}, MaxIndex: settings.MaxIndex(), ModernCounts: newProviderModernCounts(), CapabilityCounts: newProviderEgressCapabilityCounts(), PostQuantumCounts: newProviderPostQuantumCounts(),
 			// none of the fixture's providers is seal-proven (58f465356)
 			PostQuantumIdentityCounts: map[string]int64{ProviderPostQuantumIdentityListed: 0, ProviderPostQuantumIdentityUnlisted: 0}}
 		for _, bucket := range ProviderEgressBuckets {
@@ -131,8 +133,8 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 			index := 0
 			quality := true
 			facts := fleet.egressFacts(id, &code, &index, &quality, settings)
-			d := decideProviderEgress(facts, providerEgressTestEnabled())
-			countProviderModernOnline(wantCounts.ModernOnlineCounts, facts, d)
+			d := decideProviderEgress(facts)
+			countProviderModern(wantCounts.ModernCounts, facts, d)
 			if d.quality {
 				wantCounts.BucketIndexCounts[RankModeQuality]["0"]++
 				wantCounts.CapabilityCounts[RankModeQuality][ProviderCapabilityIpIpv4][ProviderCapabilityProtocolDualproto]++
@@ -151,7 +153,6 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 			if d.reason != "" {
 				wantCounts.ReasonCounts[d.reason]++
 			}
-			countProviderModernGateShadow(wantCounts.ModernGateShadowCounts, d)
 			if !fleet.hasHardEgressFailure(id) && d.counted {
 				wantLocation++
 			}

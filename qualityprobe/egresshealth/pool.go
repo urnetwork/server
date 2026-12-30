@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,11 +42,11 @@ const maxPoolBytes = 4 * 1024 * 1024
 // data loaded from config/<env>/qualityprobe.yml, never a compiled-in fallback.
 type Pool struct {
 	// Identifies the pool's contents, so a log line or a stored run
-	// can say which pool it was drawn from. BuiltinPool is version 0.
+	// can say which pool it was drawn from.
 	Version     int       `json:"version"`
 	GeneratedAt time.Time `json:"generated_at"`
-	// Sampled per run exactly as the built-in table is (see
-	// sampleSizes); the blackhole check draws from its connectivity class.
+	// Sampled per run (see sampleSizes); the blackhole check draws from its
+	// connectivity class.
 	Destinations []Destination `json:"destinations"`
 	// Country targets are disjoint from the general catalog. Absence is a
 	// catalog coverage gap, not a provider failure or an additional FP2 gate.
@@ -56,6 +57,11 @@ type Pool struct {
 	// shares ignores it, and so never draws half of the turns of a country with
 	// very many providers from such a list, which would load its sites too much.
 	CountryLists map[string]CountryList `json:"country_lists,omitempty"`
+	// The country sites that are not scored yet. They are never drawn in place
+	// of a destination: a turn the claim marked for it loads one beside its own
+	// load, with the list's turn share as the chance (url_country_check.go). A
+	// prober that predates the field loads none of them.
+	CountryChecks map[string]CountryList `json:"country_checks,omitempty"`
 	// What every request carries. An empty UserAgent means the
 	// default (see RequestProfile.orDefault).
 	Profile        RequestProfile  `json:"profile"`
@@ -111,7 +117,7 @@ func (self *Pool) CountryList(country string) ([]Destination, float64) {
 	return self.Countries[country], DefaultCountryTurnShare
 }
 
-// Every country site the pool serves, by country, of both fields.
+// Every country site the pool serves, by country, scored or not.
 func (self *Pool) CountrySites() map[string][]Destination {
 	sites := map[string][]Destination{}
 	if self == nil {
@@ -120,6 +126,9 @@ func (self *Pool) CountrySites() map[string][]Destination {
 	maps.Copy(sites, self.Countries)
 	for country, list := range self.CountryLists {
 		sites[country] = list.Destinations
+	}
+	for country, list := range self.CountryChecks {
+		sites[country] = slices.Concat(sites[country], list.Destinations)
 	}
 	return sites
 }
@@ -146,10 +155,9 @@ var ErrPoolUnavailable = errors.New("egresshealth: could not get a usable destin
 //
 // A pool with one broken entry is refused whole rather than run without it.
 // Running a partial pool would change the sample's composition -- a class
-// short, a name missing from every run -- without anything saying so, while
-// the fallback the caller takes instead, the built-in table, is always a
-// well-defined measurement. The error names every entry that failed, so the
-// server-side fault is one log line away.
+// short, a name missing from every run -- without anything saying so. The server
+// refuses such an entry before it serves the pool. The error names every entry
+// that failed, so the server-side fault is one log line away.
 func FetchPool(ctx context.Context, client *http.Client, url string, secret string) (*Pool, error) {
 	if client == nil {
 		return nil, fmt.Errorf("%w: %w", ErrPoolUnavailable, ErrNilClient)
@@ -192,8 +200,7 @@ func FetchPool(ctx context.Context, client *http.Client, url string, secret stri
 }
 
 // Reports why a destination list cannot be run as a
-// pool, or nil. It holds a pool to the rules the built-in table's own tests
-// hold it to, so a server-side mistake is refused at the prober rather than
+// pool, or nil, so a server-side mistake is refused at the prober rather than
 // measured as a provider fault on every exit:
 //
 //   - every destination is valid on its own (see Destination.Validate);
@@ -225,6 +232,16 @@ func ValidateDestinations(dests []Destination) error {
 		return errors.New("the pool cannot be run: " + strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// The country's sites that are not scored yet, and the share of its providers'
+// marked turns that load one of them; no list draws nothing.
+func (self *Pool) CountryCheckList(country string) ([]Destination, float64) {
+	if self == nil {
+		return nil, 0
+	}
+	list := self.CountryChecks[strings.ToLower(strings.TrimSpace(country))]
+	return list.Destinations, list.TurnShare
 }
 
 // Whether a country key is one the prober matches a provider's country to: a
@@ -270,6 +287,17 @@ func ValidatePool(pool *Pool) error {
 			return fmt.Errorf("country %s: turn_share %v must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
 		}
 	}
+	for country, list := range pool.CountryChecks {
+		if !CountryTurnShareValid(list.TurnShare) {
+			return fmt.Errorf("country %s: turn_share %v of its unscored sites must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
+		}
+		scored, _ := pool.CountryList(country)
+		for _, destination := range list.Destinations {
+			if slices.ContainsFunc(scored, func(other Destination) bool { return other.Name == destination.Name }) {
+				return fmt.Errorf("country %s: %q is both scored and not", country, destination.Name)
+			}
+		}
+	}
 	for country, destinations := range pool.CountrySites() {
 		if len(country) != 2 || country[0] < 'a' || country[0] > 'z' || country[1] < 'a' || country[1] > 'z' {
 			return errors.New("country catalog key must be a lower-case two-letter code")
@@ -292,8 +320,7 @@ func ValidatePool(pool *Pool) error {
 
 // Reports why one destination cannot be loaded as declared, or nil.
 //
-// Every rule here is one the built-in table is already held to by its tests,
-// restated for data that arrives over the network:
+// The rules, for data that arrives over the network:
 //
 //   - a name, and a class that is one of Classes;
 //   - an https url on the default port. Plaintext could be forged by the very

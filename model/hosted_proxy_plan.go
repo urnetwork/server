@@ -56,12 +56,18 @@ const (
 // (AuthNetworkClientError.Reason) for a hosted proxy that needs Pro.
 const ReasonProxyProRequired = "proxy_pro_required"
 
+// HostedProxySpecialNeedsMessage ends what a network without hosted proxies in
+// its plan is told, a person's client and an agent alike. It is plain text, with
+// no link in it, and ends with the address: what is written after it starts on
+// a new line.
+const HostedProxySpecialNeedsMessage = "Special proxy needs? Tell us about your use case: support@ur.io"
+
 // HostedProxyProRequiredMessage is what a person's client is told: the create's
 // refusal, and the proxy's api listener's, which our extension and apps call. It
-// names both ways on: Pro, and the Embed plan for many proxies. The published
-// browser extensions show it as it is, to people who never read "hosted proxy"
-// there, so it names the extension and where Pro is.
-const HostedProxyProRequiredMessage = "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed"
+// names both ways on: Pro, and us for special needs. The published browser
+// extensions show it as it is, to people who never read "hosted proxy" there, so
+// it names the extension and where Pro is.
+const HostedProxyProRequiredMessage = "Hosted proxies and the browser extension come with UR Pro, together with 10 TiB a month. Get UR Pro at ur.io. " + HostedProxySpecialNeedsMessage
 
 // HostedProxyAgentMessage is what an agent is told in its place: agents buy
 // Teams, not Pro (owner 2026-12-18), so it names no plan to buy. Where x402
@@ -69,7 +75,7 @@ const HostedProxyProRequiredMessage = "Hosted proxies, including the browser ext
 // the answer adds it (controller AnswerAgentRefusal, mcp proRequiredAnswer). A
 // refused CONNECT says it too: a program reads that one, a person's or an
 // agent's, and the proxy reads nothing to tell them apart.
-const HostedProxyAgentMessage = "Hosted proxies need a plan that this network doesn't have. A person can add a plan at " + agentPlanUrl + ". For many proxies, ask about the Embed plan at " + agentPlanUrl + "/embed."
+const HostedProxyAgentMessage = "Hosted proxies need a plan that this network doesn't have. A person can add a plan at " + agentPlanUrl + ". " + HostedProxySpecialNeedsMessage
 
 // CommunityHostedProxyGrace is how long after the launch a network that
 // existed by then, and had an address, keeps its hosted proxy without Pro.
@@ -182,9 +188,9 @@ func (self hostedProxyNetwork) mayGetGrace(launchTime time.Time, now time.Time) 
 // sign-up that nobody confirmed has it too, so it counts only when it was
 // confirmed there or came from a provider.
 //
-// The sign-in tables keep when an address was added, not when it was confirmed,
-// so one that is confirmed later counts from when it was added. Each part reads
-// the few rows of one user or network by an index.
+// An address counts from when it was added, also when it was confirmed later: the
+// sign-in tables keep only that time, and a product-updates email's is its
+// consent time. Each part reads the few rows of one user or network by an index.
 const networkAddressTimeSql = `LEAST(
 	(
 		SELECT MIN(password_auth.create_time)
@@ -210,9 +216,9 @@ const networkAddressTimeSql = `LEAST(
 			)
 	),
 	(
-		SELECT MIN(updates_email.confirm_time)
+		SELECT MIN(updates_email.consent_time)
 		FROM network_product_updates_email AS updates_email
-		WHERE updates_email.network_id = network.network_id
+		WHERE updates_email.network_id = network.network_id AND updates_email.confirm_time IS NOT NULL
 	)
 ) AS network_address_time`
 

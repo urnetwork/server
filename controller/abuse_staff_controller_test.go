@@ -105,6 +105,14 @@ func TestAbuseStaffVerifierRefusesABrokenFile(t *testing.T) {
 	}
 }
 
+// The refusal of a file that does not decode names the file and the line, and quotes none of it.
+func TestAbuseStaffRefusalQuotesNoValue(t *testing.T) {
+	_, err := NewAbuseStaffVerifier([]byte("staff: Zqxjk-synthetic-digest\n"))
+	if !errors.Is(err, ErrAbuseStaffFileRefused) || !strings.HasSuffix(err.Error(), AbuseStaffFileName+": line 1 does not decode") {
+		t.Fatalf("the refusal says %v", err)
+	}
+}
+
 // A request is refused before anything runs: an unknown kind, a kind the member's roles do not take, a body that is
 // not a JSON object, and a field the kind does not take.
 func TestAbuseStaffActionRefusesBeforeRunning(t *testing.T) {

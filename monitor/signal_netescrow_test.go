@@ -20,7 +20,7 @@ func TestNetEscrowSignalSyntheticReservationPageOverrun(t *testing.T) {
 					t.Fatalf("detached-page query is missing %q:\n%s", want, query)
 				}
 			}
-			return []Row{{"reservation-page", "3", "721", "", "0"}}, nil
+			return []Row{{"reservation-page", "3", "421", "", "0"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -31,7 +31,7 @@ func TestNetEscrowSignalSyntheticReservationPageOverrun(t *testing.T) {
 	alert := requireAlertClass(t, alerts, "netescrow-reservation-overrun")
 	for _, detail := range []string{
 		"active_reservation_pages=3",
-		"oldest_reservation_page_s=721",
+		"oldest_reservation_page_s=421",
 		"server_timeout_s=120",
 		"does not by itself prove the page is detached",
 		"transaction-local two-minute statement_timeout",
@@ -45,7 +45,7 @@ func TestNetEscrowSignalSyntheticReservationPageOverrun(t *testing.T) {
 	}
 }
 
-// A database page older than the enclosing task's 30-minute maximum can no
+// A database page older than the enclosing task's 10-minute maximum can no
 // longer be owned by that task attempt and is therefore detached.
 func TestNetEscrowSignalSyntheticDetachedReservationPage(t *testing.T) {
 	source := &syntheticSource{
@@ -53,7 +53,7 @@ func TestNetEscrowSignalSyntheticDetachedReservationPage(t *testing.T) {
 			if strings.Contains(query, "FROM pg_stat_statements") {
 				return []Row{{"0", "0", "0", "0", "0", "0", "0", "0", "0"}}, nil
 			}
-			return []Row{{"reservation-page", "2", "1801", "", "0"}}, nil
+			return []Row{{"reservation-page", "2", "601", "", "0"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -63,9 +63,9 @@ func TestNetEscrowSignalSyntheticDetachedReservationPage(t *testing.T) {
 	}
 	markdown := requireAlertClass(t, alerts, "netescrow-reservation-detached").Markdown()
 	for _, detail := range []string{
-		"oldest_reservation_page_s=1801",
-		"task_attempt_limit_s=1800",
-		"older than the enclosing 30-minute task attempt",
+		"oldest_reservation_page_s=601",
+		"task_attempt_limit_s=600",
+		"older than the enclosing 10-minute task attempt",
 	} {
 		if !strings.Contains(markdown, detail) {
 			t.Fatalf("detached-page alert missing %q:\n%s", detail, markdown)
@@ -116,7 +116,7 @@ func TestNetEscrowSignalStatementProfileFailureDoesNotRenderDatabaseError(t *tes
 			if strings.Contains(query, "FROM pg_stat_statements") {
 				return nil, errors.New("decode failure: " + hostile)
 			}
-			return []Row{{"completed", "181", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
+			return []Row{{"completed", "581", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -142,7 +142,7 @@ func TestNetEscrowSignalAttributesReservationPageAmplification(t *testing.T) {
 				}
 				return []Row{{"2128", "16758829.6", "74031.3", "968502", "4456375.4", "12251.5", "2128", "0", "0"}}, nil
 			}
-			return []Row{{"completed", "177", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
+			return []Row{{"completed", "577", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -175,7 +175,7 @@ func TestNetEscrowSignalDoesNotMisdiagnoseBoundedLateralAsLegacyPlan(t *testing.
 			if strings.Contains(query, "FROM pg_stat_statements") {
 				return []Row{{"91", "182000", "9000", "900", "3600", "25", "0", "91", "0"}}, nil
 			}
-			return []Row{{"completed", "210", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
+			return []Row{{"completed", "610", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -210,7 +210,7 @@ func TestNetEscrowSignalRecognizesUnsettledPartialAccessPath(t *testing.T) {
 			if strings.Contains(query, "FROM pg_stat_statements") {
 				return []Row{{"91", "182000", "9000", "900", "3600", "25", "0", "91", "91"}}, nil
 			}
-			return []Row{{"completed", "210", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
+			return []Row{{"completed", "610", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -248,7 +248,7 @@ func TestNetEscrowSignalAdjacentCountersStayLifetimeOnly(t *testing.T) {
 				profileIndex++
 				return []Row{row}, nil
 			}
-			return []Row{{"completed", "210", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
+			return []Row{{"completed", "610", "30", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -320,7 +320,7 @@ func TestNetEscrowSignalSyntheticActiveHeartbeat(t *testing.T) {
 				!strings.Contains(joined, "--limit=5000") {
 				t.Fatalf("unexpected active-task command: %s %s", name, strings.Join(args, " "))
 			}
-			return "[synthetic-edge-a][taskworker][g2][cid:old123][I][2026-08-30T14:03:44Z][task.go:1938][" + taskID + "]eval active(243.75s) synthetic/module/taskworker/work.ReconcileNetEscrow({})\n" +
+			return "[synthetic-edge-a][taskworker][g2][cid:old123][I][2026-08-30T14:03:44Z][task.go:1938][" + taskID + "]eval active(543.75s) synthetic/module/taskworker/work.ReconcileNetEscrow({})\n" +
 				"[taskworker]eval active(900.00s) github.com/urnetwork/server/taskworker/work.DbMaintenance({})", nil
 		},
 	}
@@ -329,7 +329,7 @@ func TestNetEscrowSignalSyntheticActiveHeartbeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	alert := requireAlertClass(t, alerts, "netescrow-reconcile-overrun")
-	if !strings.Contains(alert.Observed, "phase=active duration_s=243") {
+	if !strings.Contains(alert.Observed, "phase=active duration_s=543") {
 		t.Fatalf("active heartbeat was not used as live duration: %+v", alert)
 	}
 	for _, want := range []string{
@@ -532,7 +532,7 @@ func TestNetEscrowSignalSyntheticShortMatchedLargeDrift(t *testing.T) {
 		"previous_source_host=edge-3",
 		"previous_source_generation=g2",
 		"previous_source_container=old123",
-		"within the nominal 120s duration band",
+		"within the nominal duration band",
 		"Negative counters can remain zero",
 		"reconciliation-created stale write",
 		"current additive executor",
@@ -645,7 +645,7 @@ func TestNetEscrowSignalActiveSuccessorRetainsCompletedPrecursor(t *testing.T) {
 			return []Row{{"completed", "1096", "420", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) {
-			return "[taskworker]eval active(265.12s) github.com/urnetwork/server/taskworker/work.ReconcileNetEscrow({})", nil
+			return "[taskworker]eval active(565.12s) github.com/urnetwork/server/taskworker/work.ReconcileNetEscrow({})", nil
 		},
 	}
 	alerts, err := NewNetEscrowSignal().Run(context.Background(), syntheticSettings(source))
@@ -654,7 +654,7 @@ func TestNetEscrowSignalActiveSuccessorRetainsCompletedPrecursor(t *testing.T) {
 	}
 	alert := requireAlertClass(t, alerts, "netescrow-reconcile-overrun")
 	for _, detail := range []string{
-		"phase=active duration_s=265",
+		"phase=active duration_s=565",
 		"precursor_completed_duration_s=1096",
 		"precursor_completed_age_s=420",
 		"active successor follows a completed 1096s overrun",

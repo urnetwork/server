@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
 
@@ -344,8 +346,39 @@ func TestTestingAddByJwtPairSignsAdminRefused(t *testing.T) {
 	}
 }
 
+// The tokens that are no sign-in tokens keep the key they had before jwt.yml
+// listed a pair (derived_key.go): a pair derives no key, replaces none, and is
+// no token key of a deployment that lists web certificates' keys alone.
+func TestByJwtPairDerivesNoKey(t *testing.T) {
+	now := newByJwtTestClock().time
+	mlDsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settledTime := now.Add(-2 * byJwtTestSigningDelay)
+	pairKey := &byJwtKey{privateKey: &byJwtPairPrivateKey{rsa: byJwtPairTestRsaKeys[0](), mlDsa: mlDsaKey}, modifyTime: settledTime}
+	settings := &byJwtKeyringSettings{now: func() time.Time { return now }, signingDelay: byJwtTestSigningDelay}
+	for name, heldKeys := range map[string][]*byJwtKey{
+		"a token key":     {{privateKey: newByJwtTestEcdsaKey(t, elliptic.P384()), modifyTime: settledTime}},
+		"an rsa key":      {{privateKey: byJwtPairTestRsaKeys[1](), modifyTime: settledTime}},
+		"a web key alone": {{privateKey: newByJwtTestEcdsaKey(t, elliptic.P256()), modifyTime: settledTime, webKey: true}},
+	} {
+		without := &byJwtKeys{keys: heldKeys}
+		with := &byJwtKeys{keys: append([]*byJwtKey{pairKey}, heldKeys...)}
+		for _, purpose := range derivedKeyPurposes() {
+			want, got := without.derivedKeys(purpose, settings), with.derivedKeys(purpose, settings)
+			if len(want) != 1 || want[0].state != derivedKeySigning {
+				t.Fatalf("%s: %s: %d keys without a pair, want the one that signs", name, purpose.name, len(want))
+			}
+			if len(got) != 1 || got[0].state != derivedKeySigning || !hmac.Equal(got[0].bytes, want[0].bytes) {
+				t.Errorf("%s: %s: %d keys with a pair listed, want the one that signs without it", name, purpose.name, len(got))
+			}
+		}
+	}
+}
+
 // A pair the vault gains while a verifier runs verifies on a reread, and
-// signs only once settled; pairs are kept out of DerivedKeys' single keys.
+// signs only once settled.
 func TestByJwtPairRotation(t *testing.T) {
 	vault := newByJwtPairTestVault(t)
 	clock := newByJwtTestClock()
@@ -357,8 +390,8 @@ func TestByJwtPairRotation(t *testing.T) {
 	}
 	verifier := newByJwtPairTestKeyring(t, vault, clock)
 	verifier.heldKeys()
-	if n := len(verifier.heldKeys().privateKeysSigningFirst(nil)); n != 1 {
-		t.Fatalf("%d single private keys, want 1", n)
+	if keys := verifier.heldKeys().keys; len(keys) != 2 || isPairKey(keys[0]) || !isPairKey(keys[1]) {
+		t.Fatalf("%d keys held, want the single key and the pair", len(keys))
 	}
 
 	second := writeByJwtPairTestPair(t, vault, "pair-2.key", 1)

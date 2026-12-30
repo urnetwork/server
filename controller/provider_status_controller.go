@@ -3,8 +3,12 @@ package controller
 // GET /network/provider-status: for each of the caller network's own provider
 // clients, why it is or is not offered to clients and how often FindProviders2
 // offered it per minute over the last hour. With client_id, the status of one
-// client of the caller's network; with format=compact, the statuses without
-// their English texts. Every answer carries an entity tag of its body, scoped
+// client of the caller's network; with limit or cursor, the statuses of every
+// provider client a page at a time (provider_status_page_controller.go); with
+// counts=true, how many provider clients have each reason code
+// (provider_status_counts_controller.go); with format=compact, the statuses
+// without their English texts. Without any of them the answer is the one from
+// before they existed. Every answer carries an entity tag of its body, scoped
 // to the caller's network and the query (ProviderStatusEntityScope).
 
 import (
@@ -29,12 +33,13 @@ const providerStatusCacheTtl = 5 * time.Minute
 // The cache keys of the admission and ranking: the network's answer, the
 // caller's own client and one client. A key is renamed when what it holds
 // gains a field (v2: total_clients and reason_code; v3, the network's answer
-// only: the provided data), so an entry an older build wrote is never read
-// without them.
+// only: the provided data; v4, and v3 of the other two: the check trial; v5,
+// and v4 of the other two: the cause of a failed trial), so an entry an older
+// build wrote is never read without them.
 const (
-	providerStatusNetworkCacheKey = "api_provider_status_v3"
-	providerStatusCallerCacheKey  = "api_provider_status_caller_v2"
-	providerStatusClientCacheKey  = "api_provider_status_client_v2"
+	providerStatusNetworkCacheKey = "api_provider_status_v5"
+	providerStatusCallerCacheKey  = "api_provider_status_caller_v4"
+	providerStatusClientCacheKey  = "api_provider_status_client_v4"
 )
 
 // The forms of the answer (the format query parameter).
@@ -49,6 +54,13 @@ const (
 const (
 	ProviderStatusInvalidClientIdMessage = "Invalid client_id."
 	ProviderStatusInvalidFormatMessage   = "Invalid format."
+	// a limit outside 1 to model.MaxProviderStatusPageLimit
+	ProviderStatusInvalidLimitMessage = "Invalid limit."
+	// text that is no cursor, and a cursor of another network's pages
+	ProviderStatusInvalidCursorMessage = "Invalid cursor."
+	ProviderStatusInvalidCountsMessage = "Invalid counts."
+	// one client has no pages and no counts
+	ProviderStatusClientIdAloneMessage = "client_id can't be combined with limit, cursor or counts."
 	// The one answer for every client id the caller may not read: an unknown
 	// id, another network's client, a removed or child client, and a client
 	// of the network that is not a provider (unless it is the caller's own).
@@ -63,6 +75,14 @@ type GetProviderStatusArgs struct {
 	ClientId string
 	// ProviderStatusFormatFull ("" too) or ProviderStatusFormatCompact
 	Format string
+	// the page size, 1 to model.MaxProviderStatusPageLimit. With a limit or a
+	// cursor the answer is a page
+	Limit string
+	// the next_cursor of the page before
+	Cursor string
+	// "true" adds the counts to the network's answer or the page; "false" is
+	// the same as ""
+	Counts string
 }
 
 // Why a query was refused.
@@ -88,6 +108,11 @@ type GetProviderStatusResult struct {
 	// clients (provider_status_provided.go). Only the network's answer has
 	// it, for the reason TotalClients is; absent while no epoch is read
 	Provided *model.ProviderStatusNetworkProvided `json:"provided,omitempty"`
+	// where the next page starts; only a page has it, and the last has none
+	NextCursor string `json:"next_cursor,omitempty"`
+	// how many provider clients have each reason code; only with counts=true,
+	// and absent while no count is ready
+	Counts *model.ProviderStatusCounts `json:"counts,omitempty"`
 	// a refused query, with no providers
 	Error *GetProviderStatusError `json:"error,omitempty"`
 }
@@ -99,6 +124,8 @@ type GetProviderStatusCompactResult struct {
 	Truncated    bool                                 `json:"truncated,omitempty"`
 	TotalClients *int                                 `json:"total_clients,omitempty"`
 	Provided     *model.ProviderStatusNetworkProvided `json:"provided,omitempty"`
+	NextCursor   string                               `json:"next_cursor,omitempty"`
+	Counts       *model.ProviderStatusCounts          `json:"counts,omitempty"`
 	Error        *GetProviderStatusError              `json:"error,omitempty"`
 }
 
@@ -116,6 +143,10 @@ var (
 	providerStatusNow = server.NowUtc
 	// the network's clients the data totals read
 	getProviderStatusProvidedClientIds = model.ListProviderStatusProvidedClientIds
+	// the admission and ranking of one page
+	getProviderStatusesPage = model.GetNetworkProviderStatusesPage
+	// the counts by reason code
+	getCachedProviderStatusCounts = cachedProviderStatusCounts
 )
 
 // Pins the clock the appearance histograms are read at, so the answers of one
@@ -131,7 +162,9 @@ func Testing_SetProviderStatusNow(now func() time.Time) (restore func()) {
 // What an answer's entity tag is scoped to besides the caller's network: the
 // query, in a canonical form. Spellings of one client id share it, as do no
 // format and format=full, which answer the same; every other query has its
-// own. A value that is not valid is kept as sent, escaped.
+// own. A value that is not valid is kept as sent, escaped. limit, cursor and
+// counts are part of it only when they are sent, so the scope of a query
+// without them stays the one from before they existed.
 func ProviderStatusEntityScope(args *GetProviderStatusArgs) string {
 	clientId := args.ClientId
 	if parsedClientId, err := server.ParseId(clientId); err == nil {
@@ -144,6 +177,15 @@ func ProviderStatusEntityScope(args *GetProviderStatusArgs) string {
 	query := url.Values{}
 	query.Set("client_id", clientId)
 	query.Set("format", format)
+	if args.Limit != "" {
+		query.Set("limit", args.Limit)
+	}
+	if args.Cursor != "" {
+		query.Set("cursor", args.Cursor)
+	}
+	if args.Counts != "" && args.Counts != providerStatusCountsFalse {
+		query.Set("counts", args.Counts)
+	}
 	return query.Encode()
 }
 
@@ -208,7 +250,9 @@ func GetProviderStatus(clientSession *session.ClientSession) (*GetProviderStatus
 }
 
 // The answer to a query: without client_id the network's answer, exactly as
-// GetProviderStatus gives it; with client_id the status of that one client.
+// GetProviderStatus gives it, or with limit or cursor a page; with client_id
+// the status of that one client. counts=true adds the counts to the network's
+// answer or the page, whose providers come with or without a count ready.
 // Only the full form is answered here; GetProviderStatusCompact answers the
 // compact one.
 func GetProviderStatusWithArgs(args *GetProviderStatusArgs, clientSession *session.ClientSession) (*GetProviderStatusResult, error) {
@@ -217,14 +261,43 @@ func GetProviderStatusWithArgs(args *GetProviderStatusArgs, clientSession *sessi
 	default:
 		return providerStatusRefused(ProviderStatusInvalidFormatMessage), nil
 	}
-	if args.ClientId == "" {
-		return getNetworkProviderStatus(clientSession)
+	counted := args.Counts == providerStatusCountsTrue
+	if !counted && args.Counts != "" && args.Counts != providerStatusCountsFalse {
+		return providerStatusRefused(ProviderStatusInvalidCountsMessage), nil
 	}
-	clientId, err := server.ParseId(args.ClientId)
-	if err != nil {
-		return providerStatusRefused(ProviderStatusInvalidClientIdMessage), nil
+	if args.ClientId != "" {
+		clientId, err := server.ParseId(args.ClientId)
+		if err != nil {
+			return providerStatusRefused(ProviderStatusInvalidClientIdMessage), nil
+		}
+		if args.Limit != "" || args.Cursor != "" || counted {
+			return providerStatusRefused(ProviderStatusClientIdAloneMessage), nil
+		}
+		return getClientProviderStatus(clientSession, clientId)
 	}
-	return getClientProviderStatus(clientSession, clientId)
+
+	var result *GetProviderStatusResult
+	if args.Limit != "" || args.Cursor != "" {
+		page, refusedMessage := parseProviderStatusPageArgs(args, clientSession.ByJwt.NetworkId)
+		if refusedMessage != "" {
+			return providerStatusRefused(refusedMessage), nil
+		}
+		var err error
+		result, err = getNetworkProviderStatusPage(clientSession, page)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		result, err = getNetworkProviderStatus(clientSession)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if counted {
+		result = attachProviderStatusCounts(clientSession, result)
+	}
+	return result, nil
 }
 
 // The answer to a query in the compact form: the statuses
@@ -234,6 +307,9 @@ func GetProviderStatusCompact(args *GetProviderStatusArgs, clientSession *sessio
 	result, err := GetProviderStatusWithArgs(
 		&GetProviderStatusArgs{
 			ClientId: args.ClientId,
+			Limit:    args.Limit,
+			Cursor:   args.Cursor,
+			Counts:   args.Counts,
 		},
 		clientSession,
 	)
@@ -320,6 +396,8 @@ func newGetProviderStatusCompactResult(result *GetProviderStatusResult) *GetProv
 		Truncated:    result.Truncated,
 		TotalClients: result.TotalClients,
 		Provided:     result.Provided,
+		NextCursor:   result.NextCursor,
+		Counts:       result.Counts,
 		Error:        result.Error,
 	}
 }

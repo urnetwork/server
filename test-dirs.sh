@@ -93,8 +93,6 @@ candidates="$(find "$search_directory" \
         -name '.git' -o -name 'bin' -o -name 'build' -o -name 'profile' \
     \) -prune -o \
     "${third_party_prune[@]}" \
-    -path './connect/sim-latency/eval-*' -prune -o \
-    -path './connect/sim-latency/baseline' -prune -o \
     -iname '*_test.go' -print | \
     while IFS= read -r test_file; do dirname "$test_file" || exit $?; done | sort -u)" || exit $?
 

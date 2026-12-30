@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,14 @@ func TestAbuseFlaggerVerifierAuthenticates(t *testing.T) {
 	var none *AbuseFlaggerVerifier
 	if _, ok := none.Authenticate("synthetic-key-a"); ok {
 		t.Fatal("no verifier matched a key")
+	}
+}
+
+// The refusal of a file that does not decode names the file and the line, and quotes none of it.
+func TestAbuseFlaggerRefusalQuotesNoValue(t *testing.T) {
+	_, err := NewAbuseFlaggerVerifier([]byte("flaggers: Zqxjk-synthetic-digest\n"), []string{"flagger-a"})
+	if !errors.Is(err, ErrAbuseFlaggerFileRefused) || !strings.HasSuffix(err.Error(), AbuseFlaggerFileName+": line 1 does not decode") {
+		t.Fatalf("the refusal says %v", err)
 	}
 }
 

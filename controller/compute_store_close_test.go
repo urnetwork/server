@@ -137,9 +137,9 @@ func newNetworkRemoveComputeFake(stores *sidecarcontroller.ComputeStoreSubscript
 func (self *networkRemoveComputeFake) steps() *networkRemoveSteps {
 	steps := self.networkRemoveStepsFake.steps()
 	cancelPlay := steps.cancelPlay
-	steps.cancelPlay = func(clientSession *session.ClientSession, purchaseTokens []string) error {
+	steps.cancelPlay = func(clientSession *session.ClientSession, purchaseTokens []string, renewalEnded func()) error {
 		self.playCancelled = append(self.playCancelled, purchaseTokens)
-		return cancelPlay(clientSession, purchaseTokens)
+		return cancelPlay(clientSession, purchaseTokens, renewalEnded)
 	}
 	steps.computeStores = func(clientSession *session.ClientSession) (*sidecarcontroller.ComputeStoreSubscriptions, error) {
 		self.calls = append(self.calls, "compute-stores")
@@ -172,7 +172,7 @@ func TestNetworkRemoveStopsComputeStoreSubscriptionsAsPros(t *testing.T) {
 	if err != nil || result == nil || result.Error != nil {
 		t.Fatalf("remove result=%+v err=%v, want success", result, err)
 	}
-	want := []string{"last-owner", "snapshot", "apple", "compute-stores", "compute-apple", "stripe", "play", "play", "compute-close", "remove"}
+	want := []string{"last-owner", "snapshot", "apple", "compute-stores", "compute-apple", "store", "stripe", "play", "play", "compute-close", "remove"}
 	if !reflect.DeepEqual(fake.calls, want) {
 		t.Fatalf("steps = %v, want %v", fake.calls, want)
 	}

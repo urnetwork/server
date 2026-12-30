@@ -1075,6 +1075,7 @@ func findProviders2WithSelect(
 
 			filterPool := func(requestFilter clientScoreRequestFilter, clientScores map[server.Id]*ClientScore, mode RankMode, hardExcludedClientIds map[server.Id]bool) {
 				observation.enter("filter")
+				observation.noteDestinations(clientScores, requestFilter.excludedClientIds)
 				now := filterTime
 				for _, clientScore := range clientScores {
 					if !clientScore.urlEvidenceCurrent(now) {
@@ -1470,7 +1471,7 @@ func findProviders2WithSelect(
 				}
 				answerNative := func(clientId server.Id) {
 					clientScore := clientScores[clientId]
-					answer(clientScore, rankMode, clientScore.Tiers[rankMode], "native")
+					answer(clientScore, rankMode, clientScore.answerTier(rankMode), "native")
 				}
 				for _, clientId := range payoutRule.draw(providers, nativeClientScores, n, selectNative) {
 					answerNative(clientId)
@@ -1549,7 +1550,7 @@ func findProviders2WithSelect(
 					answerFallback := func(clientId server.Id) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-						answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
+						answer(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], "online")
 						clientIdAnswers[clientScore.ClientId].fallback = true
 					}
 					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
@@ -1706,7 +1707,7 @@ func findProviders2WithSelect(
 				answerOnline := func(clientId server.Id) {
 					clientScore := onlineClientScores[clientId]
 					findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-					answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
+					answer(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], "online")
 				}
 				for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
 					answerOnline(clientId)
@@ -1780,16 +1781,22 @@ func findProviders2WithSelect(
 			observation.primaryClientScores = mainClientScores
 
 			// climbs a level only while every pool the level read was
-			// published without an admitted provider
-			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count && observation.targetsWithoutSupply() {
-				if fallback == nil {
-					fallback = newFindProviders2LocationFallback(locationIds, directory)
-				}
-				if level, ok := fallback.nextLevel(); ok {
-					locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
-					observation.fallbackLevel = match
-					specClientIds = nil
-					continue
+			// published without an admitted provider, or holds none that can
+			// serve the request
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if cause := observation.climbCause(len(providers)); cause != "" {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						if cause == findProviders2LocationFallbackExcluded {
+							observation.climbedPastExcluded = true
+						}
+						specClientIds = nil
+						continue
+					}
 				}
 			}
 			discovered := discoveredCount(allDiscovered)
@@ -1801,7 +1808,7 @@ func findProviders2WithSelect(
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
 				if shortfall := payoutRule.levelShortfall(count - discovered); 0 < shortfall {
 					if fallback == nil {
-						fallback = newFindProviders2LocationFallback(locationIds, directory)
+						fallback = newFindProviders2LocationFallback(locationIds, directory, findProviders2LocationFallbackShort)
 					}
 					if level, ok := fallback.nextLevel(); ok {
 						count = discovered + shortfall

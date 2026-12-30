@@ -191,6 +191,10 @@ func TestInternalGateRefusalsQuoteNoValue(t *testing.T) {
 			t.Fatal("the refusal quotes the bearer's start")
 		}
 	}
+	// a value of the file that names a line is not taken for the line
+	if _, err := NewInternalGateVerifier([]byte("evs: \"line 77000077: " + bearer + "\"\n")); !errors.Is(err, ErrInternalGateCredentialRefused) || strings.Contains(err.Error(), "77000077") || !strings.Contains(err.Error(), "line 1 ") {
+		t.Fatalf("a value that names a line answered %v", err)
+	}
 	// a file that is not YAML at all is refused alike
 	if _, err := ParseInternalGateCredential([]byte("current: [" + bearer + "\n")); !errors.Is(err, ErrInternalGateCredentialRefused) || strings.Contains(err.Error(), bearer[:7]) {
 		t.Fatalf("a file that is not YAML answered %v", err)

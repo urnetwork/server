@@ -1,7 +1,7 @@
 package server
 
 // The stored latency split of the reliability blocks
-// (model/subnet_latency_split.go, model/subnet_latency_split_ab.go): each
+// (model/subnet_latency_split.go, model/subnet_latency_split_drain.go): each
 // valid row of a subnet the split applies to carries its share of the subnet's
 // block in parts per billion, written once by the drain and never updated, so
 // a block's contribution to the running sums stays exactly what it was when it

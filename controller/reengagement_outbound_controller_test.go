@@ -822,6 +822,70 @@ func outboundTestScanTime() time.Time {
 	return dayStart(server.NowUtc()).Add(2*time.Hour + 30*time.Minute)
 }
 
+// A scan that is cut off while it opens a campaign's episode leaves the network
+// without an episode, a step or a start event, and the next scan opens it with
+// one of each: an episode without its step would never send and would keep the
+// network out of every later one, and one without its start event would not
+// hold back a second launch.
+func TestOutboundScanCutOffWhileItOpensLeavesTheNetworkToTheNext(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
+		ctx, cancel := context.WithTimeout(f.ctx, 60*time.Second)
+		defer cancel()
+		now := outboundTestScanTime()
+		networkId := f.reader("cut-off", outboundTestTeamExperiment, "control", "")
+		stored := func() (steps int, starts int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name LIKE '%ReengagementStep' AND args_json LIKE '%' || $1 || '%'`, networkId.String()).Scan(&steps))
+			})
+			return steps, len(model.ListNetworkReengagementEpisodeStarts(ctx, networkId, 10))
+		}
+
+		// the scan ends exactly while it schedules the first step
+		cutCtx, cut := context.WithCancel(ctx)
+		defer cut()
+		done := make(chan error, 1)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `LOCK TABLE pending_task IN ACCESS EXCLUSIVE MODE`))
+			go func() {
+				owner := session.NewLocalClientSession(cutCtx, "", nil)
+				defer owner.Cancel()
+				var err error
+				server.HandleError(func() { _, err = reengagementScanAt(&ReengagementScanArgs{}, owner, now) }, func(e error) { err = e })
+				done <- err
+			}()
+			for waiting := false; !waiting; {
+				select {
+				case err := <-done:
+					t.Fatalf("the scan ended before it scheduled a step: %v", err)
+				case <-ctx.Done():
+					t.Fatal("the scan never scheduled a step")
+				case <-time.After(10 * time.Millisecond):
+				}
+				server.Raise(tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'pending_task'::regclass AND NOT granted)`).Scan(&waiting))
+			}
+			cut()
+			if err := <-done; err == nil {
+				t.Fatal("the cut-off scan finished")
+			}
+		}, server.OptNoRetry())
+		if steps, starts := stored(); f.row(networkId) != nil || steps != 0 || starts != 0 {
+			t.Fatalf("the cut-off scan left the episode %+v with %d steps and %d start events", f.row(networkId), steps, starts)
+		}
+
+		for i, want := range []int{1, 0} {
+			if result := f.scan(now); result.Opened["outbound.team"] != want {
+				t.Fatalf("scan %d after the cut opened %v, want %d", i, result.Opened, want)
+			}
+			if steps, starts := stored(); f.row(networkId) == nil || f.row(networkId).Episode != 1 || steps != 1 || starts != 1 {
+				t.Fatalf("scan %d after the cut left the episode %+v with %d steps and %d start events, want one of each", i, f.row(networkId), steps, starts)
+			}
+		}
+	})
+}
+
 // A band waits on every band before it: with no reader lapsed 12 to 24
 // months, the over-24 band still waits two days after the under-12 band
 // last opened.

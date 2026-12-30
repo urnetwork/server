@@ -247,6 +247,50 @@ func TestListReengagementCohortEpisodesOutboundRetry(t *testing.T) {
 	})
 }
 
+// The rows of a cohort day as the readout takes them from the table: a measure
+// whose bit in measured is unset is none.
+func reengagementResultsRowsForTest(ctx context.Context, day time.Time) (rows []*ReengagementResultsRow) {
+	server.Db(ctx, func(conn server.PgConn) {
+		attemptRows := []*ReengagementResultsRow{}
+		result, err := conn.Query(
+			ctx,
+			"SELECT "+strings.Join(reengagementResultsColumnNames(), ", ")+
+				" FROM reengagement_results_daily WHERE cohort_day = $1"+
+				" ORDER BY experiment, variant, stream, platform, tier",
+			day,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				r := &ReengagementResultsRow{}
+				columns := reengagementMeasureColumns()
+				counts := make([]int, len(columns))
+				var measured int
+				into := []any{
+					&r.CohortDay, &r.Experiment, &r.Variant, &r.Stream, &r.Platform, &r.Tier,
+					&r.Exposures, &r.VirtualExposures, &r.Sent, &r.Delivered, &r.LandingClicked,
+					&r.ReasonAnswers, &r.Keeps, &r.Reactivation7d, &r.Reactivation30d,
+					&r.Retention90d, &r.ProRestart30d, &r.Unsubscribe, &r.Complaint, &r.HardBounce,
+					&r.MaturedDays, &r.ComputedAt,
+					&r.Reactivation14d, &r.TrialToPaid35d,
+				}
+				for i := range counts {
+					into = append(into, &counts[i])
+				}
+				server.Raise(result.Scan(append(into, &measured)...))
+				for i, column := range columns {
+					if reengagement.ResultsMeasures(measured).Has(column.measure) {
+						addReengagementMeasure(column.count(r), counts[i])
+					}
+				}
+				r.CohortDayStr = r.CohortDay.UTC().Format(cohortDayLayout)
+				attemptRows = append(attemptRows, r)
+			}
+		})
+		rows = attemptRows
+	})
+	return
+}
+
 // A row keeps what it was measured on: a measured zero comes back as 0, one
 // not measured as none, and a row an older release wrote, which names none of
 // the columns, as none of them. Writing it again replaces both.
@@ -272,9 +316,8 @@ func TestReengagementResultsRowsKeepWhatTheyMeasured(t *testing.T) {
 			server.Raise(ReplaceReengagementResults(ctx, day, day, rows, computedAt))
 		}
 		read := func() map[string]*ReengagementResultsRow {
-			rows, _ := ListReengagementResults(ctx, ReengagementResultsFilter{From: day, To: day})
 			byArm := map[string]*ReengagementResultsRow{}
-			for _, r := range rows {
+			for _, r := range reengagementResultsRowsForTest(ctx, day) {
 				byArm[r.Variant] = r
 			}
 			return byArm
@@ -338,12 +381,12 @@ func TestReengagementResultsRowsKeepWhatTheyMeasured(t *testing.T) {
 }
 
 // The results' settings: rollup_days from reengagement.yml's `results` over the
-// default, and a page's size within its bounds.
+// default.
 func TestReengagementResultsSettingsLayTheConfig(t *testing.T) {
 	defaults := reengagement.DefaultResultsSettings()
 	for days, want := range map[int]int{0: defaults.RollupDays, -3: defaults.RollupDays, 45: 45} {
 		cfg := NewReengagementConfigForTest(&ReengagementConfig{Results: ReengagementResultsConfig{RollupDays: days}})
-		if got := cfg.ResultsSettings(); got.RollupDays != want || got.PageLimit != defaults.PageLimit {
+		if got := cfg.ResultsSettings(); got.RollupDays != want {
 			t.Errorf("rollup_days %d: %d, want %d", days, got.RollupDays, want)
 		}
 	}

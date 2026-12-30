@@ -14,7 +14,7 @@ import (
 func TestProviderDownloadSiteRest(t *testing.T) {
 	settings := DefaultProviderDownloadSiteSettings()
 	now := time.Date(2026, 9, 27, 13, 20, 0, 0, time.UTC)
-	tomorrow, dayEnd := time.Date(2026, 9, 28, 14, 0, 0, 0, time.UTC), time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	tomorrow, dayEnd := time.Date(2026, 9, 28, 16, 0, 0, 0, time.UTC), time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
 	type counts = providerDownloadSiteCounts
 	for _, c := range []struct {
 		name     string
@@ -42,56 +42,136 @@ func TestProviderDownloadSiteRest(t *testing.T) {
 	}
 }
 
+// The stored outcomes of one test's downloads, as the ingest counts them.
+type testingDownloadSites struct {
+	t   testing.TB
+	ctx context.Context
+	now time.Time
+}
+
+func (self *testingDownloadSites) record(clientId server.Id, host string, outcome download.Outcome, byteCount int64) {
+	recordStoredProviderEgressHealth(self.ctx, self.now, testingDownloadHealth(clientId, host, outcome, byteCount), ProviderEgressHealthStored{Stored: true})
+}
+
+func testingDownloadHealth(clientId server.Id, host string, outcome download.Outcome, byteCount int64) *ProviderEgressHealth {
+	return &ProviderEgressHealth{
+		ClientId: clientId,
+		UrlProbeEvidence: &egresshealth.UrlProbeEvidence{FullTest: &egresshealth.UrlProbeFullTestEvidence{
+			Download: egresshealth.UrlProbeDownloadEvidence{Outcome: outcome, Host: host, ByteCount: byteCount},
+		}},
+	}
+}
+
+// Each download is of a provider in a network of its own.
+func (self *testingDownloadSites) recordNetworks(count int, host string, outcome download.Outcome, byteCount int64) {
+	for range count {
+		self.record(Testing_CreateBlockReportClient(self.ctx, server.NewId()), host, outcome, byteCount)
+	}
+}
+
+func (self *testingDownloadSites) requireAtRest(at time.Time, want ...string) {
+	self.t.Helper()
+	hosts, err := GetProviderDownloadSitesAtRest(self.ctx, at)
+	if err != nil || len(hosts) != len(want) {
+		self.t.Fatalf("at rest %v %v, want %v", hosts, err, want)
+	}
+	for _, host := range want {
+		if !hosts[host] {
+			self.t.Fatalf("at rest %v, want %v", hosts, want)
+		}
+	}
+}
+
 // The counts of stored outcomes put a site to rest, and its time ends it. A
 // part that was not tested says nothing about a site.
 func TestProviderDownloadSites(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
 		settings := DefaultProviderDownloadSiteSettings()
 		now := server.NowUtc()
-		record := func(count int, host string, outcome download.Outcome, byteCount int64) {
-			for range count {
-				if err := recordProviderDownloadSite(ctx, now, host, outcome, byteCount, settings); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		atRest := func(at time.Time, want ...string) {
-			hosts, err := GetProviderDownloadSitesAtRest(ctx, at)
-			if err != nil || len(hosts) != len(want) {
-				t.Fatalf("at rest %v %v, want %v", hosts, err, want)
-			}
-			for _, host := range want {
-				if !hosts[host] {
-					t.Fatalf("at rest %v, want %v", hosts, want)
-				}
-			}
-		}
-		record(15, "refuses.example", download.OutcomeMeasured, 1000)
-		record(4, "refuses.example", download.OutcomeRefusedBySite, 0)
-		record(19, "silent.example", download.OutcomeFailed, 0)
-		record(40, "silent.example", download.OutcomeNotTested, 0)
-		record(1, "busy.example", download.OutcomeMeasured, settings.MaxDayByteCount-1)
-		atRest(now)
+		sites := &testingDownloadSites{t: t, ctx: context.Background(), now: now}
+		sites.recordNetworks(15, "refuses.example", download.OutcomeMeasured, 1000)
+		sites.recordNetworks(4, "refuses.example", download.OutcomeRefusedBySite, 0)
+		sites.recordNetworks(19, "silent.example", download.OutcomeFailed, 0)
+		sites.recordNetworks(20, "silent.example", download.OutcomeNotTested, 0)
+		sites.recordNetworks(1, "busy.example", download.OutcomeMeasured, settings.MaxDayByteCount-1)
+		sites.requireAtRest(now)
 
-		// through the ingest's own hook: only a stored outcome counts
-		health := &ProviderEgressHealth{UrlProbeEvidence: &egresshealth.UrlProbeEvidence{FullTest: &egresshealth.UrlProbeFullTestEvidence{
-			Download: egresshealth.UrlProbeDownloadEvidence{Outcome: download.OutcomeRefusedBySite, Host: "refuses.example"},
-		}}}
-		recordProviderEgressHealthDownloadSite(ctx, now, health, ProviderEgressHealthStored{})
-		recordProviderEgressHealthDownloadSite(ctx, now, &ProviderEgressHealth{}, ProviderEgressHealthStored{Stored: true})
-		atRest(now)
-		recordProviderEgressHealthDownloadSite(ctx, now, health, ProviderEgressHealthStored{Stored: true})
-		atRest(now, "refuses.example")
-		record(1, "busy.example", download.OutcomeFailed, 1)
-		atRest(now, "busy.example", "refuses.example")
+		// only a stored outcome with a full test counts
+		refusedClientId := Testing_CreateBlockReportClient(sites.ctx, server.NewId())
+		recordStoredProviderEgressHealth(sites.ctx, now, testingDownloadHealth(refusedClientId, "refuses.example", download.OutcomeRefusedBySite, 0), ProviderEgressHealthStored{})
+		recordStoredProviderEgressHealth(sites.ctx, now, &ProviderEgressHealth{}, ProviderEgressHealthStored{Stored: true})
+		sites.requireAtRest(now)
+		sites.recordNetworks(1, "refuses.example", download.OutcomeRefusedBySite, 0)
+		sites.requireAtRest(now, "refuses.example")
+		sites.recordNetworks(1, "busy.example", download.OutcomeFailed, 1)
+		sites.requireAtRest(now, "busy.example", "refuses.example")
 		// the others failed 1 of 22
-		record(1, "silent.example", download.OutcomeFailed, 0)
-		atRest(now, "busy.example", "refuses.example", "silent.example")
+		sites.recordNetworks(1, "silent.example", download.OutcomeFailed, 0)
+		sites.requireAtRest(now, "busy.example", "refuses.example", "silent.example")
 
 		// the day's end wakes the busy site, a day the refusing one
-		atRest(now.Truncate(24*time.Hour).Add(24*time.Hour), "refuses.example", "silent.example")
-		atRest(now.Add(settings.RestDuration), "refuses.example", "silent.example")
-		atRest(now.Add(settings.RestDuration + time.Hour))
+		sites.requireAtRest(now.Truncate(24*time.Hour).Add(24*time.Hour), "refuses.example", "silent.example")
+		sites.requireAtRest(now.Add(settings.RestDuration), "refuses.example", "silent.example")
+		sites.requireAtRest(now.Add(settings.RestDuration + settings.WindowDuration))
+	})
+}
+
+// However many providers one network has and however many of their downloads
+// fail, it is one network of a site's counts, for as long as a window.
+func TestProviderDownloadSiteCountsANetworkOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultProviderDownloadSiteSettings()
+		now := server.NowUtc()
+		sites := &testingDownloadSites{t: t, ctx: context.Background(), now: now}
+		sites.recordNetworks(40, "fine.example", download.OutcomeMeasured, 1000)
+		networkId := server.NewId()
+		for range 2 * settings.MinTryCount {
+			sites.record(Testing_CreateBlockReportClient(sites.ctx, networkId), "failed.example", download.OutcomeFailed, 0)
+			sites.record(Testing_CreateBlockReportClient(sites.ctx, networkId), "refused.example", download.OutcomeRefusedBySite, 0)
+			// nor do those whose network is not known
+			sites.record(server.NewId(), "failed.example", download.OutcomeFailed, 0)
+		}
+		sites.requireAtRest(now)
+
+		// with it, one network fewer than it takes, then all
+		sites.recordNetworks(int(settings.MinTryCount)-2, "failed.example", download.OutcomeFailed, 0)
+		sites.recordNetworks(int(settings.MinAnswerCount)-2, "refused.example", download.OutcomeRefusedBySite, 0)
+		sites.requireAtRest(now)
+		sites.recordNetworks(1, "failed.example", download.OutcomeFailed, 0)
+		sites.recordNetworks(1, "refused.example", download.OutcomeRefusedBySite, 0)
+		sites.requireAtRest(now, "failed.example", "refused.example")
+	})
+}
+
+// The first download of a network is the one that counts in a window, and the
+// next window counts the network anew. The bytes of each download count.
+func TestProviderDownloadSiteCountsTheFirstOfANetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultProviderDownloadSiteSettings()
+		// two windows of one day
+		dayStart := server.NowUtc().Truncate(24 * time.Hour)
+		sites := &testingDownloadSites{t: t, ctx: context.Background(), now: dayStart.Add(time.Hour)}
+		clientIds := []server.Id{}
+		for range settings.MinAnswerCount {
+			clientIds = append(clientIds, Testing_CreateBlockReportClient(sites.ctx, server.NewId()))
+		}
+		for _, outcome := range []download.Outcome{download.OutcomeMeasured, download.OutcomeRefusedBySite} {
+			for _, clientId := range clientIds {
+				sites.record(clientId, "turns.example", outcome, 0)
+			}
+		}
+		sites.requireAtRest(sites.now)
+		sites.now = sites.now.Add(settings.WindowDuration)
+		for _, clientId := range clientIds {
+			sites.record(clientId, "turns.example", download.OutcomeRefusedBySite, 0)
+		}
+		sites.requireAtRest(sites.now, "turns.example")
+
+		for _, byteCount := range []int64{settings.MaxDayByteCount - 2, 1} {
+			sites.record(clientIds[0], "busy.example", download.OutcomeMeasured, byteCount)
+		}
+		sites.requireAtRest(sites.now, "turns.example")
+		sites.record(server.NewId(), "busy.example", download.OutcomeMeasured, 1)
+		sites.requireAtRest(sites.now, "busy.example", "turns.example")
 	})
 }

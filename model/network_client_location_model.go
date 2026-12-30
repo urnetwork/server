@@ -1232,8 +1232,6 @@ func queryLocationDirectory(ctx context.Context) map[server.Id]*locationDirector
 	return entries
 }
 
-const DefaultMaxDistanceFraction = float32(0.2)
-
 const StrongPrivacyLaws = "Strong Privacy Laws and Internet Freedom"
 
 // The canonical place list the seeder reads
@@ -3940,12 +3938,8 @@ type LocationDeviceResult struct {
 }
 
 type FindLocationsArgs struct {
-	Query string `json:"query"`
-	// the max search distance is `MaxDistanceFraction * len(Query)`
-	// in other words `len(Query) * (1 - MaxDistanceFraction)` length the query must match
-	MaxDistanceFraction       float32 `json:"max_distance_fraction,omitempty"`
-	EnableMaxDistanceFraction bool    `json:"enable_max_distance_fraction,omitempty"`
-	RankMode                  string  `json:"rank_mode"`
+	Query    string `json:"query"`
+	RankMode string `json:"rank_mode"`
 	// Sent by a client whose connections require end-to-end encryption, for
 	// the list of modern supply. Every list has been that list since
 	// 2026-12-10, set or unset (locationSupply.listed), since every lookup
@@ -4094,28 +4088,6 @@ func distinctIds(ids ...*server.Id) []server.Id {
 
 const providerConfigResourceName = "provider.yml"
 
-// Retains the old rollout setting for diagnostics; it no longer changes admission.
-func providerEgressTestEnabled() bool {
-	return providerEgressTestEnabledFromResource(
-		server.Config.SimpleResource(providerConfigResourceName),
-	)
-}
-
-func providerEgressTestEnabledFromResource(resource *server.SimpleResource, err error) bool {
-	if err != nil || resource == nil {
-		return false
-	}
-	// Bool parses with Parse, which panics on a file that is not yaml or that
-	// gives a key twice, and every pass that applies the egress rules reads
-	// this flag. ParseE reports that instead, and once it has succeeded, Bool
-	// reads its result.
-	if _, err := resource.ParseE(); err != nil {
-		return false
-	}
-	enabled := resource.Bool("enable_egress_test")
-	return len(enabled) == 1 && enabled[0]
-}
-
 // Bulk evidence for the shared provider decision. Publications load their own
 // cohort; request paths read through for candidates outside the cached cohort.
 type providerCountFilter struct {
@@ -4139,13 +4111,16 @@ type providerCountFilter struct {
 	// The zero-carry verdicts in force (provider_zero_carry.go): providers
 	// whose contracts from several networks carried nothing.
 	zeroCarry map[server.Id]bool
+	// The providers the last score export offers from their country's reserve
+	// (provider_country_reserve.go), which the reliability gate does not hold.
+	countryReserve map[server.Id]bool
 	// The URL-success rule's country guard with the kill switch and floor it
 	// was decided under, set by each consumer after the filter loads: a fleet
 	// pass counts its own population under its own settings, a scoped reader
 	// reads the score export's. Nil applies the rule nowhere.
 	onlineSuccessBaseline *providerOnlineSuccessBaseline
-	// The modern provider gate's evidence rows; a provider without one has
-	// no evidence.
+	// The modern provider evidence rows (egress_modern_provider.go); a
+	// provider without one has no evidence.
 	modernEvidence map[server.Id]*ProviderModernEvidenceRecord
 	// The ARIN serving epoch arinNonQuality follows (arindb_canary_model.go):
 	// 0 is each row's latest slot. Risk always follows the latest slot.
@@ -4204,6 +4179,7 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 		reliabilityFailed:       map[server.Id]bool{},
 		tlsAuthenticationFailed: GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx),
 		zeroCarry:               getProviderZeroCarryClientIds(ctx, nil, now),
+		countryReserve:          getProviderCountryReserveClientIds(ctx, nil, now),
 		countryCodes:            GetAllProviderEgressCountryCodes(ctx),
 		modernEvidence:          getProviderModernEvidenceRecords(ctx, nil),
 	}
@@ -4237,8 +4213,13 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 
 // A hard exclusion: absent from every result and count, force_minimum and
 // an explicit client id included. The common gates, a zero-carry verdict,
-// and a connected provider without a completed reliability check.
+// and a connected provider without a completed reliability check. For a
+// provider on offer from its country's reserve the reliability gate is waived
+// and every other one holds.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
+	if self.countryReserve[clientId] {
+		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId]
+	}
 	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
 }
 
@@ -4318,7 +4299,6 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	initialClientLocations := &InitialClientLocations{}
 
 	// Counts and score export use the same common gates for their captured clients.
-	egressTestEnabled := providerEgressTestEnabled()
 	egressSettings := egressIndexSettings()
 	providerCountRows := []providerCountRow{}
 	clientIds := []server.Id{}
@@ -4464,7 +4444,6 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 							row.egressQuality,
 							egressSettings,
 						),
-						egressTestEnabled,
 					)
 					if !decision.counted {
 						continue
@@ -5352,11 +5331,14 @@ type FindProviders2Args struct {
 	// (network_client_post_quantum_identity.go); the modern rule's flag on
 	// every other lookup is not such a request.
 	RequirePostQuantumIdentity bool `json:"require_post_quantum_identity,omitempty"`
-	// Strict answers the requested targets only. Unset, as every client
-	// before the field sends, a city or region target the score export
-	// published without an admitted provider is answered from its region,
-	// then its country, and each provider found there carries its
-	// FindProvidersProvider.Match (network_client_location_fallback.go).
+	// Strict answers the requested targets only: the client's opt-out of
+	// every widening below. Unset, as every client before the field sends, a
+	// city or region target the score export published without an admitted
+	// provider, or that holds none that can serve the request, as when
+	// ExcludeClientIds removed every one, is answered from its region, then
+	// its country, and each provider found there carries its
+	// FindProvidersProvider.Match
+	// (network_client_location_fallback.go).
 	Strict bool `json:"strict"`
 	// The capabilities the requesting window wants (FP2-PROTOCOL.md §5.1).
 	// Absent or null is legacy mode, today's answer exactly: the hard gate,
@@ -5624,6 +5606,10 @@ type ClientScore struct {
 	// out. Unexported, so never encoded: a reader lends it from Online as it
 	// lends every member there.
 	countryFloor bool
+	// Whether the score is online from its country's reserve
+	// (provider_country_reserve.go). Unexported, so never encoded: a reader
+	// knows it by its online tier (inCountryReserve).
+	countryReserve bool
 }
 
 // A target's public supply, as the score export counted it for the location
@@ -5898,7 +5884,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 
 	// Capture both actual source populations before loading their common gates.
 	// A client added between the two queries must receive evidence as well.
-	egressTestEnabled := providerEgressTestEnabled()
 	egressSettings := egressIndexSettings()
 	// one format for every page of the pass (network_client_score_page_codec.go)
 	pageFormat := egressSettings.scorePageFormat()
@@ -6058,6 +6043,9 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
+	// this export decides its own reserve below, and none of what it decides
+	// before reads the last one's
+	countFilter.countryReserve = nil
 	glog.Infof(
 		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
 		len(countFilter.reliabilityUnchecked),
@@ -6071,16 +6059,16 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	// population of the location counts and the dashboard, from the evidence
 	// just loaded, by country and network, its margin held against the guard
 	// the last export published, whichever process ran it.
+	clientIdOnlineCountryCodes := map[server.Id]string{}
 	onlineSuccessBaseline := func() *providerOnlineSuccessBaseline {
-		clientIdCountryCodes := map[server.Id]string{}
 		clientIdNetworkIds := map[server.Id]server.Id{}
 		for _, row := range pendingScores {
 			if !row.score.NetworkOnly {
-				clientIdCountryCodes[row.score.ClientId] = normalizeCountryCode(row.egress.publishedCountryCode)
+				clientIdOnlineCountryCodes[row.score.ClientId] = normalizeCountryCode(row.egress.publishedCountryCode)
 				clientIdNetworkIds[row.score.ClientId] = row.score.NetworkId
 			}
 		}
-		return newProviderOnlineSuccessBaseline(countFilter, clientIdCountryCodes, clientIdNetworkIds, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
+		return newProviderOnlineSuccessBaseline(countFilter, clientIdOnlineCountryCodes, clientIdNetworkIds, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
 	}()
 	countFilter.onlineSuccessBaseline = onlineSuccessBaseline
 
@@ -6106,7 +6094,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		pendingScores,
 		&countFilter,
 		egressSettings,
-		egressTestEnabled,
 		minIndependentReliabilityWeights,
 	)
 	if err != nil {
@@ -6115,6 +6102,15 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	if err := writeArindbCanaryDecision(ctx, arindbDecision, ttl); err != nil {
 		return fmt.Errorf("publish arindb canary decision: %w", err)
 	}
+
+	// The country reserve (provider_country_reserve.go), before the reliability
+	// gate takes its providers out of the maps: from here on the filter decides
+	// them as every reader of the published reserve does.
+	countryReserve := newClientScoreCountryReserve(pendingScores, countFilter, egressSettings)
+	countFilter.countryReserve = countryReserve.servingClientIds
+	pendingScores = countryReserve.targetRows(pendingScores)
+	setProviderCountryReserve(ctx, countryReserve, server.NowUtc().Add(ttl))
+	glog.Infof("[nclm]country reserve: %s\n", countryReserve.logSummary())
 
 	targetMaps := newClientScoreTargetMaps(pendingScores, knownLocationGroupIds, countFilter.hasHardEgressFailure)
 	locationClientScores := targetMaps.locationClientScores
@@ -6133,10 +6129,8 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	clientIdBarredFromOnline := map[server.Id]bool{}
 	reasonCounts := map[string]int{}
 	onlineCount := 0
-	// the modern provider gate's shadow over the pool this export decides
-	modernGateShadowCounts := newProviderModernGateShadowCounts()
-	// the Online members by modern outcome (FP2-MODERN.md, "Observability")
-	modernOnlineCounts := newProviderModernOnlineCounts()
+	// each bucket's members by modern outcome (FP2-MODERN.md, "Observability")
+	modernCounts := newProviderModernCounts()
 	for clientId, egress := range clientIdEgresses {
 		facts := countFilter.egressFacts(
 			clientId,
@@ -6145,10 +6139,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 			egress.egressQuality,
 			egressSettings,
 		)
-		decision := decideProviderEgress(facts, egressTestEnabled)
-		countProviderModernOnline(modernOnlineCounts, facts, decision)
+		decision := decideProviderEgress(facts)
+		countProviderModern(modernCounts, facts, decision)
 		clientIdEgressDecisions[clientId] = decision
-		if providerEgressBarredFromOnline(facts, decision, egressTestEnabled) {
+		if providerEgressBarredFromOnline(facts, decision) {
 			clientIdBarredFromOnline[clientId] = true
 		}
 		if decision.reason != "" {
@@ -6157,7 +6151,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		if decision.online {
 			onlineCount += 1
 		}
-		countProviderModernGateShadow(modernGateShadowCounts, decision)
 	}
 	glog.Infof(
 		"[nclm]egress rules: %d providers decided, %d hard excluded from the pool, out of a bucket by reason %v, %d in the online bucket\n",
@@ -6167,9 +6160,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		onlineCount,
 	)
 	glog.Infof("[nclm]online url-success rule: %s\n", onlineSuccessBaseline.logSummary())
-	// at the filter's instant, the one the decisions above were made at
-	glog.Infof("[nclm]modern provider gate: %s\n", providerModernGateShadowSummary(modernGateShadowCounts, egressSettings, countFilter.now))
-	glog.Infof("[nclm]modern online providers: %s\n", providerModernOnlineSummary(modernOnlineCounts))
+	glog.Infof("[nclm]modern providers: %s\n", providerModernSummary(modernCounts))
 
 	// The capability classification of every decided provider and, for a
 	// downgraded one, its classified decision (FP2-PROTOCOL.md §3.3, §3.4).
@@ -6189,7 +6180,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	downgradedCount := 0
 	postQuantumPositiveCount := 0
 	for clientId, egress := range clientIdEgresses {
-		capability := newClientScoreCapability(clientId, clientIdIpFamilies[clientId], egress, countFilter, egressSettings, egressTestEnabled)
+		capability := newClientScoreCapability(clientId, clientIdIpFamilies[clientId], egress, countFilter, egressSettings)
 		clientIdCapabilities[clientId] = capability
 		capabilityClassCounts[capability.classification.class] += 1
 		if capability.classification.downgraded() {
@@ -6367,6 +6358,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply := newClientScoreSupply(manifestTime, locationClientScores, departedTargets, countryCodes)
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
+	supply.countryReserve = maps.Clone(countryReserve.countryCounts)
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
 		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),
@@ -6561,11 +6553,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		} else if postQuantumMarked != postQuantumReady {
 			glog.Infof("[nclm]client score post-quantum marker now %t\n", postQuantumMarked)
 		}
-		// after every page is published: the in-subnet latency shares this
-		// export's scores would give, as metrics only, at most once an
-		// interval across the fleet (subnet_latency_shadow.go). It copies
-		// what it reads and changes no score.
-		runSubnetLatencyShadow(ctx, locationClientScores, manifestTime)
+		// What the providers' downloads say of the native lists of each country
+		// (network_client_score_download.go), as metrics only: no list, order
+		// or weight follows them.
+		runClientScoreDownloadCount(ctx, countFilter.now, offerClientIds, locationClientScores, countryCodes, egressSettings)
 		glog.Infof(
 			"[nclm]update %d client locations x %d location scores, %d location group scores, %d of them empty, %d departed targets cleared\n",
 			len(clientLocationIds),
@@ -6574,6 +6565,9 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 			emptyTargetCount,
 			len(departedTargets),
 		)
+		// The providers whose newest URL runs carried nothing
+		// (provider_egress_failed_in_a_row.go), as metrics only.
+		runProviderFailedInARowCount(ctx, countFilter, clientIdOnlineCountryCodes, egressSettings)
 	} else {
 		glog.Infof("[nclm]update err = %s\n", returnErr)
 	}
@@ -6888,7 +6882,7 @@ func findProvidersProviderFromClientScore(
 ) *FindProvidersProvider {
 	return &FindProvidersProvider{
 		ClientId:                   clientScore.ClientId,
-		Tier:                       clientScore.Tiers[rankMode],
+		Tier:                       clientScore.answerTier(rankMode),
 		EstimatedBytesPerSecond:    clientScore.MaxBytesPerSecond,
 		HasEstimatedBytesPerSecond: clientScore.HasSpeedTest,
 		NetworkOnly:                clientScore.NetworkOnly,
@@ -7209,9 +7203,9 @@ func findProviders2Answer(
 		homeBorrowedCount := 0
 
 		// The request's own targets first. While every target read was
-		// published without an admitted provider, a city or region target is
-		// answered from its region, then its country
-		// (network_client_location_fallback.go). Each level is one more
+		// published without an admitted provider, or holds none that can serve
+		// the request, a city or region target is answered from its region, then
+		// its country (network_client_location_fallback.go). Each level is one more
 		// attempt under every filter of the request, and match is its level,
 		// "" for the request's own targets. A best-available request's US
 		// fill is one more level, after the levels of its own targets.
@@ -7588,6 +7582,7 @@ func findProviders2Answer(
 			// changed clone.
 			filterPool := func(clientScores map[server.Id]*ClientScore, mode RankMode, hardExcludedClientIds map[server.Id]bool) {
 				observation.enter("filter")
+				observation.noteDestinations(clientScores, requestFilter.excludedClientIds)
 				now := filterTime
 				for _, clientScore := range clientScores {
 					// the evidence rank reads the same expiry at the same instant
@@ -8026,7 +8021,7 @@ func findProviders2Answer(
 					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnlineUniformly)) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], true)
 						onlineFallbackClientIds[clientScore.ClientId] = true
 					}
 					return nil
@@ -8193,24 +8188,30 @@ func findProviders2Answer(
 						for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnline)) {
 							clientScore := onlineClientScores[clientId]
 							findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], true)
 						}
 					}
 				}
 			}
 
 			// Climbs a level while every target read was published without an
-			// admitted provider. The named providers were read and answered with
-			// the request's own targets, so a level reads none.
-			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count && observation.targetsWithoutSupply() {
-				if fallback == nil {
-					fallback = newFindProviders2LocationFallback(locationIds, directory)
-				}
-				if level, ok := fallback.nextLevel(); ok {
-					locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
-					observation.fallbackLevel = match
-					specClientIds = nil
-					continue
+			// admitted provider, or holds none that can serve the request.
+			// The named providers were read and answered with the request's own
+			// targets, so a level reads none.
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if cause := observation.climbCause(len(providers)); cause != "" {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						if cause == findProviders2LocationFallbackExcluded {
+							observation.climbedPastExcluded = true
+						}
+						specClientIds = nil
+						continue
+					}
 				}
 			}
 
@@ -8237,7 +8238,7 @@ func findProviders2Answer(
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
 				if shortfall := payoutRule.levelShortfall(count - len(clientIds) - len(borrowedClientIds)); 0 < shortfall {
 					if fallback == nil {
-						fallback = newFindProviders2LocationFallback(locationIds, directory)
+						fallback = newFindProviders2LocationFallback(locationIds, directory, findProviders2LocationFallbackShort)
 					}
 					if level, ok := fallback.nextLevel(); ok {
 						recordAnsweredModern()

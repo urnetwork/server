@@ -26,9 +26,6 @@ func scrubbingMains() map[string]mainScrubInstall {
 	return map[string]mainScrubInstall{
 		"cli/all":                        {call: "ScrubCommandLogs"},
 		"cli/api":                        {call: "ScrubCommandLogs"},
-		"cli/competitionprepare":         {call: "ScrubCommandStderr"},
-		"cli/competitionqualify":         {call: "ScrubCommandStderr"},
-		"cli/competitionworker":          {call: "ScrubCommandLogs"},
 		"cli/compute":                    {call: "ScrubCommandLogs"},
 		"cli/connect":                    {call: "ScrubCommandLogs"},
 		"cli/dns":                        {call: "ScrubCommandLogs"},
@@ -51,9 +48,6 @@ func scrubbingMains() map[string]mainScrubInstall {
 		// the one statement before is a person's own command at their
 		// terminal, which ends there: nothing ships its output
 		"cli/mailcheck": {call: "ScrubCommandLogs", leading: 1},
-		// the one statement before points os.Stderr back at descriptor 2,
-		// which the sdk's init points at stdout
-		"connect/sim-latency": {call: "ScrubCommandStderr", leading: 1},
 	}
 }
 
@@ -62,58 +56,39 @@ const (
 	mainReasonBuild    = "a build or code generation step, run from a checkout: its output belongs to the build"
 	mainReasonHarness  = "a test, benchmark or acceptance harness, run from a checkout or CI"
 	mainReasonFixed    = "links no package that logs and writes only its own fixed diagnostics, never an identifier or an address; that fixed output is its contract, which the scrubber's notice when there is no key would break"
-	mainReasonImage    = "runs inside the evaluation container or the image builder, not on a host whose journal is shipped; the evaluator keeps its output with the run"
 )
 
 // Why each other main installs no scrubber, by directory.
 func unscrubbedMains() map[string]string {
 	return map[string]string{
-		"arindbctl":                        mainReasonOperator,
-		"bringyourctl":                     mainReasonOperator,
-		"cryptoctl":                        mainReasonOperator,
-		"echctl":                           mainReasonOperator,
-		"usagearchivectl":                  mainReasonOperator,
-		"platformauthctl":                  mainReasonOperator,
-		"cli/stnativefees":                 mainReasonOperator,
-		"cli/strecovery":                   mainReasonOperator,
-		"cli/competitionhost":              mainReasonOperator,
-		"cli/competitionreevaluate":        mainReasonOperator,
-		"cli/competitionruntimecorrection": mainReasonOperator,
-		"connect/sim-latency/launch/capacity-check":    mainReasonOperator,
-		"connect/sim-latency/launch/retained-archive":  mainReasonOperator,
-		"connect/sim-latency/old/cmd/baseline-samples": mainReasonOperator,
-		"sidecarctl":                                            mainReasonOperator,
-		"local/sidecar-migrations":                              mainReasonOperator,
-		"local/sn25golive":                                      mainReasonOperator,
-		"cli/competitioncontainment":                            mainReasonFixed,
-		"cli/competitionmanagementcache":                        mainReasonFixed,
-		"cli/competitionnativequalify":                          mainReasonFixed,
-		"cli/competitionsubeval":                                mainReasonFixed,
-		"connect/sim-latency/launch/calibration-deadline-guard": mainReasonFixed,
-		"connect/sim-latency/launch/memory-headroom-check":      mainReasonFixed,
-		"connect/sim-latency/launch/unmeasured-recovery":        mainReasonFixed,
-		"monitor/gate_capacity":                                 mainReasonFixed,
-		"tools/competition-census-memory-projector":             mainReasonFixed,
-		"tools/competition-worker-image-archive":                mainReasonFixed,
-		"cli/competitiondbinit":                                 mainReasonImage,
-		"cli/competitionpatch":                                  mainReasonImage,
-		"cli/geolite2export":                                    mainReasonBuild,
-		"cli/pgoprofile":                                        mainReasonBuild,
-		"connect/connectgen":                                    mainReasonBuild,
-		"onboarding/gencountry":                                 mainReasonBuild,
-		"cli/smtpedge/filecap/cmd":                              mainReasonBuild,
-		"cli/escrowbench":                                       mainReasonHarness,
-		"cli/filecluster-bench":                                 mainReasonHarness,
-		"cli/filecluster-suite":                                 mainReasonHarness,
-		"local/file-cluster-t3/t3tool":                          mainReasonHarness,
-		"local/fs55":                                            mainReasonHarness,
-		"local/sidecar-gate":                                    mainReasonHarness,
-		"local/sidecar-soak":                                    mainReasonHarness,
-		"local/sidecar-stack/pebble":                            mainReasonHarness,
-		"local/sidecar-stack/smtpsink":                          mainReasonHarness,
-		"connect/perfvar/flightgate":                            mainReasonHarness,
-		"connect/perfvardevice/program":                         mainReasonHarness,
-		"proxy/cmd/acceptance-main":                             mainReasonHarness,
+		"arindbctl":                     mainReasonOperator,
+		"bringyourctl":                  mainReasonOperator,
+		"cryptoctl":                     mainReasonOperator,
+		"echctl":                        mainReasonOperator,
+		"usagearchivectl":               mainReasonOperator,
+		"platformauthctl":               mainReasonOperator,
+		"cli/strecovery":                mainReasonOperator,
+		"sidecarctl":                    mainReasonOperator,
+		"local/sidecar-migrations":      mainReasonOperator,
+		"local/sn25golive":              mainReasonOperator,
+		"monitor/gate_capacity":         mainReasonFixed,
+		"cli/geolite2export":            mainReasonBuild,
+		"cli/pgoprofile":                mainReasonBuild,
+		"connect/connectgen":            mainReasonBuild,
+		"onboarding/gencountry":         mainReasonBuild,
+		"cli/smtpedge/filecap/cmd":      mainReasonBuild,
+		"cli/escrowbench":               mainReasonHarness,
+		"cli/filecluster-bench":         mainReasonHarness,
+		"cli/filecluster-suite":         mainReasonHarness,
+		"local/file-cluster-t3/t3tool":  mainReasonHarness,
+		"local/fs55":                    mainReasonHarness,
+		"local/sidecar-gate":            mainReasonHarness,
+		"local/sidecar-soak":            mainReasonHarness,
+		"local/sidecar-stack/pebble":    mainReasonHarness,
+		"local/sidecar-stack/smtpsink":  mainReasonHarness,
+		"connect/perfvar/flightgate":    mainReasonHarness,
+		"connect/perfvardevice/program": mainReasonHarness,
+		"proxy/cmd/acceptance-main":     mainReasonHarness,
 	}
 }
 

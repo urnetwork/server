@@ -66,6 +66,10 @@ func TestReleaseServicesHostLabels(t *testing.T) {
 	if _, err := releaseServicesHostLabels([]byte(testReleaseServicesYaml), ""); err == nil {
 		t.Fatal("read the hosts with no env")
 	}
+	// the error of one that does not decode quotes none of it
+	if _, err := releaseServicesHostLabels([]byte("domain: x.example\nrouters: Zqxjk-synthetic\n"), "main"); err == nil || err.Error() != "services.yml: line 2 does not decode" {
+		t.Fatalf("a services.yml that does not decode answered %v", err)
+	}
 }
 
 // A services.yml whose host labels are all reserved passes; one with a service,

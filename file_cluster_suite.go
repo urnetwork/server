@@ -64,6 +64,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sidecar"
+
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // The fork's barrier points (minio/cmd/settle-testhooks.go), which FS-114 holds commits at.
@@ -1701,7 +1703,7 @@ func (self *FileClusterSuiteDockerHost) Start(ctx context.Context) error {
 func ParseFileClusterConfigs(data []byte) ([]*FileClusterConfig, error) {
 	y := &fileClustersYaml{}
 	if err := yaml.Unmarshal(data, y); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, err)
+		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, yamlerror.Decode("the clusters file", data, y, err))
 	}
 	return parseFileClusterConfigs(y)
 }
@@ -1731,7 +1733,7 @@ type FileClusterSuiteHostsEntry struct {
 func ParseFileClusterSuiteHostsFile(data []byte) (*FileClusterSuiteHostsFile, error) {
 	hostsFile := &FileClusterSuiteHostsFile{}
 	if err := yaml.Unmarshal(data, hostsFile); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, err)
+		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, yamlerror.Decode("the hosts file", data, hostsFile, err))
 	}
 	return hostsFile, nil
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -277,6 +279,48 @@ func TestDeliveredTrafficFloorReadFailures(t *testing.T) {
 	}
 }
 
+// Connect's own label sets are the socket family's cells. A label added there
+// and not here leaves every Connect window incomplete, without an error.
+func TestDeliveredTrafficFloorMatchesConnectLabels(t *testing.T) {
+	source, err := os.ReadFile("../connect/resident.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	family := deliveredTrafficFamilies[0]
+	declared := regexp.MustCompile(`(?s)Name: +"exchange_io_bytes_total",.*?\[\]string\{([^}]*)\}`).FindSubmatch(source)
+	if family.part != "socket" || declared == nil {
+		t.Fatal("the socket family or its counter was not found")
+	}
+	names := strings.NewReplacer(`"`, "", " ", "").Replace(string(declared[1]))
+	if names != family.labels {
+		t.Fatalf("connect declares the labels %s, the monitor reads %s", names, family.labels)
+	}
+	variables := map[string]string{"op": "Op", "direction": "Direction", "kind": "FrameKind", "peer": "Peer"}
+	cells := 1
+	for _, name := range strings.Split(names, ",") {
+		values := regexp.MustCompile(`var exchangeIO` + variables[name] + `Labels = \[\w+\]string\{([^}]*)\}`).FindSubmatch(source)
+		if variables[name] == "" || values == nil {
+			t.Fatalf("connect's values of %s were not found", name)
+		}
+		value := strings.NewReplacer(`"`, "", ", ", "|").Replace(string(values[1]))
+		if !strings.Contains(family.matchers, name+`=~"`+value+`"`) {
+			t.Errorf("the monitor doesn't read %s=%s", name, value)
+		}
+		cells *= strings.Count(value, "|") + 1
+	}
+	if cells != family.cells {
+		t.Errorf("connect binds %d cells, the monitor expects %d", cells, family.cells)
+	}
+}
+
+// One slow read may use its whole limit without taking the others' time.
+func TestDeliveredTrafficFloorBudgetCoversItsReads(t *testing.T) {
+	policy := DefaultDeliveredTrafficFloorSettings()
+	if need := (deliveredTrafficHistoryDays + 1) * policy.QueryTimeout; policy.ReadBudget < need {
+		t.Fatalf("eight reads of up to %s share a budget of %s", policy.QueryTimeout, policy.ReadBudget)
+	}
+}
+
 // Run the production expression against real counters in the pinned PromQL engine.
 func TestDeliveredTrafficFloorPromqlEngine(t *testing.T) {
 	runCatalogPromqlScript(t, func() string {
@@ -317,13 +361,14 @@ func TestDeliveredTrafficFloorPromqlEngine(t *testing.T) {
 					for _, op := range ops {
 						for _, dir := range []string{"sent", "received"} {
 							for _, kind := range []string{"data", "ping", "handshake"} {
-								cell := fmt.Sprintf("direction=%q,kind=%q", dir, kind)
-								if mode != "legacy socket" || family.part != "socket" {
-									cell += fmt.Sprintf(",op=%q", op)
-								} else if op != "transport" {
+								cell := fmt.Sprintf("op=%q,direction=%q,kind=%q", op, dir, kind)
+								if family.part != "socket" || mode == "legacy socket" {
+									labels = append(labels, cell)
 									continue
 								}
-								labels = append(labels, cell)
+								for _, peer := range []string{"accepted", "same_host", "other_host"} {
+									labels = append(labels, cell+fmt.Sprintf(",peer=%q", peer))
+								}
 							}
 						}
 					}

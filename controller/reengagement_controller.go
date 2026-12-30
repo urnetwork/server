@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -102,6 +103,12 @@ const day = 24 * time.Hour
 // The scan runs once a day, after the 02:00 onboarding rollup.
 const reengagementScanHour, reengagementScanMinute = 2, 30
 
+// The scan reads every stream's candidates one network at a time, stream after
+// stream, so its time follows their number and one that is cut off leaves the
+// last streams without their day's episodes. A scan that takes longer than
+// this is retried and continues with the networks it has not opened yet.
+const reengagementScanMaxTime = 30 * time.Minute
+
 // NextReengagementScanAt is the next 02:30 UTC after `now`.
 func NextReengagementScanAt(now time.Time) time.Time {
 	at := time.Date(now.Year(), now.Month(), now.Day(), reengagementScanHour, reengagementScanMinute, 0, 0, time.UTC)
@@ -132,7 +139,51 @@ func ScheduleReengagementScan(clientSession *session.ClientSession, tx server.Pg
 		clientSession,
 		task.RunOnce("reengagement_scan"),
 		task.RunAt(at),
+		task.MaxTime(reengagementScanMaxTime),
 	)
+}
+
+// The scan's last group, after the streams.
+const reengagementScanLiftGroup = "lift_suppressions"
+
+// reengagementScanProgress is how far a scan came through its groups, so that a
+// scan that stops early, at its time limit or on an error, names the groups
+// that got nothing.
+type reengagementScanProgress struct {
+	// the group the scan is in, "" before the first
+	group string
+	// the groups after it, in the scan's order
+	rest []string
+}
+
+// The groups a scan visits: the enabled streams in their order and, unless it is
+// a dry run, the suppressions to lift.
+func newReengagementScanProgress(cfg *model.ReengagementConfig, dryRun bool) *reengagementScanProgress {
+	progress := &reengagementScanProgress{}
+	for _, stream := range []string{
+		reengagement.StreamLapsed,
+		reengagement.StreamNeverActivated,
+		reengagement.StreamFix,
+		reengagement.StreamWinback,
+		reengagement.StreamTrial,
+		reengagement.StreamOutbound,
+	} {
+		if cfg.StreamEnabled(stream) {
+			progress.rest = append(progress.rest, stream)
+		}
+	}
+	if !dryRun {
+		progress.rest = append(progress.rest, reengagementScanLiftGroup)
+	}
+	return progress
+}
+
+// The scan enters group, one of the rest.
+func (self *reengagementScanProgress) enter(group string) {
+	self.group = group
+	if i := slices.Index(self.rest, group); 0 <= i {
+		self.rest = self.rest[i+1:]
+	}
 }
 
 // ReengagementScan opens the day's episodes for every enabled stream and lifts
@@ -156,6 +207,15 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 	catchUp := time.Duration(cfg.CatchUpDays()-1) * day
 	today := dayStart(now)
 
+	progress := newReengagementScanProgress(cfg, result.DryRun)
+	finished := false
+	defer func() {
+		if !finished {
+			glog.Errorf("[reengagement]scan stopped in %q after %s, groups not reached: %v; candidates %v, opened %v\n",
+				progress.group, server.NowUtc().Sub(now).Round(time.Second), progress.rest, result.Candidates, result.Opened)
+		}
+	}()
+
 	open := func(stream string, candidate *model.ReengagementCandidate, firstStep string, lastConnect *time.Time) {
 		result.Candidates[stream]++
 		mailContext, reader := reengagementContextReader(ctx, candidate.NetworkId)
@@ -178,6 +238,7 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 	}
 
 	if cfg.StreamEnabled(reengagement.StreamLapsed) {
+		progress.enter(reengagement.StreamLapsed)
 		// the last connection day exactly DormantDays ago (and the days a
 		// missed scan left behind); networks idle longer are never opened
 		lastDay := today.Add(-time.Duration(s.DormantDays) * day)
@@ -187,6 +248,7 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 		}
 	}
 	if cfg.StreamEnabled(reengagement.StreamNeverActivated) {
+		progress.enter(reengagement.StreamNeverActivated)
 		signupDay := today.Add(-time.Duration(s.NeverActiveDay) * day)
 		// the stream's gates (owner, 2026-11-30; reengagement_never_activated.go)
 		gates := neverActivatedScanGates(ctx, cfg, now, result.DryRun)
@@ -205,6 +267,7 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 		gates.log()
 	}
 	if cfg.StreamEnabled(reengagement.StreamFix) {
+		progress.enter(reengagement.StreamFix)
 		answeredAfter := now.Add(-time.Duration(s.FixWindowDays) * day)
 		for _, row := range model.ListPendingReengagementFixes(ctx, answeredAfter, limit) {
 			platform := row.FixPlatform
@@ -218,6 +281,7 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 		}
 	}
 	if cfg.StreamEnabled(reengagement.StreamWinback) {
+		progress.enter(reengagement.StreamWinback)
 		// W1 goes after Pro actually stopped and no store can still be
 		// retrying the renewal (Schedule.WinbackAfterDays)
 		for _, grace := range []bool{true, false} {
@@ -236,13 +300,21 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 			}
 		}
 	}
-	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
+	if cfg.StreamEnabled(reengagement.StreamTrial) {
+		progress.enter(reengagement.StreamTrial)
+		reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
+	}
 	// the outbound campaigns (QD-1482; reengagement_outbound_controller.go),
 	// after every other stream: a network another stream opened today has an
-	// open episode and is left out
+	// open episode and is left out. The call also runs with the stream off: it
+	// then clears the campaigns' stop gauges.
+	if cfg.StreamEnabled(reengagement.StreamOutbound) {
+		progress.enter(reengagement.StreamOutbound)
+	}
 	reengagementScanOutbound(clientSession, cfg, now, today, result.DryRun, result)
 
 	if !result.DryRun {
+		progress.enter(reengagementScanLiftGroup)
 		// a connection renews the relationship a "switched" answer ended
 		liftable := reengagement.LiftableSuppressions()
 		for _, networkId := range model.ListLiftableSuppressedNetworksConnectedOn(ctx, today.Add(-day), today.Add(day), liftable, limit) {
@@ -251,6 +323,7 @@ func reengagementScanAt(args *ReengagementScanArgs, clientSession *session.Clien
 			}
 		}
 	}
+	finished = true
 	glog.Infof("[reengagement]scan: candidates %v, opened %v, refused %v, lifted %d, dry run %t\n",
 		result.Candidates, result.Opened, result.Refused, result.Lifted, result.DryRun)
 	return result, nil
@@ -290,7 +363,8 @@ func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream str
 const reengagementMailHighlightCountry = ""
 
 // openReengagementEpisode starts the episode in the network's resolved mail
-// context and schedules its first step in the context's send zone.
+// context and schedules its first step in the context's send zone, both or
+// neither: a scan that stops here leaves a network the next one opens.
 func openReengagementEpisode(clientSession *session.ClientSession, networkId server.Id, stream string, firstStep string, lastConnect *time.Time, mailContext ReengagementContext, sendZone onboarding.SendZone, now time.Time) bool {
 	ctx := clientSession.Ctx
 	cfg := model.Reengagement()
@@ -316,11 +390,18 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 	at := reengagement.SendAtZone(now, 0, sendZone, s, now)
 	row.NextSendAt = &at
 	cooldownBefore := now.Add(-time.Duration(s.CooldownDays) * day)
-	if !model.StartNetworkReengagement(ctx, row, cooldownBefore, now) {
-		return false
-	}
-	started := model.GetNetworkReengagement(ctx, networkId)
-	if started == nil {
+	started := false
+	// before the first step can run: the results read the episode's start as
+	// the last one at or before that step
+	startedAt := server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		var episode int
+		episode, started = model.StartNetworkReengagementInTx(tx, ctx, row, cooldownBefore, now)
+		if started {
+			scheduleReengagementStepInTx(tx, clientSession, networkId, episode, firstStep, 0, at)
+		}
+	})
+	if !started {
 		return false
 	}
 	props := map[string]any{"stream": stream}
@@ -336,10 +417,7 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		props["evidence_needed"] = mailContext.Outcomes.EvidenceNeeded
 		props["country_source"] = mailContext.OutcomesSource
 	}
-	WriteServerEventWithContext(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform)
-	server.Tx(ctx, func(tx server.PgTx) {
-		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
-	})
+	writeServerEventWithContextAt(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform, startedAt)
 	return true
 }
 

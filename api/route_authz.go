@@ -272,10 +272,6 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /onboarding/answer/call":                  routeAccessPublic, // the launch email's token is the credential
 	"POST /client/events":                           routeAccessClient,
 	"POST /client/crash-reports":                    routeAccessClient,
-	"GET /admin/onboarding/results":                 routeAccessPublic,
-	"GET /admin/onboarding/email-tracker":           routeAccessPublic,
-	"GET /admin/onboarding/experiments":             routeAccessPublic,
-	"GET /admin/reengagement/results":               routeAccessPublic,
 	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"POST /subscription/stripe/trial-answer":        routeAccessAppAdmin, // charges the card of the payment sheet or checkout
 	"GET /subscription/stripe/prices":               routeAccessClient,
@@ -900,6 +896,29 @@ var agentKeyRoutes = map[string]bool{
 	"POST /account/api-key/revoke": true,
 }
 
+// The routes whose authenticated requests are counted by kind of credential
+// (session/account_call_credential.go): the calls that add a way to sign in or
+// end one, delete the network, set where it is paid, or move or spend its money.
+var countedAccountRoutes = map[string]bool{
+	"POST /auth/add-auth":               true,
+	"POST /auth/generate-seedphrase":    true,
+	"POST /auth/regenerate-seedphrase":  true,
+	"POST /auth/code-create":            true,
+	"POST /auth/network-delete":         true,
+	"POST /account/api-key":             true,
+	"POST /network/revoke-session":      true,
+	"POST /account/wallet":              true,
+	"POST /account/payout-wallet":       true,
+	"POST /sn/wallet":                   true,
+	"POST /sn/wallet/network-consent":   true,
+	"POST /sn/wallet/hotkey-consent":    true,
+	"POST /sn/wallet/hotkey-delegation": true,
+	"POST /pay/gamma/intent":            true,
+	"POST /pay/gift/gamma-intent":       true,
+	"POST /wallet/circle-transfer-out":  true,
+	"POST /stripe/customer-portal":      true,
+}
+
 func routeAccessKey(route *router.Route) string {
 	return route.Method() + " " + route.Pattern()
 }
@@ -1061,6 +1080,9 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 	for _, route := range routes {
 		if agentKeyRoutes[routeAccessKey(route)] {
 			route = router.AllowAgentKeys(route)
+		}
+		if countedAccountRoutes[routeAccessKey(route)] {
+			route = router.CountCredentials(route)
 		}
 		access := routeAccessFor(route)
 		routeKey := routeAccessKey(route)

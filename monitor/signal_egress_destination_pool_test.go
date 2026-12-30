@@ -53,6 +53,8 @@ type egressDestinationPoolFixture struct {
 	catalogErr error
 	fetches    map[string]float64
 	refusals   map[[2]string]float64
+	// catalog loads by source; nil for a fleet built before the counter
+	loads map[string]float64
 	// the counter families each slot exports fresh, by host
 	fresh    map[string][]string
 	mimirErr error
@@ -68,6 +70,7 @@ func healthyEgressDestinationPoolFixture() *egressDestinationPoolFixture {
 			{"serve", "country_conflict"}:   0,
 			{"refresh", "country_conflict"}: 0,
 		},
+		loads: map[string]float64{"file": 480, "last_good": 0, "none": 0},
 		fresh: map[string][]string{},
 	}
 	for _, slot := range egressDestinationPoolSlots {
@@ -97,6 +100,9 @@ func (self *egressDestinationPoolFixture) settings(t *testing.T) SignalSettings 
 			}
 			for key, value := range self.refusals {
 				fixture.labeled("refusals", map[string]string{"stage": key[0], "reason": key[1]}, value)
+			}
+			for source, value := range self.loads {
+				fixture.labeled("loads", map[string]string{"source": source}, value)
 			}
 			for _, slot := range egressDestinationPoolSlots {
 				for _, family := range self.fresh[slot.host] {
@@ -175,8 +181,8 @@ func TestEgressDestinationPoolHealthyFleetAndCatalog(t *testing.T) {
 		t.Fatalf("healthy pool alerts = %+v", alerts)
 	}
 	healthy := fixture.healthy(t)
-	if !healthy["egress-destination-pool-unavailable"] || !healthy["egress-destination-catalog-refused"] {
-		t.Fatalf("healthy classes = %v, want both incident classes resolved", healthy)
+	if !healthy["egress-destination-pool-unavailable"] || !healthy["egress-destination-catalog-refused"] || !healthy["egress-destination-catalog-fallback"] {
+		t.Fatalf("healthy classes = %v, want every incident class resolved", healthy)
 	}
 }
 
@@ -199,10 +205,10 @@ func TestEgressDestinationPoolUnavailableFetchesAlert(t *testing.T) {
 	}
 }
 
-// The unavailable alert of each cadence over ticks consecutive cadences, as
-// the scheduler's cadence gate releases it: the sustain holds the first one,
-// and the page sustain promotes a lasting one to PAGE.
-func (self *egressDestinationPoolFixture) gated(t *testing.T, ticks int) []Alerts {
+// The alert of class of each cadence over ticks consecutive cadences, as the
+// scheduler's cadence gate releases it: the sustain holds the first ones, and
+// the page sustain promotes a lasting one to PAGE.
+func (self *egressDestinationPoolFixture) gated(t *testing.T, class string, ticks int) []Alerts {
 	t.Helper()
 	signal := &signalAdapter{
 		number: "2.19h", key: "egress-destination-pool", name: "Destination pool availability and catalog refusals",
@@ -215,13 +221,13 @@ func (self *egressDestinationPoolFixture) gated(t *testing.T, ticks int) []Alert
 		if err != nil {
 			t.Fatal(err)
 		}
-		unavailable := Alerts{}
+		ofClass := Alerts{}
 		for _, alert := range alerts {
-			if alert.Class == "egress-destination-pool-unavailable" {
-				unavailable = append(unavailable, alert)
+			if alert.Class == class {
+				ofClass = append(ofClass, alert)
 			}
 		}
-		released = append(released, gate.filter(signal, unavailable))
+		released = append(released, gate.filter(signal, ofClass))
 	}
 	return released
 }
@@ -232,7 +238,7 @@ func (self *egressDestinationPoolFixture) gated(t *testing.T, ticks int) []Alert
 func TestEgressDestinationPoolTransientFailuresNeitherWarnNorPage(t *testing.T) {
 	fixture := healthyEgressDestinationPoolFixture()
 	fixture.fetches = map[string]float64{"server": 240, "unavailable": 3}
-	for tick, released := range fixture.gated(t, 12) {
+	for tick, released := range fixture.gated(t, "egress-destination-pool-unavailable", 12) {
 		if 0 < len(released) {
 			t.Fatalf("cadence %d released %+v for 3 of 243 fetches failing", tick+1, released)
 		}
@@ -247,7 +253,7 @@ func TestEgressDestinationPoolTransientFailuresNeitherWarnNorPage(t *testing.T) 
 func TestEgressDestinationPoolMostFetchesFailingPages(t *testing.T) {
 	fixture := healthyEgressDestinationPoolFixture()
 	fixture.fetches = map[string]float64{"server": 20, "unavailable": 220}
-	for tick, released := range fixture.gated(t, 8) {
+	for tick, released := range fixture.gated(t, "egress-destination-pool-unavailable", 8) {
 		cadence := tick + 1
 		want := SeverityWarn
 		switch {
@@ -293,6 +299,55 @@ func TestEgressDestinationPoolUnavailableShareAndFloor(t *testing.T) {
 		if !test.alerts && !fixture.healthy(t)["egress-destination-pool-unavailable"] {
 			t.Errorf("served=%.0f unavailable=%.0f did not resolve as healthy", test.served, test.unavailable)
 		}
+	}
+}
+
+// A fleet that serves the last good catalog in place of its file warns from the
+// first cadence and never pages: measurement goes on, but not by the file.
+func TestEgressDestinationPoolLastGoodCatalogWarnsAtOnce(t *testing.T) {
+	fixture := healthyEgressDestinationPoolFixture()
+	fixture.loads = map[string]float64{"file": 120, "last_good": 360, "none": 0}
+	for tick, released := range fixture.gated(t, "egress-destination-catalog-fallback", 8) {
+		if len(released) != 1 || released[0].Severity != SeverityWarn {
+			t.Fatalf("cadence %d released %+v, want one warning", tick+1, released)
+		}
+		if !strings.Contains(released[0].Observed, "loads_file=120 loads_last_good=360 loads_none=0") {
+			t.Fatalf("cadence %d observed %q", tick+1, released[0].Observed)
+		}
+	}
+	if fixture.healthy(t)["egress-destination-catalog-fallback"] {
+		t.Fatal("a catalog that is not the file's resolved as healthy")
+	}
+}
+
+// A fleet with no catalog at all measures nothing: it pages at once.
+func TestEgressDestinationPoolNoCatalogPagesAtOnce(t *testing.T) {
+	fixture := healthyEgressDestinationPoolFixture()
+	fixture.loads = map[string]float64{"file": 0, "last_good": 0, "none": 480}
+	released := fixture.gated(t, "egress-destination-catalog-fallback", 1)[0]
+	if len(released) != 1 || released[0].Severity != SeverityPage || !strings.Contains(released[0].Observed, "loads_none=480") {
+		t.Fatalf("the first cadence released %+v, want one page", released)
+	}
+}
+
+// A fleet built before the counter says nothing of where its catalog came from:
+// no alert, no healthy verdict, and the other classes are judged as before. A
+// source the signal does not know is a visibility finding.
+func TestEgressDestinationPoolCatalogLoadsUnknown(t *testing.T) {
+	fixture := healthyEgressDestinationPoolFixture()
+	fixture.loads = nil
+	if alerts := fixture.run(t); len(alerts) != 0 {
+		t.Fatalf("a fleet without the counter alerts %+v", alerts)
+	}
+	if healthy := fixture.healthy(t); healthy["egress-destination-catalog-fallback"] || !healthy["egress-destination-pool-unavailable"] {
+		t.Fatalf("healthy classes = %v, want no verdict on the catalog's source alone", healthy)
+	}
+
+	fixture = healthyEgressDestinationPoolFixture()
+	fixture.loads["synthetic"] = 1
+	visibility := requireAlertClass(t, fixture.run(t), "egress-destination-pool-unobservable")
+	if !strings.Contains(visibility.Observed, "unrecognized_catalog_source") {
+		t.Fatalf("visibility observed %q", visibility.Observed)
 	}
 }
 

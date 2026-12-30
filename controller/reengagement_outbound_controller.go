@@ -578,9 +578,10 @@ func (self *outboundCampaignScan) log() {
 
 // Starts a campaign's episode in the network's resolved
 // mail context and arm, and schedules its first step in the context's send
-// zone. The Team launch is news, not a re-engagement, so the cooldown
-// between episodes does not hold it; the relaunch keeps the cooldown unless
-// its waiver is on (Q-OB-11).
+// zone, with its start event: all three or none, so a scan that stops here
+// leaves a network the next one opens, once. The Team launch is news, not a
+// re-engagement, so the cooldown between episodes does not hold it; the
+// relaunch keeps the cooldown unless its waiver is on (Q-OB-11).
 func openOutboundEpisode(
 	clientSession *session.ClientSession,
 	networkId server.Id,
@@ -617,13 +618,6 @@ func openOutboundEpisode(
 		// every earlier episode started before now
 		cooldownBefore = now
 	}
-	if !model.StartNetworkReengagement(ctx, row, cooldownBefore, now) {
-		return false
-	}
-	started := model.GetNetworkReengagement(ctx, networkId)
-	if started == nil {
-		return false
-	}
 	props := map[string]any{
 		"stream":     reengagement.StreamOutbound,
 		"campaign":   campaign,
@@ -643,31 +637,39 @@ func openOutboundEpisode(
 	}
 	// at the scan's own now: the waves, the band gaps and a campaign's
 	// earlier episodes are read from these
-	writeOutboundEvent(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform, now)
+	event := outboundEvent(networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform, now)
+	started := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
+		var episode int
+		episode, started = model.StartNetworkReengagementInTx(tx, ctx, row, cooldownBefore, now)
+		if !started {
+			return
+		}
+		if event != nil {
+			if err := model.AddOnboardingEventInTx(tx, ctx, event); err != nil {
+				glog.Errorf("[reengagement]could not write %s for network %s: %s\n", event.Name, networkId, err)
+			}
+		}
+		scheduleReengagementStepInTx(tx, clientSession, networkId, episode, firstStep, 0, at)
 	})
-	return true
+	return started
 }
 
-// Writes a server event of the stream at `at`, checked
-// against the closed schema. Never fails the caller.
-func writeOutboundEvent(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string, at time.Time) {
+// A server event of the stream at `at`, checked against the closed schema;
+// nil for one the schema refuses.
+func outboundEvent(networkId server.Id, name string, props map[string]any, platform string, at time.Time) *model.OnboardingEvent {
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
 		glog.Errorf("[reengagement]refusing %s: %s\n", name, err)
-		return
+		return nil
 	}
-	event := &model.OnboardingEvent{
+	return &model.OnboardingEvent{
 		NetworkId:  networkId,
 		Name:       name,
 		At:         at,
 		ReceivedAt: server.NowUtc(),
 		Platform:   reengagementEventPlatform(platform),
 		Props:      validated,
-	}
-	if err := model.AddOnboardingEvent(ctx, event); err != nil {
-		glog.Errorf("[reengagement]could not write %s for network %s: %s\n", name, networkId, err)
 	}
 }
 

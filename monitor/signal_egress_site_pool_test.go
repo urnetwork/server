@@ -335,7 +335,7 @@ func TestEgressSitePoolSignalSyntheticCountrySiteTallyStale(t *testing.T) {
 }
 
 // A class under its pool size, or at it with nothing left to promote, is
-// thin; a candidate egress-sites.yml lists and the refresh has not synced yet
+// thin; a candidate qualityprobe.yml lists and the refresh has not synced yet
 // counts.
 func TestEgressSitePoolSignalSyntheticPoolThin(t *testing.T) {
 	poolContext := testEgressSitePoolContext()

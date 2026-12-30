@@ -1,11 +1,10 @@
-// The modern provider gate of the Quality and Speed buckets (FP2FIX.md,
-// 2026-10-14, option 4: probe-verified, shadow first). A provider is modern
-// when a probe has measured, on a real client to provider session, both
-// end-to-end post-quantum encryption (the TLS 1.3 hybrid X25519MLKEM768,
-// which providers answer since v2026.7.21-999024260) and resizable transfer
-// windows (acks that carry receive_window_byte_count, since
-// v2026.9.14-1046484290). Versions are not read: most providers run a custom
-// lineage whose version says nothing of either.
+// Modern providers (FP2-MODERN.md): a provider is modern when a probe has
+// measured, on a real client to provider session, both end-to-end
+// post-quantum encryption (the TLS 1.3 hybrid X25519MLKEM768, which providers
+// answer since v2026.7.21-999024260) and resizable transfer windows (acks
+// that carry receive_window_byte_count, since v2026.9.14-1046484290).
+// Versions are not read: most providers run a custom lineage whose version
+// says nothing of either.
 //
 // URL turns that measure post-quantum (qualityprobe/fleetprobe url_e2e.go,
 // FP2-PROTOCOL.md §12.2) open an opportunistic session with their provider,
@@ -14,21 +13,12 @@
 // observation (RecordProviderModernEvidence), as the retired capability
 // probe (capprobe/README.md) did from tunnels of its own.
 // Every pass that decides the buckets classifies each provider's row into one
-// outcome (classifyProviderModernEvidence) and counts, over the providers the
-// other rules admit to Quality and to Speed, what the gate decides for them:
-// the shadow counts, which read the same whether the gate is on or off. The
-// dashboard counts publish them as urnetwork_stats_provider_modern_gate_shadow
-// and every score export logs them.
-//
-// Modern-first priority within each FindProviders2 band replaced the gate
-// (owner decision 2026-10-28, FP2-MODERN.md), so the gate no longer turns on
-// by itself: only `quality_speed_requires_modern_provider: true` in
-// provider.yml turns it on (EgressIndexSettings.RequiresModernProvider), and
-// absent or false it is off. While on, it takes every provider whose outcome
-// is not modern out of Quality and Speed under the not_modern reason. A
-// provider the gate takes out stays in Online and the location counts, and
-// the rule is bucket membership only, like the URL ratio: probes, explicit
-// client ids and force_minimum keep only the common gates.
+// outcome (classifyProviderModernEvidence). The outcome moves no provider in
+// or out of a bucket: it is what a lookup reads, and every lookup answers
+// only modern providers (network_client_location_modern_rule.go). The passes
+// count the members of each bucket by outcome, which says how much of the
+// bucket a lookup can answer from: the dashboard counts publish them as
+// urnetwork_stats_provider_modern_members and every score export logs them.
 package model
 
 import (
@@ -44,7 +34,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// What the gate decides for one provider, in the order
+// What the evidence says of one provider, in the order
 // classifyProviderModernEvidence tests them after the evidence's age: a row
 // that fails both capabilities is not_post_quantum.
 const (
@@ -64,21 +54,12 @@ var ProviderModernOutcomes = []string{
 	ProviderModernOutcomeStaleEvidence,
 }
 
-// The native buckets the gate holds to modern providers. Online is not one.
-var ProviderModernGateBuckets = []string{
-	RankModeQuality,
-	RankModeSpeed,
-}
-
-// How long the latest observation decides a provider. The capability probe
-// measures a provider of Quality or Speed again once its evidence is three
-// days old by default (capability_probe.yml), and its settings refuse a
-// refresh that, delayed by one sweep interval, would not land inside this
-// window. The window only has to outlast measurements that observe nothing,
-// a probe outage or a provider that could not be reached, while a capability
-// changes only when the provider's app changes; a downgrade shows at the
-// provider's next measurement. Evidence exactly this old is stale, as a URL
-// outcome exactly eight hours old is.
+// How long the latest observation decides a provider. The URL probe measures
+// a provider again far more often. The window only has to outlast
+// measurements that observe nothing, a probe outage or a provider that could
+// not be reached, while a capability changes only when the provider's app
+// changes; a downgrade shows at the provider's next measurement. Evidence
+// exactly this old is stale, as a URL outcome exactly eight hours old is.
 const ProviderModernEvidenceMaxAge = 7 * 24 * time.Hour
 
 // The furthest ahead of the server an observation may claim to be, as for URL
@@ -300,6 +281,11 @@ func recordProviderModernEvidence(ctx context.Context, clientId server.Id, evide
 // large export cohort keeps every query bounded; nil clientIds reads every
 // row. A provider without a row is absent.
 func getProviderModernEvidenceRecords(ctx context.Context, clientIds []server.Id) map[server.Id]*ProviderModernEvidenceRecord {
+	return getProviderModernEvidenceRecordsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderModernEvidenceRecordsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]*ProviderModernEvidenceRecord {
 	records := map[server.Id]*ProviderModernEvidenceRecord{}
 	const selectSql = `
 		SELECT
@@ -313,7 +299,7 @@ func getProviderModernEvidenceRecords(ctx context.Context, clientIds []server.Id
 			run_count
 		FROM provider_modern_evidence
 	`
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		read := func(query string, args ...any) {
 			result, err := conn.Query(ctx, query, args...)
 			server.WithPgResult(result, err, func() {
@@ -346,7 +332,7 @@ func getProviderModernEvidenceRecords(ctx context.Context, clientIds []server.Id
 	return records
 }
 
-// What the gate decides for a provider from its row at now, nil for no row.
+// What a provider's row says of it at now, nil for no row.
 // Evidence is fresh while it is newer than ProviderModernEvidenceMaxAge.
 func classifyProviderModernEvidence(record *ProviderModernEvidenceRecord, now time.Time) string {
 	switch {
@@ -363,48 +349,10 @@ func classifyProviderModernEvidence(record *ProviderModernEvidenceRecord, now ti
 	}
 }
 
-// Every outcome at zero, for the Online members' modern outcomes.
-func newProviderModernOnlineCounts() map[string]int64 {
-	outcomeCounts := map[string]int64{}
-	for _, outcome := range ProviderModernOutcomes {
-		outcomeCounts[outcome] = 0
-	}
-	return outcomeCounts
-}
-
-// Counts an Online member under the outcome its evidence gives: the supply
-// modern-only requests and modern-first priority draw from in the Online
-// fallback (FP2-MODERN.md). Online is no gate bucket, so the gate's shadow
-// does not hold it.
-func countProviderModernOnline(outcomeCounts map[string]int64, facts *providerEgressFacts, decision providerEgressDecision) {
-	if !decision.online {
-		return
-	}
-	outcome := facts.modernOutcome
-	if outcome == "" {
-		outcome = ProviderModernOutcomeNoEvidence
-	}
-	outcomeCounts[outcome] += 1
-}
-
-// One line for an export's log: the Online members, how many are modern, and
-// every outcome that is not.
-func providerModernOnlineSummary(outcomeCounts map[string]int64) string {
-	online := int64(0)
-	outcomeTexts := make([]string, 0, len(ProviderModernOutcomes)-1)
-	for _, outcome := range ProviderModernOutcomes {
-		online += outcomeCounts[outcome]
-		if outcome != ProviderModernOutcomeModern {
-			outcomeTexts = append(outcomeTexts, fmt.Sprintf("%s %d", outcome, outcomeCounts[outcome]))
-		}
-	}
-	return fmt.Sprintf("%d online, %d modern, %d not (%s)", online, outcomeCounts[ProviderModernOutcomeModern], online-outcomeCounts[ProviderModernOutcomeModern], strings.Join(outcomeTexts, ", "))
-}
-
-// For each bucket of ProviderModernGateBuckets, every outcome at zero.
-func newProviderModernGateShadowCounts() map[string]map[string]int64 {
+// Every bucket with every modern outcome at zero.
+func newProviderModernCounts() map[string]map[string]int64 {
 	bucketOutcomeCounts := map[string]map[string]int64{}
-	for _, bucket := range ProviderModernGateBuckets {
+	for _, bucket := range ProviderEgressBuckets {
 		outcomeCounts := map[string]int64{}
 		for _, outcome := range ProviderModernOutcomes {
 			outcomeCounts[outcome] = 0
@@ -414,50 +362,42 @@ func newProviderModernGateShadowCounts() map[string]map[string]int64 {
 	return bucketOutcomeCounts
 }
 
-// Counts the decision into the shadow: under its outcome, in each native
-// bucket the other rules admit it to. A provider the gate takes out counts
-// as it would with the gate off, so the shadow reads the same either way.
-func countProviderModernGateShadow(bucketOutcomeCounts map[string]map[string]int64, decision providerEgressDecision) {
-	if decision.qualityBeforeModernGate {
-		bucketOutcomeCounts[RankModeQuality][decision.modernOutcome] += 1
+// Counts a provider in each bucket it belongs to, under the outcome its
+// evidence gives.
+func countProviderModern(bucketOutcomeCounts map[string]map[string]int64, facts *providerEgressFacts, decision providerEgressDecision) {
+	outcome := facts.modernOutcome
+	if outcome == "" {
+		outcome = ProviderModernOutcomeNoEvidence
 	}
-	if decision.speedBeforeModernGate {
-		bucketOutcomeCounts[RankModeSpeed][decision.modernOutcome] += 1
+	if decision.quality {
+		bucketOutcomeCounts[RankModeQuality][outcome] += 1
+	}
+	if decision.speed {
+		bucketOutcomeCounts[RankModeSpeed][outcome] += 1
+	}
+	if decision.online {
+		bucketOutcomeCounts[ProviderEgressBucketOnline][outcome] += 1
 	}
 }
 
-// One line for a pass's log: whether the gate is on at the pass's instant,
-// the same decision the pass made, how provider.yml sets its switch and
-// modern-first priority (FP2-MODERN.md), and per bucket the providers the
-// other rules admit, those of them the gate keeps, and every outcome that
-// would take one out.
-func providerModernGateShadowSummary(bucketOutcomeCounts map[string]map[string]int64, settings *EgressIndexSettings, now time.Time) string {
-	state := "off, shadow only"
-	if settings.RequiresModernProvider(now) {
-		state = "on"
-	}
-	state = fmt.Sprintf("%s (%s; egress_index.rank_modern_first: %t)", state, settings.ModernProviderGateSchedule(), settings.RankModernFirst)
-	bucketTexts := make([]string, 0, len(ProviderModernGateBuckets))
-	for _, bucket := range ProviderModernGateBuckets {
+// One line for an export's log: per bucket its members, how many are modern,
+// and every outcome that is not.
+func providerModernSummary(bucketOutcomeCounts map[string]map[string]int64) string {
+	bucketTexts := make([]string, 0, len(ProviderEgressBuckets))
+	for _, bucket := range ProviderEgressBuckets {
 		outcomeCounts := bucketOutcomeCounts[bucket]
-		admitted := int64(0)
+		members := int64(0)
 		outcomeTexts := make([]string, 0, len(ProviderModernOutcomes)-1)
 		for _, outcome := range ProviderModernOutcomes {
-			admitted += outcomeCounts[outcome]
+			members += outcomeCounts[outcome]
 			if outcome != ProviderModernOutcomeModern {
 				outcomeTexts = append(outcomeTexts, fmt.Sprintf("%s %d", outcome, outcomeCounts[outcome]))
 			}
 		}
-		bucketTexts = append(bucketTexts, fmt.Sprintf(
-			"%s %d admitted, %d modern, %d not (%s)",
-			bucket,
-			admitted,
-			outcomeCounts[ProviderModernOutcomeModern],
-			admitted-outcomeCounts[ProviderModernOutcomeModern],
-			strings.Join(outcomeTexts, ", "),
-		))
+		modern := outcomeCounts[ProviderModernOutcomeModern]
+		bucketTexts = append(bucketTexts, fmt.Sprintf("%s %d members, %d modern, %d not (%s)", bucket, members, modern, members-modern, strings.Join(outcomeTexts, ", ")))
 	}
-	return fmt.Sprintf("%s, evidence max age %s: %s", state, ProviderModernEvidenceMaxAge, strings.Join(bucketTexts, "; "))
+	return strings.Join(bucketTexts, "; ")
 }
 
 // Whether the provider's row shows, at now, the post-quantum half of modern:

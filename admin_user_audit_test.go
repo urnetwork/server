@@ -89,12 +89,6 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"computehost/host.go": {
 		"hostPersonalNetworkOwner": {count: 1, class: adminUserIdOwner, why: "the account a personal network's compute charges count to (D-CACL-9); a team answers no owner, never its owner of record"},
 	},
-	"connect/sim-latency/fleet.go": {
-		"Fleet.newSimProvider": {count: 2, class: adminUserIdOwner, why: "a simulation's provider networks"},
-	},
-	"connect/sim-latency/provision.go": {
-		"provisionIdentityBatch": {count: 1, class: adminUserIdOwner, why: "a simulation creates its networks"},
-	},
 	"controller/auth_controller.go": {
 		"NetworkRefreshTokenAs": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id; a token minted before its network converted into a team reaches here adopted as the first Owner's membership (session's convertedOwnerMemberSql), so it takes the member branch and is re-minted naming the member"},
 	},
@@ -145,6 +139,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/account_preferences_model.go": {
 		"AccountProductUpdatesUnsubscribeForEmailInTx": {count: 1, class: adminUserIdOwner, why: "the account's mail preferences"},
 	},
+	"model/auth_account_user_auth.go": {
+		"userHasAccountSql": {count: 1, class: adminUserIdNetwork, why: "whether the user has an account, whose address in the old column no other may take: a network of its own, or a membership of a team, which it reads beside it"},
+	},
 	"model/auth_code_session.go": {
 		"authCodeRefusal":      {count: 1, class: adminUserIdMember, why: "the refusal checks the same maker as login, the personal owner or the team's live member"},
 		"authCodeLoginSession": {count: 1, class: adminUserIdMember, why: "a code logs in as its maker: a personal network's owner, or in a team the maker's live membership, which the login names, never the owner of record (QD-1716)"},
@@ -172,6 +169,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/email_unsubscribe_model.go": {
 		"GetNetworkAdminUserIdAndUserAuth": {count: 3, class: adminUserIdOwner, why: "the network account that receives mail and its login address"},
+	},
+	"model/guest_use_day_model.go": {
+		"<decl>": {count: 1, class: adminUserIdOwner, why: "the paid accounts made as a guest that nothing signs in to; a team's owner of record is no guest"},
 	},
 	"model/hosted_proxy_plan.go": {
 		"<decl>": {count: 3, class: adminUserIdOwner, why: "when the network's account got its first address, for the time a free network keeps its hosted proxies; a team's owner of record has none, and a team pays for its proxies"},

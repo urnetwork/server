@@ -89,29 +89,6 @@ func waitForTestConnectControlDrain(
 	return snapshot, err
 }
 
-// Register a client's provide modes and wait for the platform to acknowledge
-// them. Until it holds them it refuses every contract that needs them, and the
-// asking client holds its next requests back, for half a minute and more after a
-// few refusals. The transfer that a case measures starts after this.
-func waitForTestConnectProvideModes(
-	ctx context.Context,
-	timeout time.Duration,
-	register func(ackCallback func(error)),
-) error {
-	ack := make(chan error, 1)
-	register(func(err error) {
-		ack <- err
-	})
-	select {
-	case err := <-ack:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(timeout):
-		return fmt.Errorf("not acknowledged after %s: %w", timeout, context.DeadlineExceeded)
-	}
-}
-
 // Poll one condition within a single deadline; changing diagnostics never
 // renew the budget. Checks must return promptly or honor their supplied context.
 func TestingWaitForConnectCondition(
@@ -239,35 +216,6 @@ func TestConnectFixtureControlDrainPreservesUnexpectedData(t *testing.T) {
 			len(snapshot.resendA.messageTypes) != 1 || snapshot.resendA.messageTypes[0] != want.messageTypes[0] {
 			t.Fatalf("control gate hid unexpected %s: snapshot=%+v err=%v", unexpected.messageType, snapshot.resendA, err)
 		}
-	}
-}
-
-// A registration whose first sends are lost is acknowledged late. The case waits
-// for it, and one that is never acknowledged or fails ends the case there.
-func TestConnectFixtureWaitsForProvideModes(t *testing.T) {
-	refused := errors.New("synthetic registration failure")
-	for _, test := range []struct {
-		name    string
-		ackTime time.Duration
-		ackErr  error
-		want    error
-		wait    time.Duration
-	}{
-		{name: "late", ackTime: 32 * time.Second, wait: 32 * time.Second},
-		{name: "failed", ackTime: time.Second, ackErr: refused, want: refused, wait: time.Second},
-		{name: "never", ackTime: time.Hour, want: context.DeadlineExceeded, wait: time.Minute},
-	} {
-		synctest.Test(t, func(t *testing.T) {
-			startTime := time.Now()
-			var ackTimer *time.Timer
-			err := waitForTestConnectProvideModes(context.Background(), time.Minute, func(ackCallback func(error)) {
-				ackTimer = time.AfterFunc(test.ackTime, func() { ackCallback(test.ackErr) })
-			})
-			ackTimer.Stop()
-			if !errors.Is(err, test.want) || time.Since(startTime) != test.wait {
-				t.Errorf("%s registration: err=%v after %s, want %v after %s", test.name, err, time.Since(startTime), test.want, test.wait)
-			}
-		})
 	}
 }
 

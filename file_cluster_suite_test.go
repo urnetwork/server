@@ -352,6 +352,13 @@ func TestFileClusterSuiteHostsFile(t *testing.T) {
 	if _, err := ParseFileClusterSuiteHostsFile([]byte("clusters: [")); err == nil {
 		t.Error("a hosts file that does not parse")
 	}
+	// neither file's refusal quotes it: the clusters file holds the clusters' keys
+	if _, err := ParseFileClusterConfigs([]byte("clusters:\n  meta-1: Zqxjk-synthetic-secret\n")); !errors.Is(err, ErrFileClusterConfig) || !strings.HasSuffix(err.Error(), "the clusters file: line 2 does not decode") {
+		t.Errorf("a clusters file that does not decode: %v", err)
+	}
+	if _, err := ParseFileClusterSuiteHostsFile([]byte("clusters: Zqxjk-synthetic-host\n")); !errors.Is(err, ErrFileClusterConfig) || !strings.HasSuffix(err.Error(), "the hosts file: line 1 does not decode") {
+		t.Errorf("a hosts file that does not decode: %v", err)
+	}
 	// the vault file's shape parses as LoadFileClusters reads it
 	configs, err := ParseFileClusterConfigs([]byte(`clusters:
   meta-1: {kind: metadata, first: true, endpoints: [127.0.0.1:52101], access_key: a, secret_key: s, bucket: b, region: us-east-1}

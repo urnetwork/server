@@ -121,9 +121,11 @@ exit "$reply_status"
 		if !strings.Contains(command, "INFO keyspace") {
 			t.Fatal("unexpected synthetic nonexpiring collector")
 		}
-		// the test's own limit bounds a collector that hangs: a busy machine
-		// runs these real shells for longer than any fixed time
-		cmd := redisAuthorityNativeCommand(parentCtx, command)
+		// Only a hang guard: a busy machine takes seconds to start the
+		// collector's processes.
+		ctx, cancel := context.WithTimeout(parentCtx, time.Minute)
+		defer cancel()
+		cmd := redisAuthorityNativeCommand(ctx, command)
 		cmd.Env = []string{"PATH=" + f.dir + ":/usr/bin:/bin", "LC_ALL=C", "TMPDIR=" + f.dir, "NONEXPIRING_TEST_DIR=" + f.dir}
 		out, err := cmd.Output()
 		redisAuthorityKillNativeGroup(cmd)

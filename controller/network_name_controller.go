@@ -480,8 +480,6 @@ type networkNameFormLimit struct {
 	lookback time.Duration
 }
 
-const networkNameFormKeyPurpose = "network-name-form"
-
 // Who a call counts for alone: the network that is signed in, or the case whose key it has. "" is anybody else, whom the
 // address counts for, together with everybody else like that.
 func networkNameFormCaller(clientSession *session.ClientSession, caseIdText string, caseKey string) string {
@@ -509,7 +507,11 @@ func (self *networkNameFormLimit) take(clientSession *session.ClientSession, cal
 	target := self.target
 	var rateLimitClient *server.RateLimitClient
 	if caller != "" {
-		mac := hmac.New(sha256.New, session.DerivedKeys(networkNameFormKeyPurpose)[0])
+		key, err := session.DerivedSigningKey(session.DerivedKeyNetworkNameForm)
+		if err != nil {
+			return err
+		}
+		mac := hmac.New(sha256.New, key)
 		mac.Write([]byte(caller))
 		callerHash := [32]byte(mac.Sum(nil))
 		settings.KeyPrefix = "network_name_form.own."

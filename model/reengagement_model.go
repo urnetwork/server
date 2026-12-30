@@ -140,61 +140,76 @@ func GetNetworkReengagement(ctx context.Context, networkId server.Id) (row *Netw
 // whose trial just ended.
 func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, cooldownBefore time.Time, now time.Time) (started bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO network_reengagement (
-					network_id, stream, episode, started_at, last_connect_at, platform, locale,
-					no_marketing, no_offer, evidence_needed, price_tier,
-					experiment_id, variant, next_step, next_send_at
-				)
-				VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-				ON CONFLICT (network_id) DO UPDATE SET
-					stream = EXCLUDED.stream,
-					episode = network_reengagement.episode + 1,
-					started_at = EXCLUDED.started_at,
-					last_connect_at = EXCLUDED.last_connect_at,
-					platform = CASE WHEN EXCLUDED.platform = '' THEN network_reengagement.platform ELSE EXCLUDED.platform END,
-					locale = CASE WHEN EXCLUDED.locale = '' THEN network_reengagement.locale ELSE EXCLUDED.locale END,
-					no_marketing = COALESCE(EXCLUDED.no_marketing, network_reengagement.no_marketing),
-					no_offer = COALESCE(EXCLUDED.no_offer, network_reengagement.no_offer),
-					evidence_needed = COALESCE(EXCLUDED.evidence_needed, network_reengagement.evidence_needed),
-					price_tier = COALESCE(EXCLUDED.price_tier, network_reengagement.price_tier),
-					experiment_id = EXCLUDED.experiment_id,
-					variant = EXCLUDED.variant,
-					last_step = '',
-					next_step = EXCLUDED.next_step,
-					next_send_at = EXCLUDED.next_send_at,
-					last_sent_at = NULL,
-					reason = '',
-					reason_at = NULL,
-					exit_reason = '',
-					exited_at = NULL,
-					send_failures = 0,
-					last_send_error = ''
-				WHERE
-					network_reengagement.exited_at IS NOT NULL AND
-					(EXCLUDED.stream IN ('fix', 'trial') OR network_reengagement.stream = 'trial' OR network_reengagement.started_at < $15) AND
-					(network_reengagement.quiet_until IS NULL OR network_reengagement.quiet_until <= $16)
-			`,
-			row.NetworkId,
-			row.Stream,
-			row.StartedAt,
-			row.LastConnectAt,
-			row.Platform,
-			row.Locale,
-			mailOutcomeNoMarketing(row.Outcomes),
-			mailOutcomeNoOffer(row.Outcomes),
-			mailOutcomeEvidenceNeeded(row.Outcomes),
-			nullablePriceTier(row.PriceTier),
-			row.ExperimentId,
-			row.Variant,
-			row.NextStep,
-			row.NextSendAt,
-			cooldownBefore,
-			now,
-		))
-		started = 0 < tag.RowsAffected()
+		_, started = StartNetworkReengagementInTx(tx, ctx, row, cooldownBefore, now)
+	})
+	return
+}
+
+// StartNetworkReengagementInTx is StartNetworkReengagement in the caller's
+// transaction, which schedules the first step of the episode it returns: an
+// open episode without its step would never go on, and would keep the network
+// out of every later one.
+func StartNetworkReengagementInTx(tx server.PgTx, ctx context.Context, row *NetworkReengagement, cooldownBefore time.Time, now time.Time) (episode int, started bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+			INSERT INTO network_reengagement (
+				network_id, stream, episode, started_at, last_connect_at, platform, locale,
+				no_marketing, no_offer, evidence_needed, price_tier,
+				experiment_id, variant, next_step, next_send_at
+			)
+			VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT (network_id) DO UPDATE SET
+				stream = EXCLUDED.stream,
+				episode = network_reengagement.episode + 1,
+				started_at = EXCLUDED.started_at,
+				last_connect_at = EXCLUDED.last_connect_at,
+				platform = CASE WHEN EXCLUDED.platform = '' THEN network_reengagement.platform ELSE EXCLUDED.platform END,
+				locale = CASE WHEN EXCLUDED.locale = '' THEN network_reengagement.locale ELSE EXCLUDED.locale END,
+				no_marketing = COALESCE(EXCLUDED.no_marketing, network_reengagement.no_marketing),
+				no_offer = COALESCE(EXCLUDED.no_offer, network_reengagement.no_offer),
+				evidence_needed = COALESCE(EXCLUDED.evidence_needed, network_reengagement.evidence_needed),
+				price_tier = COALESCE(EXCLUDED.price_tier, network_reengagement.price_tier),
+				experiment_id = EXCLUDED.experiment_id,
+				variant = EXCLUDED.variant,
+				last_step = '',
+				next_step = EXCLUDED.next_step,
+				next_send_at = EXCLUDED.next_send_at,
+				last_sent_at = NULL,
+				reason = '',
+				reason_at = NULL,
+				exit_reason = '',
+				exited_at = NULL,
+				send_failures = 0,
+				last_send_error = ''
+			WHERE
+				network_reengagement.exited_at IS NOT NULL AND
+				(EXCLUDED.stream IN ('fix', 'trial') OR network_reengagement.stream = 'trial' OR network_reengagement.started_at < $15) AND
+				(network_reengagement.quiet_until IS NULL OR network_reengagement.quiet_until <= $16)
+			RETURNING episode
+		`,
+		row.NetworkId,
+		row.Stream,
+		row.StartedAt,
+		row.LastConnectAt,
+		row.Platform,
+		row.Locale,
+		mailOutcomeNoMarketing(row.Outcomes),
+		mailOutcomeNoOffer(row.Outcomes),
+		mailOutcomeEvidenceNeeded(row.Outcomes),
+		nullablePriceTier(row.PriceTier),
+		row.ExperimentId,
+		row.Variant,
+		row.NextStep,
+		row.NextSendAt,
+		cooldownBefore,
+		now,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&episode))
+			started = true
+		}
 	})
 	return
 }

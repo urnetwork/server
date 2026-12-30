@@ -111,6 +111,11 @@ type ProviderEgressHealth struct {
 	// general destination the pool holds on probation, or a country site that
 	// has not graduated. Recorded and in the rolling quota, never counted.
 	UrlProbation bool
+	// CountryCheckCountryCode is the country whose list the site of the
+	// evidence's country check is on (egresshealth url_country_check.go), empty
+	// without one, when the catalog lists the site for none, or while country
+	// checks are off: then the check is kept with the evidence alone.
+	CountryCheckCountryCode string
 }
 
 // Takes out of a submitted run's counts every failed load the pool says must
@@ -283,9 +288,7 @@ func setProviderEgressHealthAt(ctx context.Context, health *ProviderEgressHealth
 		store()
 	}()
 	if partitionMissingErr == nil {
-		recordProviderEgressHealthE2e(ctx, health, stored)
-		recordProviderEgressHealthFullTest(ctx, health, stored)
-		recordProviderEgressHealthDownloadSite(ctx, server.NowUtc(), health, stored)
+		recordStoredProviderEgressHealth(ctx, server.NowUtc(), health, stored)
 		return
 	}
 	// a day older than the ingest takes is a day retention may have dropped
@@ -296,10 +299,46 @@ func setProviderEgressHealthAt(ctx context.Context, health *ProviderEgressHealth
 	_, err = providerEgressHealthHistoryPartitionFamily.EnsureRangeFor(ctx, health.MeasuredAt)
 	server.Raise(err)
 	store()
+	recordStoredProviderEgressHealth(ctx, server.NowUtc(), health, stored)
+	return
+}
+
+// What is counted of a stored outcome, once it is committed. None of it may
+// fail the ingest.
+func recordStoredProviderEgressHealth(ctx context.Context, now time.Time, health *ProviderEgressHealth, stored ProviderEgressHealthStored) {
 	recordProviderEgressHealthE2e(ctx, health, stored)
 	recordProviderEgressHealthFullTest(ctx, health, stored)
-	recordProviderEgressHealthDownloadSite(ctx, server.NowUtc(), health, stored)
-	return
+	networkId := providerFullTestNetworkId(ctx, health, stored)
+	recordProviderEgressHealthDownloadSite(ctx, now, networkId, health, stored)
+	recordProviderEgressHealthCountryCheck(ctx, health, stored)
+}
+
+// Records what one request learned of a URL's TLS identity through the provider.
+func setProviderEgressUrlSecurityInTx(ctx context.Context, tx server.PgTx, clientId server.Id, event egresshealth.UrlProbeSecurityEvent) {
+	destinationJson, err := json.Marshal(event.Destination)
+	server.Raise(err)
+	// A new or resolved finding is pending and decided nothing. A
+	// finding that fails again keeps its verdict, and the failure
+	// that verdict decided, until the judge reads the newer
+	// failure: a judged one does not lapse into pending, and so
+	// out of quarantine, on its own next failure.
+	server.RaisePgResult(tx.Exec(ctx, `
+		INSERT INTO provider_egress_url_security(client_id,url_key,destination,measured_at,tls_failure,tls_verdict,tls_verdict_measured_at)
+		VALUES($1,$2,$3::jsonb,$4,$5,$6,NULL)
+		ON CONFLICT(client_id,url_key) DO UPDATE SET
+			destination=EXCLUDED.destination,
+			measured_at=EXCLUDED.measured_at,
+			tls_failure=CASE WHEN provider_egress_url_security.measured_at=EXCLUDED.measured_at
+				THEN provider_egress_url_security.tls_failure OR EXCLUDED.tls_failure ELSE EXCLUDED.tls_failure END,
+			tls_verdict=CASE WHEN provider_egress_url_security.tls_failure
+				AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
+				THEN provider_egress_url_security.tls_verdict ELSE EXCLUDED.tls_verdict END,
+			tls_verdict_measured_at=CASE WHEN provider_egress_url_security.tls_failure
+				AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
+				THEN provider_egress_url_security.tls_verdict_measured_at ELSE NULL END
+		WHERE provider_egress_url_security.measured_at <= EXCLUDED.measured_at`,
+		clientId, egresshealth.UrlProbeDestinationKey(event.Destination), string(destinationJson), event.MeasuredAt.UTC(), event.TlsFailure,
+		int16(ProviderEgressTlsVerdictPending)))
 }
 
 // The store's transaction (see SetProviderEgressHealth).
@@ -450,30 +489,7 @@ func storeProviderEgressHealth(
 		}
 		if health.UrlProbeEvidence != nil {
 			for _, event := range health.UrlProbeEvidence.Security {
-				destinationJson, err := json.Marshal(event.Destination)
-				server.Raise(err)
-				// A new or resolved finding is pending and decided nothing. A
-				// finding that fails again keeps its verdict, and the failure
-				// that verdict decided, until the judge reads the newer
-				// failure: a judged one does not lapse into pending, and so
-				// out of quarantine, on its own next failure.
-				server.RaisePgResult(tx.Exec(ctx, `
-					INSERT INTO provider_egress_url_security(client_id,url_key,destination,measured_at,tls_failure,tls_verdict,tls_verdict_measured_at)
-					VALUES($1,$2,$3::jsonb,$4,$5,$6,NULL)
-					ON CONFLICT(client_id,url_key) DO UPDATE SET
-						destination=EXCLUDED.destination,
-						measured_at=EXCLUDED.measured_at,
-						tls_failure=CASE WHEN provider_egress_url_security.measured_at=EXCLUDED.measured_at
-							THEN provider_egress_url_security.tls_failure OR EXCLUDED.tls_failure ELSE EXCLUDED.tls_failure END,
-						tls_verdict=CASE WHEN provider_egress_url_security.tls_failure
-							AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
-							THEN provider_egress_url_security.tls_verdict ELSE EXCLUDED.tls_verdict END,
-						tls_verdict_measured_at=CASE WHEN provider_egress_url_security.tls_failure
-							AND (provider_egress_url_security.measured_at=EXCLUDED.measured_at OR EXCLUDED.tls_failure)
-							THEN provider_egress_url_security.tls_verdict_measured_at ELSE NULL END
-					WHERE provider_egress_url_security.measured_at <= EXCLUDED.measured_at`,
-					health.ClientId, egresshealth.UrlProbeDestinationKey(event.Destination), string(destinationJson), event.MeasuredAt.UTC(), event.TlsFailure,
-					int16(ProviderEgressTlsVerdictPending)))
+				setProviderEgressUrlSecurityInTx(ctx, tx, health.ClientId, event)
 			}
 		}
 		server.RaisePgResult(tx.Exec(
@@ -589,7 +605,7 @@ func storeProviderEgressHealth(
 						WHEN (`+providerHasUrlSecurityRecheckSql("cycle.client_id")+`) THEN `+
 				providerUrlProbeSecurityPacedAttemptSql("cycle", "$5",
 					providerUrlProbePacedAttemptSql("cycle", "$5", "$3", "recent.run_count < $6"))+`
-						WHEN recent.run_count >= $6 THEN `+providerUrlProbeRenewalAtSql("recent.oldest_run_at", "$5::timestamp")+`
+						WHEN recent.run_count >= $6 THEN `+providerUrlProbeQuotaFullDueAtSql("cycle.client_id", "recent.oldest_run_at", "$5::timestamp", "$5::timestamp")+`
 						ELSE `+providerUrlProbePacedAttemptSql("cycle", "$5", "$3", "recent.run_count < $6")+` END
 				FROM recent WHERE cycle.client_id = recent.client_id`,
 				health.ClientId, cycleStartedAt, health.OKCount, measuredTotal-measuredOk,
@@ -697,6 +713,17 @@ type ProviderEgressHealthCounts struct {
 	// (§12.3), nil for none; the whole window only.
 	PostQuantumPositiveAt *time.Time
 	PostQuantumNegativeAt *time.Time
+	// The newest runs of the general catalog, one after another, that carried
+	// nothing (provider_egress_failed_in_a_row.go), counted up to
+	// ProviderOnlineMaxFailedInARow, the same on the whole tally and on its
+	// general half: zero when the newest run carried, and while the rule that
+	// asks for them is off (EgressIndexSettings.OnlineMaxFailedInARow).
+	FailedInARow int
+	// What that count starts from, on the whole tally of the process that read
+	// the window: whether the newest general run carried nothing, and the
+	// newest that did carry, zero for none in the window.
+	stoppedCarrying bool
+	carriedAt       time.Time
 }
 
 // Whether the newest post-quantum outcome in the window is positive
@@ -823,7 +850,8 @@ func providerEgressHealthCountsSql() string {
 	return `SELECT client_id, MAX(measured_at), MIN(measured_at), SUM(ok_count), SUM(total_count),
 			MAX(measured_at) FILTER (WHERE ` + general + `), MIN(measured_at) FILTER (WHERE ` + general + `),
 			COALESCE(SUM(ok_count) FILTER (WHERE ` + general + `), 0), COALESCE(SUM(total_count) FILTER (WHERE ` + general + `), 0),` + countSql + fmt.Sprintf(`
-			MAX(measured_at) FILTER (WHERE pq_outcome = %d), MAX(measured_at) FILTER (WHERE pq_outcome = %d)`, providerEgressPqOutcomeSqlPositive, providerEgressPqOutcomeSqlNegative) + `
+			MAX(measured_at) FILTER (WHERE pq_outcome = %d), MAX(measured_at) FILTER (WHERE pq_outcome = %d),
+			MAX(measured_at) FILTER (WHERE (ok_count = 1 OR failed_later_legs <> 0) AND %s)`, providerEgressPqOutcomeSqlPositive, providerEgressPqOutcomeSqlNegative, general) + `
 			FROM (` + providerEgressHealthWindowSql() + `) AS evidence`
 }
 
@@ -843,6 +871,11 @@ func getAllProviderEgressHealthCountsSnapshot(ctx context.Context) (map[server.I
 // The same window and aggregate for only clientIds, or for every provider
 // when clientIds is nil.
 func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []server.Id) (map[server.Id]ProviderEgressHealthCounts, time.Time) {
+	return getProviderEgressHealthCountsSnapshotIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderEgressHealthCountsSnapshotIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) (map[server.Id]ProviderEgressHealthCounts, time.Time) {
 	healthCounts := map[server.Id]ProviderEgressHealthCounts{}
 
 	now := server.NowUtc()
@@ -855,7 +888,7 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 		args = append(args, clientIds)
 	}
 
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			query,
@@ -867,6 +900,7 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 				var counts ProviderEgressHealthCounts
 				var generalMeasuredAt, generalFirstMeasuredAt *time.Time
 				var generalOkCount, generalTotal int
+				var generalCarriedAt *time.Time
 				general := &ProviderEgressHealthCounts{}
 				server.Raise(result.Scan(
 					&clientId,
@@ -891,7 +925,12 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 					&general.NegativeUdp,
 					&counts.PostQuantumPositiveAt,
 					&counts.PostQuantumNegativeAt,
+					&generalCarriedAt,
 				))
+				if generalCarriedAt != nil {
+					counts.carriedAt = *generalCarriedAt
+				}
+				counts.stoppedCarrying = generalMeasuredAt != nil && counts.carriedAt.Before(*generalMeasuredAt)
 				if generalTotal != counts.Total {
 					general.OKCount, general.Total = generalOkCount, generalTotal
 					if generalMeasuredAt != nil && generalFirstMeasuredAt != nil {
@@ -902,6 +941,9 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 				healthCounts[clientId] = counts
 			}
 		})
+		if 0 < egressIndexSettings().OnlineMaxFailedInARow {
+			addProviderEgressFailedInARow(ctx, conn, healthCounts, now)
+		}
 	})
 
 	return healthCounts, now
@@ -926,6 +968,11 @@ func GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx context.Context) m
 // The same findings for only clientIds, or for every provider when clientIds
 // is nil. The rows are authoritative; the health row's projection is not read.
 func getProviderEgressTlsAuthenticationFailedClientIds(ctx context.Context, clientIds []server.Id) map[server.Id]bool {
+	return getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]bool {
 	failed := map[server.Id]bool{}
 	query := `
 			SELECT client_id
@@ -943,7 +990,7 @@ func getProviderEgressTlsAuthenticationFailedClientIds(ctx context.Context, clie
 			`
 		args = append(args, clientIds)
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			query,

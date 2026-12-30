@@ -24,6 +24,14 @@ func testingFullTestAsked(ctx context.Context, now time.Time, settings *Provider
 	return
 }
 
+// The settings with a redis limit that a busy machine keeps: these tests are of
+// what is stored, not of how fast.
+func testingProviderFullTestSettings() *ProviderFullTestSettings {
+	settings := DefaultProviderFullTestSettings()
+	settings.RedisTimeout = 10 * time.Second
+	return settings
+}
+
 func testingFullTestIds(count int) (clientIds []server.Id) {
 	for range count {
 		clientIds = append(clientIds, server.NewId())
@@ -37,7 +45,7 @@ func testingFullTestIds(count int) (clientIds []server.Id) {
 func TestProviderFullTestTurnsOfferedAndDue(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		// the limits have a test of their own
 		settings.MinuteMultiple = 24 * 60
 		now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
@@ -61,7 +69,7 @@ func TestProviderFullTestTurnsOfferedAndDue(t *testing.T) {
 func TestProviderFullTestTurnsKeepTheMinuteShare(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 		// 1,440 providers in 24 hours are one a minute, and three at the most
 		clientIds := testingFullTestIds(1440)
@@ -80,7 +88,7 @@ func TestProviderFullTestTurnsKeepTheMinuteShare(t *testing.T) {
 func TestProviderFullTestResults(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		settings.MinuteMultiple = 24 * 60
 		now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 		clientId := server.NewId()
@@ -363,7 +371,7 @@ func TestProviderFullTestStops(t *testing.T) {
 func TestProviderFullTestStopTakesThePlanAway(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		settings.MinuteMultiple = 24 * 60
 		now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 		clientIds := testingFullTestIds(3)
@@ -389,7 +397,7 @@ func TestProviderFullTestStopTakesThePlanAway(t *testing.T) {
 func TestProviderFullTestLastTryEndsWithinTheCadence(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		// the last stage's cadence, for a provider on offer
 		settings.Stages = []ProviderFullTestStage{{Name: "offer_8h", Cadence: 8 * time.Hour}}
 		start := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
@@ -432,7 +440,7 @@ func TestProviderFullTestMarksTheClaimsOfTheExportsOffer(t *testing.T) {
 		later := egressTestConnect(ctx, t, city, egressTestUnsampled, nil, nil)
 		rollup(later)
 
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		inputs, err := readProviderFullTestInputs(ctx, server.NowUtc(), settings)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, inputs.offerReady, true)
@@ -453,7 +461,7 @@ func TestProviderFullTestMarksTheClaimsOfTheExportsOffer(t *testing.T) {
 func TestProviderFullTestSetsLargerThanAPage(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultProviderFullTestSettings()
+		settings := testingProviderFullTestSettings()
 		settings.PageCount = 100
 		now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 		// over the 128 members that Redis keeps in one piece

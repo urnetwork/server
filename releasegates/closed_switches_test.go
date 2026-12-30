@@ -39,11 +39,9 @@ var closedInTheServer = map[string]string{
 	"connect ExchangeLocalTransportSettings.EnableLocalForward":               "the connect service turns it on",
 	"connect ExchangeLocalTransportSettings.EnableLocalTransport":             "the connect service turns it on",
 	"connect ExchangeMoverSettings.EnableArrivalMoves":                        "the network's operator",
-	"connect ExchangeSettings.ContractHoleCompatibilityFallback":              "nothing reads it",
 	"connect ExchangeStuckProviderRecycleSettings.EnableStuckProviderRecycle": "the connect service turns it on",
 	"connect ProviderIntentCheckSettings.EnableNetworkPeers":                  "the exchange's own setting, which is on, sets it",
 	"controller StuckProviderSignalSettings.EnableStuckProviderSignal":        "the api service turns it on",
-	"controller Settings.Enabled":                                             "its own file sets it",
 	"evidencemove Settings.DryRun":                                            "false is on",
 	"geo/solve Settings.Huber":                                                "a choice of method",
 	"mcp fetchUsePlainHttpProxy":                                              "a test's",
@@ -51,9 +49,9 @@ var closedInTheServer = map[string]string{
 	"model EgressIndexSettings.NativeReaderEnabled":                           "the network's operator",
 	"model EgressIndexSettings.RankMeasuredFirst":                             "the network's operator",
 	"model EgressIndexSettings.TypedScorePages":                               "the network's operator",
+	"model ProviderEgressSiteSettings.CountryChecks":                          "the network's operator",
 	"model ProviderEgressSiteSettings.CountrySitesMayGraduate":                "the network's operator",
 	"model VerifySettings.HopLatencyFromAttributedAttempt":                    "the network's operator",
-	"model VerifySettings.SoftLimitsEnabled":                                  "each validator sets its own",
 	"model networkDegradationSettings.Enabled":                                "its own file sets it",
 	"monitor AppleReportingSettings.Enabled":                                  "monitor.yml sets it",
 	"monitor DNSAliasSettings.Enabled":                                        "monitor.yml sets it",
@@ -72,12 +70,11 @@ var closedInTheServer = map[string]string{
 	"sidecarctl certsSwapSettings.noReload":                                   "false is on",
 	"task TaskWorkerSettings.ClaimRegisteredTargetsOnly":                      "a worker of its own sets it",
 	"task TaskWorkerSettings.FairClaimFunctions":                              "the taskworker turns it on",
-	"taskworker/work exportStatsDisabled":                                     "false is on",
 }
 
 func TestEverythingClosedInTheServerHasItsReason(t *testing.T) {
 	// the made-up networks of the tests, the simulators and what one computer runs alone
-	found, err := switches.Closed("..", "sidecart3", "local", "connect/perfvar", "connect/sim-latency", "competitionagent")
+	found, err := switches.Closed("..", "sidecart3", "local", "connect/perfvar")
 	if err != nil {
 		t.Fatal(err)
 	}

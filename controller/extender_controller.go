@@ -182,6 +182,21 @@ type ExtenderActivateSettings struct {
 	// together are told the same second, and come back together into the
 	// probe guard. Non-positive asks for the moment itself.
 	BudgetRetryAfterJitter time.Duration
+	// BudgetRetryAfterJitter for a refusal by the caller address's budget. That
+	// limit is fixed, so where many hosts share an address each window admits
+	// a few of those waiting and refuses the rest, whose waits all name the
+	// next attempt to leave the window. Drawn over a minute they came back
+	// together, for one place, again and again; drawn over half an hour each
+	// comes back about once a window, and the places are still taken as they
+	// come free. An account's limit grows with its proven hosts and admits
+	// its waiting hosts at once, and a client and a proven key wait alone, so
+	// they keep the short draw. Non-positive asks for the moment itself.
+	AddressRetryAfterJitter time.Duration
+	// the longest wait a budget refusal asks for, its draw included: the most
+	// an activator holds a family (connect/net_extender_activate.go
+	// MaxBackoff), which cuts a longer wait there and the draw with it.
+	// Non-positive leaves the wait unbounded.
+	BudgetRetryAfterMax time.Duration
 	// how far before the spend each budget's attempt is recorded, drawn
 	// uniformly for each on its own, so the attempts of one spend share no
 	// create_time that joins the caller address's hashed row to its client's
@@ -588,6 +603,8 @@ func DefaultExtenderActivateSettings() *ExtenderActivateSettings {
 		ProvenHostBlockIpv6PrefixBitCount: 48,
 		ProvenHostCountTimeout:            1 * time.Minute,
 		BudgetRetryAfterJitter:            1 * time.Minute,
+		AddressRetryAfterJitter:           30 * time.Minute,
+		BudgetRetryAfterMax:               6 * time.Hour,
 		BudgetAttemptTimeSpread:           1 * time.Second,
 		// an hour, two, four, then six: the activator holds a family at most
 		// its MaxBackoff of six hours whatever it is told
@@ -1336,9 +1353,10 @@ func (self *extenderActivateService) readProvenHostCandidates(
 
 // The answer to a spend one of its budgets refused (connect#230): what the
 // refusal is counted as, the wait it asks for, and its words. A budget asks
-// for the moment it has room, and up to BudgetRetryAfterJitter past it
-// (budgetRetryAfter), so the hosts it refuses together are spread over the
-// minute after rather than told the same second. The account's budget asks
+// for the moment it has room, and up to BudgetRetryAfterJitter past it, or
+// AddressRetryAfterJitter for the address's (budgetRetryAfter), so the hosts
+// it refuses together are spread over the time after rather than told the same
+// second. The account's budget asks
 // for longer while none of the account's hosts has passed activation on the
 // family (`accountUnproven`): the wait unprovenAccountRetryAfter makes of the
 // account's attempts over the last UnprovenAccountAttemptLookback, which
@@ -1363,7 +1381,11 @@ func (self *extenderActivateService) budgetRefusalAnswer(
 		)
 		retryAfter = max(retryAfter, settings.unprovenAccountRetryAfter(attemptCount))
 	}
-	refusal.RetryAfter = self.budgetRetryAfter(retryAfter)
+	jitter := settings.BudgetRetryAfterJitter
+	if outcome == extenderActivationOutcomeAddress {
+		jitter = settings.AddressRetryAfterJitter
+	}
+	refusal.RetryAfter = self.budgetRetryAfter(retryAfter, jitter)
 	message = refusal.Error()
 	if unproven {
 		message += fmt.Sprintf(
@@ -1376,12 +1398,14 @@ func (self *extenderActivateService) budgetRefusalAnswer(
 }
 
 // The wait a budget refusal asks for: the moment the budget has room, and up
-// to BudgetRetryAfterJitter past it, uniformly.
-func (self *extenderActivateService) budgetRetryAfter(retryAfter time.Duration) time.Duration {
-	if self.settings.BudgetRetryAfterJitter <= 0 {
-		return retryAfter
+// to `jitter` past it, uniformly. A wait that would pass BudgetRetryAfterMax
+// is drawn over the `jitter` before it instead.
+func (self *extenderActivateService) budgetRetryAfter(retryAfter time.Duration, jitter time.Duration) time.Duration {
+	jitter = max(jitter, 0)
+	if 0 < self.settings.BudgetRetryAfterMax {
+		retryAfter = min(retryAfter, max(self.settings.BudgetRetryAfterMax-jitter, 0))
 	}
-	return retryAfter + mathrand.N(self.settings.BudgetRetryAfterJitter+1)
+	return retryAfter + mathrand.N(jitter+1)
 }
 
 // The wait a busy refusal asks for, uniform over the settings' bounds.

@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // Lets a private integration child run the campaign engine on its own clock,
-// against its own mail fixture and its own admin token.
+// against its own mail fixture.
 
 package controller
 
@@ -36,17 +36,6 @@ func Testing_UseLoopbackBrevo(origin string, apiKey string) (func(), error) {
 		brevoApiBaseUrl, brevoApiKey = previousBaseUrl, previousApiKey
 		outboundComplaints.clear()
 	}, nil
-}
-
-// Opens the admin results endpoints to one synthetic bearer in place of the
-// vault's, until the returned function restores them.
-func Testing_UseOnboardingAdminBearer(bearer string) (func(), error) {
-	if !strings.HasPrefix(bearer, "synthetic-") {
-		return nil, errors.New("the admin fixture requires a synthetic bearer")
-	}
-	previous := onboardingAdminBearers
-	onboardingAdminBearers = func() []string { return []string{bearer} }
-	return func() { onboardingAdminBearers = previous }, nil
 }
 
 // The nightly scan, at now.

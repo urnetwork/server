@@ -18,6 +18,7 @@ import (
 var testingProviderStatusToldCauses = map[string]providerStatusOutcome{
 	// the status's own rules
 	"not_providing":          {ProviderStatusReasonNotProviding, "not_providing"},
+	"client_limit":           {ProviderStatusReasonClientLimit, "not_connected"},
 	"not_connected":          {ProviderStatusReasonNotConnected, "not_connected"},
 	"location_invalid":       {ProviderStatusReasonLocationInvalid, "location_invalid"},
 	"network_only":           {ProviderStatusReasonNetworkOnly, "network_only"},
@@ -33,7 +34,6 @@ var testingProviderStatusToldCauses = map[string]providerStatusOutcome{
 	ProviderExcludedLowSuccess:  {ProviderStatusReasonEgressLowSuccess, "egress_failing"},
 	ProviderExcludedUnprobed:    {ProviderStatusReasonEgressUnprobed, "warming_up"},
 	ProviderExcludedHealth:      {ProviderStatusReasonEgressFailing, "egress_failing"},
-	ProviderExcludedNotModern:   {ProviderStatusReasonNotModern, "not_modern"},
 	// a zero-carry verdict holds only a provider every network check failed
 	// through, so it is told as the URL-success rule's reason
 	ProviderExcludedZeroCarry: {ProviderStatusReasonEgressNoSuccess, "egress_failing"},

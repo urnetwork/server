@@ -37,6 +37,10 @@ type ProviderEgressRules struct {
 	// URL turns release their tunnel before waiting for these durable intervals.
 	UrlSuccessIntervalSeconds int `yaml:"url_success_interval_seconds" json:"url_success_interval_seconds"`
 	UrlFailureIntervalSeconds int `yaml:"url_failure_interval_seconds" json:"url_failure_interval_seconds"`
+	// When a quota-full provider with a good record is looked at again after a
+	// run that carried nothing (provider_url_probe_second_look.go). Zero, the
+	// default, is its ordinary renewal, and the way back.
+	UrlSecondLookSeconds int `yaml:"url_second_look_seconds" json:"url_second_look_seconds,omitempty"`
 	// Operator-attested retirement of old completion writers; zero keeps the
 	// old order. Exact rolling priority starts only after another four hours.
 	UrlCompletedRunPrioritySince time.Time `yaml:"url_completed_run_priority_since" json:"url_completed_run_priority_since,omitzero"`
@@ -111,6 +115,9 @@ func (self ProviderEgressRules) Validate() error {
 	}
 	if self.UrlFailureIntervalSeconds >= int(ProviderEgressProbeRefreshAge/time.Second) {
 		problems = append(problems, "URL failure retry must remain inside the four-hour cycle")
+	}
+	if self.UrlSecondLookSeconds < 0 || int(ProviderUrlProbeRenewalSpacing/time.Second) <= self.UrlSecondLookSeconds {
+		problems = append(problems, fmt.Sprintf("url_second_look_seconds %d must not be negative and must stay under the renewal spacing", self.UrlSecondLookSeconds))
 	}
 	if self.DarkConsecutiveFailures < 1 {
 		problems = append(problems, fmt.Sprintf("dark_consecutive_failures %d must be at least 1", self.DarkConsecutiveFailures))
@@ -596,6 +603,11 @@ func GetAllProviderEgressCountryCodes(ctx context.Context) map[server.Id]string 
 // The same fresh countries for only clientIds, or for every provider when
 // clientIds is nil.
 func getProviderEgressCountryCodes(ctx context.Context, clientIds []server.Id) map[server.Id]string {
+	return getProviderEgressCountryCodesIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderEgressCountryCodesIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]string {
 	countryCodes := map[server.Id]string{}
 
 	minObservedAt := server.NowUtc().Add(-ProviderEgressLocationMaxAge)
@@ -620,7 +632,7 @@ func getProviderEgressCountryCodes(ctx context.Context, clientIds []server.Id) m
 		args = append(args, clientIds)
 	}
 
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			query,

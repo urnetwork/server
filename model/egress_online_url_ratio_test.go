@@ -551,7 +551,7 @@ func TestProviderStatusExplainsLowUrlSuccess(t *testing.T) {
 	settings := DefaultEgressIndexSettings()
 	settings.OnlineUrlSuccessRatio = 0.8
 	filter := onlineSuccessTestFilter(clientIdCounts, clientIdCountryCodes, settings)
-	evaluation := evaluateProviderStatus(facts, filter, settings, false, minimums)
+	evaluation := evaluateProviderStatus(facts, filter, settings, minimums)
 	connect.AssertEqual(t, evaluation.reason, ProviderStatusReasonEgressLowSuccess)
 	status := newProviderStatus(facts, evaluation, filter, settings, minimums, onlineSuccessTestNow)
 	connect.AssertEqual(t, status.Reason, "egress_low_success")
@@ -566,7 +566,7 @@ func TestProviderStatusExplainsLowUrlSuccess(t *testing.T) {
 	}
 
 	off := onlineSuccessTestFilter(clientIdCounts, clientIdCountryCodes, DefaultEgressIndexSettings())
-	connect.AssertEqual(t, evaluateProviderStatus(facts, off, DefaultEgressIndexSettings(), false, minimums).reason, ProviderStatusReasonEgressFailing)
+	connect.AssertEqual(t, evaluateProviderStatus(facts, off, DefaultEgressIndexSettings(), minimums).reason, ProviderStatusReasonEgressFailing)
 }
 
 // A status follows the ratio the score export published, never the reader's
@@ -608,12 +608,12 @@ func TestProviderStatusFollowsThePublishedUrlRatio(t *testing.T) {
 
 	filter.onlineSuccessBaseline = published(`{"version":3,"compute_time":"2026-10-13T20:55:00Z","publish_time":"2026-10-13T20:58:00Z","enabled":true,"floor":0.36,"margin":0.03,"countries":{"us":{"measured":2,"succeeded":2,"no_success":0,"exempt":false,"low_success":1}},"url_success_ratio":0.8,"url_ratio_country_exemption":true}`)
 	for _, config := range []string{"", "online_url_success_ratio: 0\n", "online_requires_url_success: false\n"} {
-		if reason := evaluateProviderStatus(facts, filter, onlineUrlRatioTestSettings(config), false, minimums).reason; reason != ProviderStatusReasonEgressLowSuccess {
+		if reason := evaluateProviderStatus(facts, filter, onlineUrlRatioTestSettings(config), minimums).reason; reason != ProviderStatusReasonEgressLowSuccess {
 			t.Errorf("export at 0.8, reader provider.yml %q: reason %s, want %s", config, reason, ProviderStatusReasonEgressLowSuccess)
 		}
 	}
 	filter.onlineSuccessBaseline = published(`{"version":2,"compute_time":"2026-10-13T20:55:00Z","publish_time":"2026-10-13T20:58:00Z","enabled":true,"floor":0.36,"margin":0.03,"countries":{"us":{"measured":2,"succeeded":2,"no_success":0,"exempt":false}}}`)
-	if reason := evaluateProviderStatus(facts, filter, onlineUrlRatioTestSettings("online_url_success_ratio: 0.8\n"), false, minimums).reason; reason != ProviderStatusReasonEgressFailing {
+	if reason := evaluateProviderStatus(facts, filter, onlineUrlRatioTestSettings("online_url_success_ratio: 0.8\n"), minimums).reason; reason != ProviderStatusReasonEgressFailing {
 		t.Errorf("export with the ratio off, reader at 0.8: reason %s, want %s", reason, ProviderStatusReasonEgressFailing)
 	}
 }

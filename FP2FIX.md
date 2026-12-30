@@ -1,5 +1,12 @@
 # FindProviders2 supply and quality-probe repair plan
 
+Update, 2026-12-25: the modern provider gate described below is gone from the
+code, with its switch, its shadow counts and its monitor signal. Every lookup
+answers only modern providers since 2026-12-09, and no setting moves a provider
+out of a bucket for want of modern evidence
+([FP2-MODERN.md](FP2-MODERN.md), "The gate is retired"). Its sections stay as
+history.
+
 Latest owner decision, 2026-11-13 ~22:30 UTC, "accepted": **keep the 80%
 URL-probe bar, but never let a country go empty. Always admit each country's
 best few providers even below the bar.** The bar and every rule below keep
@@ -626,13 +633,23 @@ This is the one exception to "never widen the requested target" above. A
 city target whose every read was published without an admitted provider is
 answered from its region, then from its country if the region has none
 either; a region target from its country
-(`model/network_client_location_fallback.go`). The rules:
+(`model/network_client_location_fallback.go`). Since 2026-12-29 (owner
+decision) so is a city or region that holds providers of which none can serve
+the request, as when the client itself has ruled out every one. The rules:
 
-- only a lack of supply climbs: the request climbs while every target it read
+- a lack of supply climbs: the request climbs while every target it read
   was published empty, the cache_empty boundary of the selection
-  observation. A target whose admitted providers the request's own
-  exclusions or filters removed is not widened (a window refill already
-  holds them), nor is one with missing or partial cache evidence;
+  observation;
+- the client's own exclusions climb: `exclude_client_ids` removed every
+  candidate, and every page of the targets was read. A traversal that ended
+  at its row allowance proves nothing of what it left, so it does not climb;
+- so does a target whose every candidate one rule or another refused (the
+  modern rule every lookup carries, a hard exclusion, network access, the
+  address family, a capability), with the same proof, while the request has no
+  answer yet: a provider it names there is an answer from the place;
+- nothing else climbs: not a target with a candidate the request names in
+  `exclude_destinations`, whatever rule refused it there (the window may hold
+  that exit), nor one with missing or partial cache evidence;
 - a level never leaves the target's country, and its parents come from the
   location directory;
 - each level is one more pass of the same discovery, so every filter of the
@@ -641,19 +658,25 @@ either; a region target from its country
   once, ahead of discovery;
 - a provider a level answers carries `match`, `region` or `country`. An
   answer that did not climb is byte-identical on the wire;
-- `strict` keeps the exact answer. Older clients send none, so they get the
-  fallback. `egress_index.location_fallback: false` in provider.yml is the
+- `strict` keeps the exact answer: it is the client's one opt-out of every
+  climb. Older clients send none, so they get the fallback. A hosted proxy
+  created with `initial_device_state.strict_location` sends it on every
+  discovery. `egress_index.location_fallback: false` in provider.yml is the
   kill switch;
-- `urnetwork_findproviders2_location_fallback_total{target_kind, level}`
-  counts each answer to a city or region target that could climb, by the
-  level that answered, or `none`. The outcome counters count the final
-  answer, so a fallback answer is not an empty one there;
+- `urnetwork_findproviders2_location_fallback_total{target_kind, level,
+  cause}` counts each answer that left its city or region target, by the
+  level that answered, or `none`, and by why it first left: `no_supply`,
+  `excluded` (the client's own exclusions), `unusable` (no provider there can
+  serve the request) or `short` (the payout rule left the answer short). The outcome counters count the final answer, so a
+  fallback answer is not an empty one there;
 - an empty answer after a climb means the city, its region and its country
   were all empty. `urnetwork_findproviders2_empty_outcomes_total` records it
   under the level it read last, `country` (or `region` where the climb ended
   there), with that country's `target_country`, so the provider-count probe
   judges it by the country's admitted supply as it judges an empty country
-  request. The selection metric keeps the requested kind.
+  request. After a climb past the client's own exclusions it keeps the
+  requested kind, since they explain it at every level. The selection metric
+  keeps the requested kind.
 
 ### The country floor (2026-11-13)
 
@@ -763,6 +786,58 @@ score export alone:
   countries left without an online provider because none qualifies (the hard
   gates of UDP and IP family keep a country empty for legacy requests where
   every candidate lost UDP or IPv6).
+
+### The country reserve (2026-12-29)
+
+Decision, 2026-12-29: **a country with fewer than three providers that pass the
+rules offers those the reliability rule alone holds, as a reserve, until it has
+three.** A provider is held until its connection was judged steady for the last
+hour (0.95) and for half a day (0.7), so a new or returning one waits for hours.
+Where a country has many providers nobody notices. Where it has a handful, the
+rule can leave none, although one is connected and carries websites.
+
+The rule stays every provider's decision. The score export
+(`model/provider_country_reserve.go`) looks at each country before the held
+providers leave its maps:
+
+- **Where.** Each country with fewer than `country_reserve_providers` public
+  providers online by the rules. The country floor's admissions below the URL bar
+  count as supply when they passed a website check. The two never add up to more
+  than the number.
+- **What is waived.** The two reliability lookbacks, a missing one included, and
+  nothing else. An ARIN risk, a TLS finding judged the provider's own, a zero-carry
+  verdict and the URL bar keep a provider out as everywhere, and so does a lost
+  capability it advertises.
+- **Who.** Connected, valid, public, and with at least one passed website check in
+  the evidence window. The steadiest first: the last hour's weight, then half a
+  day's, then the share of passed checks; ties go to the lower client id. One
+  measured over both without a single valid minute is left out: it is absent, not
+  unsteady.
+- **Reserve means last.** Online only, never native to Quality or Speed. Every
+  draw of an answer takes such a provider after all that pass, in every mode,
+  `force_minimum` and the equal chances of an online request included
+  (`selectClientScoresModernFirst`), and gives it the last tier of its band, so a
+  client uses it last too. It sits in its country, region and city, never in a
+  location group.
+- **It ends by itself.** Every export decides it anew. The first one that finds
+  three without the reserve drops it.
+- **The checks go on.** The website checks of a held provider stop, and with them
+  the evidence the reserve asks for. The table `provider_country_reserve` (a row per
+  provider, replaced by every export, void after its ttl) admits the reserve to the
+  checks, and a few further providers of such a country beside it, at most twice the
+  number together, which are not offered.
+- **Every reader agrees.** The table also waives the rule in the location counts and
+  in the hard exclusions, published and read through, so the country stays listed
+  and a redial that names the provider reaches it. The native census and capture
+  the flag's presence don't count the reserve. A provider in reserve is still told
+  that its reliability holds it back.
+- **Observability.** `urnetwork_client_score_country_reserve_countries` is the
+  number of countries on reserve, `urnetwork_client_score_country_reserve_providers`
+  (`country`) their providers there, both with the admitted supply they are part of;
+  each export logs `[nclm]country reserve:` with the totals.
+- **Settings.** `country_reserve_providers` in the `egress_index` block of
+  provider.yml, default 3, on with no config change. Zero is the kill switch; a
+  change is a config release and a taskworker restart.
 
 ## Metrics derived for ranking
 

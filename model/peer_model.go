@@ -1406,7 +1406,8 @@ func RemoveNetworkPeer(
 // be on its way, and one that landed after the removals took the slot back until
 // its ttl. Each registration checks the release in its script, so one that
 // lands after it adds nothing, and one that landed before goes with the
-// removals below.
+// removals below. So does a slot kept for the client past its connection
+// (provider_intent_slot_keep.go).
 func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId server.Id) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
 	defer cancel()
@@ -1426,6 +1427,7 @@ func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId
 	RemoveNetworkProxyPeer(ctx, networkId, clientId)
 	RemoveNetworkProviderPeer(ctx, networkId, clientId)
 	removeNetworkPeerStorePlace(ctx, networkId, clientId)
+	releaseProviderIntentKeptSlot(ctx, networkId, clientId)
 }
 
 // Deletes what the peer registry keeps of clientIds, clients of a deleted network, each under a key of its own.
@@ -1452,6 +1454,7 @@ func removeDeletedNetworkClientPeerState(ctx context.Context, networkId server.I
 // connect.
 func removeDeletedNetworkPeerState(ctx context.Context, networkId server.Id) {
 	keys := append(networkPeerAdmitKeys(networkId),
+		providerIntentKeptSlotKey(networkId),
 		networkPeerMetaKey(networkId),
 		networkPeerDisconnectedKey(networkId),
 		networkPeerEventIdKey(networkId),
@@ -1898,8 +1901,8 @@ func CountProviderIntentConnection(
 // are off (NetworkPeerCategoryUnlisted). It is recorded in the provider
 // registry like a provider install: counted by the provider intent rules, so a
 // client that declared no intent takes a slot of the network's
-// concurrent_clients, and one that did stays exempt while pending or qualified
-// with a live intent connection. Never a peer, and no events. A client still
+// concurrent_clients, and one that did stays exempt while pending, qualified or
+// exempt in its address group with a live intent connection. Never a peer, and no events. A client still
 // live in the peer registry (its network's peers were on when it connected) is
 // not recorded twice. Refresh by calling again with a fresh ttl; a closed
 // connection ages out, or goes with RemoveNetworkUnlistedPeer.
@@ -1972,8 +1975,9 @@ func RemoveNetworkUnlistedPeer(
 // GetNetworkEnforceableConnectedCount returns the number of connected top-level
 // clients that count toward a network's concurrent-client limit: ordinary
 // clients, hosted proxy clients and intent clients that failed the provider
-// qualification. An intent client in its qualification grace or qualified as a
-// provider is counted separately (GetNetworkConnectedClientCounts) and is
+// qualification past their address group's exemptions. An intent client in its
+// qualification grace, qualified as a provider, or failed and exempt in its
+// address group is counted separately (GetNetworkConnectedClientCounts) and is
 // exempt while it holds a live intent connection; without declared intent a
 // public provider counts like any client. A client admitted by the
 // connection gate and not yet registered counts by its hold in the hosted
@@ -2087,10 +2091,11 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 //
 // A connection that declared provide intent is judged by its provider intent
 // check instead (ConnectProviderIntent): the client is exempt while pending or
-// qualified, a client that failed holds a normal slot that was decided
-// atomically, and only a client over the limit is refused. Otherwise the
-// network's enforceable connected count is compared against its tier limit. A
-// public provider without declared intent counts like any client.
+// qualified, a client that failed is exempt as one of the first few failed
+// clients of its network in its address group or else holds a normal slot,
+// both decided atomically, and only a client over the limit is refused.
+// Otherwise the network's enforceable connected count is compared against its
+// tier limit. A public provider without declared intent counts like any client.
 // AuthNetworkClient applies the same limit at client creation. It fails open
 // (allows) for an unknown client.
 //

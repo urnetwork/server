@@ -4,6 +4,9 @@
 package work
 
 import (
+	"fmt"
+	"strconv"
+
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/server/qualityprobe/download"
@@ -22,14 +25,20 @@ var urlProbeFullTestsNotTestedTotal = prometheus.NewCounterVec(prometheus.Counte
 
 var urlProbeDownloadsBySiteTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_url_probe_downloads_by_site_total",
-	Help: "The full tests' downloads by the site (host) of the file (qualityprobe.yml downloads) and how they ended. Each turn draws its site at random, so a site that fails or refuses more than the others is at fault itself",
-}, []string{"download_host", "outcome"})
+	Help: "The full tests' downloads by the site (site_host) of the file (qualityprobe.yml downloads) and how they ended. Each turn draws its site at random, so a site that fails or refuses more than the others is at fault itself",
+}, []string{"site_host", "outcome"})
 
 var urlProbeDownloadBytesPerSecond = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Name:    "urnetwork_url_probe_download_bytes_per_second",
-	Help:    "The measured downloads' speed from the body's first byte to its last, by the site (host) of the file. Each turn draws its site at random, so a site whose middle is under the others' is slow itself",
+	Help:    "The measured downloads' speed from the body's first byte to its last, by the site (site_host) of the file. Each turn draws its site at random, so a site whose middle is under the others' is slow itself",
 	Buckets: []float64{125_000, 250_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000},
-}, []string{"download_host"})
+}, []string{"site_host"})
+
+var urlProbeDownloadRoundTrips = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "urnetwork_url_probe_download_round_trips",
+	Help:    "How many round trips of the same turn the measured downloads' whole part takes at their speed, by the length of a round trip, where it comes from (source: speed_test, the connect the provider answers itself; url, its URL's, which also holds the provider's own connect to the site) and the prober's download method. The part is small, so a fast path takes a few round trips whatever its speed, and only a longer one is slow",
+	Buckets: []float64{1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 30, 50, 100},
+}, []string{"round_trip", "source", "method"})
 
 var urlProbeDownloadBytesTotal = prometheus.NewCounter(prometheus.CounterOpts{
 	Name: "urnetwork_url_probe_download_bytes_total",
@@ -37,7 +46,7 @@ var urlProbeDownloadBytesTotal = prometheus.NewCounter(prometheus.CounterOpts{
 })
 
 func init() {
-	prometheus.MustRegister(urlProbeFullTestsTotal, urlProbeFullTestsNotTestedTotal, urlProbeDownloadsBySiteTotal, urlProbeDownloadBytesPerSecond, urlProbeDownloadBytesTotal)
+	prometheus.MustRegister(urlProbeFullTestsTotal, urlProbeFullTestsNotTestedTotal, urlProbeDownloadsBySiteTotal, urlProbeDownloadBytesPerSecond, urlProbeDownloadRoundTrips, urlProbeDownloadBytesTotal)
 }
 
 // Counts an acknowledged turn's full test, under country(), which is asked only
@@ -61,5 +70,18 @@ func observeUrlProbeFullTest(result *egresshealth.Result, country func() string)
 	}
 	if fullTest.Download.Outcome == download.OutcomeMeasured {
 		urlProbeDownloadBytesPerSecond.WithLabelValues(fullTest.Download.Host).Observe(fullTest.Download.BitsPerSecond / 8)
+		if roundTripMillis, source := result.UrlProbeEvidence.RoundTripMillis(); 1 <= roundTripMillis {
+			urlProbeDownloadRoundTrips.WithLabelValues(urlProbeRoundTripLabel(roundTripMillis), source, strconv.Itoa(fullTest.Download.DownloadMethod())).
+				Observe(fullTest.Download.PartMillis() / roundTripMillis)
+		}
 	}
+}
+
+func urlProbeRoundTripLabel(roundTripMillis float64) string {
+	for _, limit := range []int{50, 100, 200, 300, 400} {
+		if roundTripMillis < float64(limit) {
+			return fmt.Sprintf("under_%d_ms", limit)
+		}
+	}
+	return "from_400_ms"
 }

@@ -151,6 +151,49 @@ func waitForTestConnectPlatformTransport(
 	})
 }
 
+// Waits until the platform has stored a provide key of the client for provideMode.
+// The client's ack says that its resident received the keys, and they are stored
+// after it. Every contract toward the client is refused until then, so a test that
+// went on without them would stall later, with nothing that says why. Reads
+// postgres, since a read through the mirror would also fill it. Prints how long the
+// keys took from sendTime on, since a wait hides a platform that stores them slowly.
+func waitForTestConnectProvide(
+	ctx context.Context,
+	clientId server.Id,
+	provideMode model.ProvideMode,
+	ack <-chan struct{},
+	sendTime time.Time,
+	timeout time.Duration,
+) error {
+	endTime := sendTime.Add(timeout)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-ack:
+	case <-time.After(time.Until(endTime)):
+		return fmt.Errorf("the provide keys of client %s have no ack after %s", clientId, timeout)
+	}
+	ackDuration := time.Since(sendTime)
+	err := TestingWaitForConnectCondition(ctx, time.Until(endTime), 10*time.Millisecond, func(context.Context) (bool, string) {
+		stored := false
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(
+				ctx,
+				`SELECT EXISTS (SELECT 1 FROM provide_key WHERE client_id = $1 AND provide_mode = $2)`,
+				clientId,
+				provideMode,
+			).Scan(&stored))
+		})
+		return stored, fmt.Sprintf("the provide keys of client %s are received and not stored", clientId)
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("[provide]the keys of client %s: ack after %dms, stored after %dms\n",
+		clientId, ackDuration.Milliseconds(), time.Since(sendTime).Milliseconds())
+	return nil
+}
+
 // Give each logical client the production carrier capacity of the separate
 // device process it represents while preserving contention among its routes.
 func newTestConnectPlatformBudget() *connect.PlatformTransportBudget {
@@ -491,6 +534,8 @@ func testConnect(
 
 		settings := DefaultExchangeSettings()
 		settings.ExchangeBufferSize = 0
+		settings.ToClientBufferSize = 0
+		settings.FromClientBufferSize = 0
 		settings.receiveUnreliableForTest = newTestConnectDatagramQueues().receive
 		// Exercise the forward path with deterministic, reliable delivery: a
 		// zero-size destination queue lets the owned sender worker wait up to
@@ -1013,12 +1058,6 @@ func testConnect(
 			encryptionStates(clientB), statsB.SequenceCount, statsB.WriteCount, statsB.ResendWriteCount)
 		t.Fatalf("%s stalled after %s", phase, progressTimeout)
 	}
-	registerProvideModes := func(name string, register func(ackCallback func(error))) {
-		if err := waitForTestConnectProvideModes(ctx, progressTimeout, register); err != nil {
-			t.Logf("client %s provide modes: %v", name, err)
-			failProgress("client " + name + " provide registration")
-		}
-	}
 
 	if err := waitForTestConnectPlatformTransport(ctx, transportAs, progressTimeout); err != nil {
 		t.Fatalf("client A initial platform transport: %v", err)
@@ -1101,12 +1140,33 @@ func testConnect(
 			provideModes[protocol.ProvideMode_Stream] = true
 		}
 
-		registerProvideModes("A", func(ackCallback func(error)) {
-			clientA.ContractManager().SetProvideModesWithAckCallback(provideModes, ackCallback)
-		})
-		registerProvideModes("B", func(ackCallback func(error)) {
-			clientB.ContractManager().SetProvideModesWithAckCallback(provideModes, ackCallback)
-		})
+		func() {
+			ack := make(chan struct{})
+			sendTime := time.Now()
+			clientA.ContractManager().SetProvideModesWithAckCallback(
+				provideModes,
+				func(err error) {
+					close(ack)
+				},
+			)
+			if err := waitForTestConnectProvide(ctx, clientIdA, model.ProvideModePublic, ack, sendTime, progressTimeout); err != nil {
+				panic(fmt.Errorf("client A provide: %w", err))
+			}
+		}()
+
+		func() {
+			ack := make(chan struct{})
+			sendTime := time.Now()
+			clientB.ContractManager().SetProvideModesWithAckCallback(
+				provideModes,
+				func(err error) {
+					close(ack)
+				},
+			)
+			if err := waitForTestConnectProvide(ctx, clientIdB, model.ProvideModePublic, ack, sendTime, progressTimeout); err != nil {
+				panic(fmt.Errorf("client B provide: %w", err))
+			}
+		}()
 
 	case contractTestAsymmetric:
 		// FIXME
@@ -1116,21 +1176,36 @@ func testConnect(
 		// a->b is provide
 		// b->a is a companion
 
-		registerProvideModes("A", func(ackCallback func(error)) {
+		func() {
+			ack := make(chan struct{})
+			sendTime := time.Now()
 			clientA.ContractManager().SetProvideModesWithReturnTrafficWithAckCallback(
 				map[protocol.ProvideMode]bool{},
-				ackCallback,
+				func(err error) {
+					close(ack)
+				},
 			)
-		})
-		registerProvideModes("B", func(ackCallback func(error)) {
+			if err := waitForTestConnectProvide(ctx, clientIdA, model.ProvideModeStream, ack, sendTime, progressTimeout); err != nil {
+				panic(fmt.Errorf("client A provide: %w", err))
+			}
+		}()
+
+		func() {
+			ack := make(chan struct{})
+			sendTime := time.Now()
 			clientB.ContractManager().SetProvideModesWithReturnTrafficWithAckCallback(
 				map[protocol.ProvideMode]bool{
 					protocol.ProvideMode_Network: true,
 					protocol.ProvideMode_Public:  true,
 				},
-				ackCallback,
+				func(err error) {
+					close(ack)
+				},
 			)
-		})
+			if err := waitForTestConnectProvide(ctx, clientIdB, model.ProvideModePublic, ack, sendTime, progressTimeout); err != nil {
+				panic(fmt.Errorf("client B provide: %w", err))
+			}
+		}()
 
 	}
 

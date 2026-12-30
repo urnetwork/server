@@ -147,6 +147,7 @@ Usage:
     bringyourctl crypto void --intent=<intent_id>
     bringyourctl crypto refund (--refund-code=<refund_code> | --intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
+    bringyourctl crypto not-a-payment --usdc-tx=<signature> [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
     bringyourctl payins status
     bringyourctl payins events (shadow | live) [--limit=<n>]
@@ -188,6 +189,8 @@ Usage:
     bringyourctl proxy inspect <proxy_id>
     bringyourctl provider inspect --client_id=<client_id>
     bringyourctl provider subnet-latency-split [--ratio=<ratio>]
+    bringyourctl provider failed-exempt [--connect_groups=<connect_groups> --share=<percent> | --off]
+    bringyourctl provider slot-keep [--connect_groups=<connect_groups> --share=<percent> | --off]
     bringyourctl model migrate provide-mode
     bringyourctl model migrate proxy-device-config
     bringyourctl model migrate client-reliability-partition [--dry-run] [--finalize] [--parallel=<n>] [--oneshot]
@@ -240,6 +243,13 @@ Options:
     --ratio=<ratio>  provider subnet-latency-split: list the providers at or
                    over this multiple of their subnet's lowest latency
                    [default: 2].
+    --connect_groups=<connect_groups>  provider failed-exempt: the connect
+                   groups whose failed providers may be exempt from the client
+                   limit in their address group, comma separated, or all.
+                   provider slot-keep: those whose failed providers' slots are
+                   kept after their connections end.
+    --share=<percent>  provider failed-exempt, provider slot-keep: the share
+                   of the address groups, a whole percent from 1 to 100.
     --version     Show version.
     -r --realm=<realm>  Search realm.
     -t --type=<type>    Search type.
@@ -492,9 +502,9 @@ Options:
     --refund-code=<refund_code>  With crypto refund, the refund code the buyer received with the invoice (REFUND-XXXX-...), which they present to claim a refund: the only way to what a payment unlinked with its refund code bought.
     --return-tx=<return_tx>  With crypto refund or crypto return, the outgoing transaction the owner sent the coins back in.
     --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
-    --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).
+    --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid). With crypto not-a-payment, of one recorded no_intent that is not a customer's payment.
     --key=<key>  With wallets remove-refused-key, an ed25519 key the wallet checks refuse (a small-order or non-canonical key): 64 hex digits, a Solana address or a Bittensor ss58 address.
-    --expect=<digest>  The digest the account-points backfill-blocks, network founder --grant, network unban, network appsumo-pro, network sign-out-all, network trim-proxies, network keep-proxy-locations, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill, wallets remove-refused-key, wallets disconnect, network remove or oauth client-delete dry run printed; --commit and --apply refuse any other census.
+    --expect=<digest>  The digest the account-points backfill-blocks, network founder --grant, network unban, network appsumo-pro, network sign-out-all, network trim-proxies, network keep-proxy-locations, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, crypto not-a-payment, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill, wallets remove-refused-key, wallets disconnect, network remove or oauth client-delete dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
     --client_ids_file=<path>  With oauth client-delete, the OAuth clients to delete: one client id a line (a cimd client id is its url); blank lines and lines starting with # are skipped.
     --allow_network_ids=<network_ids>  With oauth client-delete, the networks, comma separated, whose consents, codes and refresh tokens may be deleted or revoked with the clients; a client with a row of any other network is refused. Omitted, a client with any such row is refused.
@@ -535,7 +545,7 @@ Options:
     --before=<before>  With contracts close-due, the deadline bound (RFC 3339) of the contracts to retire; the dry run defaults to a minute ago and prints it, and --commit needs the one the dry run printed.
     --file=<file>  For account-points backfill-blocks, the awards the dry run saves and --commit commits (omitted, operator-block-points-<digest>.json).
     --blocks=<blocks>  With account-points backfill-blocks, the operator blocks to award, comma separated; omitted, every completed block past the earning boundary that has not expired. A block that has its points is skipped; an expired block, past client_reliability retention or recorded expired by the daily award, is refused.
-    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network founder --grant, write the Founder row its dry run with that digest printed; with network unban, remove the ban its dry run with that digest printed and record its audit event; with network appsumo-pro, mark the balance its dry run with that digest printed as Pro and record its audit event; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with network keep-proxy-locations, mark the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect; with wallets remove-refused-key, remove the rows of the dry run whose digest is --expect; with wallets disconnect, disconnect the wallets of the dry run whose digest is --expect; with services remove-requests, delete the requests of the address. Without it the run is a read-only dry run.
+    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network founder --grant, write the Founder row its dry run with that digest printed; with network unban, remove the ban its dry run with that digest printed and record its audit event; with network appsumo-pro, mark the balance its dry run with that digest printed as Pro and record its audit event; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with network keep-proxy-locations, mark the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with crypto not-a-payment, close the record its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect; with wallets remove-refused-key, remove the rows of the dry run whose digest is --expect; with wallets disconnect, disconnect the wallets of the dry run whose digest is --expect; with services remove-requests, delete the requests of the address. Without it the run is a read-only dry run.
     --remove-clients  With network sign-out-all, also deactivate every active client of the network as /network/remove-clients does.
     --forfeit=<payment_ids>  With payouts close-attempted, close these payments, comma separated, as the owner forfeited them, without reading Circle: each must be a canceled payment an attempt of which reached Circle, not completed and not closed, or the run refuses them all and writes nothing.
     --network_ids=<network_ids>  With network trim-proxies, the networks to trim, comma separated; omitted, every network that holds a hosted proxy (a paged scan of proxy_client).
@@ -791,6 +801,9 @@ func main() {
 		if return_, _ := opts.Bool("return"); return_ {
 			os.Exit(cryptoReturnCommand(opts, os.Stdout, os.Stderr))
 		}
+		if notAPayment, _ := opts.Bool("not-a-payment"); notAPayment {
+			os.Exit(cryptoNotAPaymentCommand(opts, os.Stdout, os.Stderr))
+		}
 		os.Exit(cryptoCommand(opts, os.Stdout))
 	} else if payins, _ := opts.Bool("payins"); payins {
 		os.Exit(payinsCommand(opts, os.Stdout))
@@ -940,6 +953,10 @@ func main() {
 			providerInspect(opts)
 		} else if subnetLatencySplit, _ := opts.Bool("subnet-latency-split"); subnetLatencySplit {
 			providerSubnetLatencySplit(opts)
+		} else if failedExempt, _ := opts.Bool("failed-exempt"); failedExempt {
+			providerFailedExempt(opts)
+		} else if slotKeep, _ := opts.Bool("slot-keep"); slotKeep {
+			providerSlotKeep(opts)
 		}
 	} else if model_, _ := opts.Bool("model"); model_ {
 		if migrate, _ := opts.Bool("migrate"); migrate {
@@ -1895,7 +1912,7 @@ func statsExport(opts docopt.Opts) {
 }
 
 // statsExportSamples packs the last N days of anonymized FindProviders2 sample
-// segments from minio into a self-describing tarball (SIM-LATENCY.md goal 10).
+// segments from minio into a self-describing tarball.
 func statsExportSamples(opts docopt.Opts) {
 	ctx := context.Background()
 
@@ -2829,8 +2846,9 @@ func closeContract(opts docopt.Opts) {
 // source of truth, clearing accumulated drift that causes spurious
 // "Insufficient balance" errors, and prints the drift per network so the
 // accumulated error can be tracked. With --network_id it targets a single
-// network; without it, it sweeps every active balance. With --dry-run it only
-// measures and prints the drift without writing anything.
+// network; without it, it sweeps every current balance and every other balance
+// that still owns open escrow, which the scheduled task leaves out. With
+// --dry-run it only measures and prints the drift without writing anything.
 //
 // Drift is the signed difference (current counter minus the true reserved
 // value). Positive drift is over-reservation: it starves the available balance
@@ -3181,13 +3199,6 @@ func providerInspectIndexLines(inspection *model.ProviderEgressInspection) strin
 	)
 }
 
-// How provider.yml sets modern providers apart (FP2-MODERN.md): the modern
-// provider gate's switch, which is off while absent and has no start, and
-// the modern-first priority FindProviders2 draws each band with.
-func providerInspectModernSettings(settings *model.EgressIndexSettings) string {
-	return fmt.Sprintf("%s; egress_index.rank_modern_first: %t", settings.ModernProviderGateSchedule(), settings.RankModernFirst)
-}
-
 // Prints one provider as the egress rules of connect/GEOMAP.md §10.3 decide
 // it: the index, quality verdict and evidence time the rollup stored, the
 // index its latest health run gives now (what the next rollup will store), the
@@ -3286,7 +3297,7 @@ func providerInspect(opts docopt.Opts) {
 	}
 	fmt.Printf("  online url ratio: %s; with a success but below it %t (this host's provider.yml: ratio %v, country exemption %t)\n", urlRatio, inspection.BelowOnlineUrlRatio, inspection.Settings.OnlineUrlSuccessRatio, inspection.Settings.OnlineUrlRatioCountryExemption)
 	// the evidence the probe recorded of the provider's end of its session,
-	// and what the gate decides from it now
+	// and what it says of the provider now
 	modernEvidence := "none"
 	if evidence := inspection.ModernEvidence; evidence != nil {
 		modernEvidence = fmt.Sprintf(
@@ -3300,12 +3311,11 @@ func providerInspect(opts docopt.Opts) {
 			evidence.RunCount,
 		)
 	}
-	// the gate as the decision below applied it, at the inspection's
-	// instant, and how this host's provider.yml sets the gate and priority
-	fmt.Printf("  modern provider evidence %s; outcome %s (evidence is stale at %s); gate %t at %s (this host's provider.yml: %s)\n", modernEvidence, optionalString(inspection.ModernOutcome), model.ProviderModernEvidenceMaxAge, inspection.ModernGate, inspection.ModernGateTime.UTC().Format(time.RFC3339), providerInspectModernSettings(inspection.Settings))
+	// lookups answer only modern providers, whatever the buckets below say
+	fmt.Printf("  modern provider evidence %s; outcome %s (evidence is stale at %s; every lookup requires modern); this host's provider.yml: egress_index.rank_modern_first: %t\n", modernEvidence, optionalString(inspection.ModernOutcome), model.ProviderModernEvidenceMaxAge, inspection.Settings.RankModernFirst)
 	fmt.Printf("  fresh probe country %s\n", optionalString(inspection.ObservedCountryCode))
 	fmt.Printf("  blackholed %t, tls authentication failure %t\n", inspection.Blackholed, inspection.TlsAuthenticationFailed)
-	fmt.Printf("  rollout flag (enable_egress_test, rows before the index only) %t, country gate %t\n", inspection.EgressTestEnabled, inspection.Settings.CountryGate)
+	fmt.Printf("  country gate %t\n", inspection.Settings.CountryGate)
 	// the ARIN canary's published choice (arindbctl/ARINDB.md); risk is
 	// always the latest database's
 	fmt.Printf("  arin quality follows serving epoch %d (0 is the provider's latest database)\n", inspection.ArinServingEpoch)

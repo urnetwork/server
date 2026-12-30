@@ -24,6 +24,8 @@ sign_in_oauth:
 func withSignInMethodsTestVault(t *testing.T) {
 	t.Helper()
 	t.Setenv("WARP_VAULT_HOME", t.TempDir())
+	// no provider is switched off (sso.yml, model.SsoAuthOff)
+	t.Setenv("WARP_CONFIG_HOME", t.TempDir())
 }
 
 // The first start found no microsoft.yml and answered not_configured; the

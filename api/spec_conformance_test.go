@@ -348,9 +348,6 @@ func registry() []specEndpoint {
 		{"POST", "/onboarding/answer", rt(controller.OnboardingAnswerArgs{}), rt(controller.OnboardingAnswerResult{})},
 		{"POST", "/onboarding/answer/call", rt(controller.OnboardingAnswerCallArgs{}), rt(controller.OnboardingAnswerCallResult{})},
 		{"GET", "/onboarding/feedback/{token}", nil, rt(controller.OnboardingFeedbackTokenResult{})},
-		// the re-engagement results page: its row's JSON names are the
-		// analysis's contract
-		{"GET", "/admin/reengagement/results", nil, rt(controller.AdminReengagementResultsResult{})},
 		{"POST", "/pay/data/checkout", rt(controller.PayDataCheckoutArgs{}), rt(controller.PayDataCheckoutResult{})},
 		{"POST", "/pay/data/network-lookup", rt(controller.PayDataNetworkLookupArgs{}), rt(controller.PayDataNetworkLookupResult{})},
 		{method: "POST", path: "/pay/data/solana-intent", argType: rt(controller.PayDataSolanaIntentArgs{}), resultType: rt(controller.PayDataSolanaIntentResult{})},

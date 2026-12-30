@@ -231,7 +231,7 @@ func TestBillingSplitSettlementWritesNoProviderTotals(t *testing.T) {
 			server.Raise(conn.QueryRow(ctx, `SELECT
 				(SELECT count(*) FROM pending_task WHERE function_name=$1 OR run_once_key=$2),
 				(SELECT count(*) FROM finished_task WHERE function_name=$1)`,
-				task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName(),
+				removedProviderTotalsFunctionName,
 				task.RunOnce("legacy_provider_totals", f.contractId).String()).Scan(&queued, &finished))
 		})
 		if queued != 0 || finished != 0 {

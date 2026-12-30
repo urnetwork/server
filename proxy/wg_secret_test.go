@@ -176,7 +176,11 @@ func TestWgServerAddsEachPeerWithItsSecret(t *testing.T) {
 		notRead.AuthToken = model.SignProxyId(notRead.ProxyId)
 		unread := &notRead
 
-		unusableBefore := testutil.ToFloat64(wgUnusableSecretsCounter)
+		leftOut := func(reason string) float64 {
+			return testutil.ToFloat64(wgClientsLeftOutCounter.WithLabelValues(reason))
+		}
+		unreadableBefore := leftOut(wgLeftOutSecretUnreadable)
+		noConfigBefore := leftOut(wgLeftOutNoConfig)
 		proxyClients := []*model.ProxyClient{
 			withSecret.read(current, previous, ended),
 			old.read(),
@@ -215,7 +219,8 @@ func TestWgServerAddsEachPeerWithItsSecret(t *testing.T) {
 		connect.AssertEqual(t, testutil.ToFloat64(wgClientsBySecretGauge.WithLabelValues(wgSecretLabelYes)), float64(1))
 		connect.AssertEqual(t, testutil.ToFloat64(wgClientsBySecretGauge.WithLabelValues(wgSecretLabelNo)), float64(2))
 		// once by the delivery, once by the full sync
-		connect.AssertEqual(t, testutil.ToFloat64(wgUnusableSecretsCounter)-unusableBefore, float64(2))
+		connect.AssertEqual(t, leftOut(wgLeftOutSecretUnreadable)-unreadableBefore, float64(2))
+		connect.AssertEqual(t, leftOut(wgLeftOutNoConfig)-noConfigBefore, float64(2))
 
 		if !strings.Contains(captured, "[wg]") {
 			t.Fatal("the capture saw none of the host's log lines")
@@ -424,6 +429,34 @@ func TestWgServerAnnouncesSecretCapability(t *testing.T) {
 		case <-done:
 		case <-time.After(15 * time.Second):
 			t.Fatal("the announcements outlived their context")
+		}
+	})
+}
+
+// Root cause: a process gave the word for its own hosts alone, so the clients of
+// an alias host, which connect here, got no new configs once the alias's own
+// process had ended. The word must be given for the aliases of the block too.
+func TestWgServerAnnouncesSecretCapabilityForAliasHosts(t *testing.T) {
+	if testing.Short() {
+		return
+	}
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		setProxyTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wg := &wgServer{ctx: ctx}
+		wg.setAliasHosts([]string{testAliasHost, "proxy-c.local.test"})
+		go wg.AnnounceSecretCapability(ctx)
+		block := server.RequireBlock()
+		for _, host := range append(proxyOwnHosts(), testAliasHost, "proxy-c.local.test") {
+			waitFor(t, 15*time.Second, "the block's word for "+host, func() bool {
+				return model.Testing_ProxyWgSecretCapable(context.Background(), host, block)
+			})
+		}
+		if model.Testing_ProxyWgSecretCapable(context.Background(), "proxy-d.local.test", block) {
+			t.Fatal("the word covers a host that is no alias")
 		}
 	})
 }

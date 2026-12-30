@@ -28,7 +28,10 @@ import (
 // The first reason a provider is not offered, in the order the selection
 // applies its rules. A provider that passes them all is "none".
 const (
-	ProviderStatusReasonNotProviding         = "not_providing"
+	ProviderStatusReasonNotProviding = "not_providing"
+	// not connected because the client limit closed the connection of a
+	// provider that failed its checks
+	ProviderStatusReasonClientLimit          = "client_limit"
 	ProviderStatusReasonNotConnected         = "not_connected"
 	ProviderStatusReasonLocationInvalid      = "location_invalid"
 	ProviderStatusReasonNetworkOnly          = "network_only"
@@ -60,6 +63,7 @@ const (
 // The reasons in the order they apply.
 var ProviderStatusReasons = []string{
 	ProviderStatusReasonNotProviding,
+	ProviderStatusReasonClientLimit,
 	ProviderStatusReasonNotConnected,
 	ProviderStatusReasonLocationInvalid,
 	ProviderStatusReasonNetworkOnly,
@@ -80,6 +84,7 @@ var ProviderStatusReasons = []string{
 var providerStatusReasonTexts = map[string]string{
 	ProviderStatusReasonNotProviding:         "This device isn't set to share its connection.",
 	ProviderStatusReasonNotConnected:         "This device isn't connected right now. Clients are offered only connected devices.",
+	ProviderStatusReasonClientLimit:          "This device failed its last network checks, and your account has no free place for it, so its connection was closed. It tries again on its own, connects once a place is free, and gets its next network check by itself.",
 	ProviderStatusReasonLocationInvalid:      "This device is connecting from more than one address, or its location is unknown. Clients are offered only devices with one address and a known location.",
 	ProviderStatusReasonNetworkOnly:          "This device provides only to your own devices. Choose Always to share with everyone.",
 	ProviderStatusReasonReliabilityWarmingUp: "Building reliability. This device has been steady for the last hour; clients are offered it once its 12-hour reliability reaches the minimum, about 8 hours after a fresh start.",
@@ -158,7 +163,10 @@ var ProviderStatusCodes = []string{
 // never leaves this file; providerStatusOutcomes tells it as a reason and a
 // code.
 const (
-	providerStatusCauseNotProviding         = "not_providing"
+	providerStatusCauseNotProviding = "not_providing"
+	// not connected, and over the client limit after a failed qualification
+	// (ProviderIntentStatusOverLimit)
+	providerStatusCauseClientLimit          = "client_limit"
 	providerStatusCauseNotConnected         = "not_connected"
 	providerStatusCauseLocationInvalid      = "location_invalid"
 	providerStatusCauseNetworkOnly          = "network_only"
@@ -179,6 +187,7 @@ const (
 // The status's own causes. The others are ProviderExcludedReasons.
 var providerStatusRuleCauses = []string{
 	providerStatusCauseNotProviding,
+	providerStatusCauseClientLimit,
 	providerStatusCauseNotConnected,
 	providerStatusCauseLocationInvalid,
 	providerStatusCauseNetworkOnly,
@@ -210,6 +219,7 @@ var providerStatusWithheld = providerStatusOutcome{
 // TestProviderStatusOutcomesCoverEveryCause holds the table to both lists.
 var providerStatusOutcomes = map[string]providerStatusOutcome{
 	providerStatusCauseNotProviding:         {ProviderStatusReasonNotProviding, ProviderStatusCodeNotProviding},
+	providerStatusCauseClientLimit:          {ProviderStatusReasonClientLimit, ProviderStatusCodeNotConnected},
 	providerStatusCauseNotConnected:         {ProviderStatusReasonNotConnected, ProviderStatusCodeNotConnected},
 	providerStatusCauseLocationInvalid:      {ProviderStatusReasonLocationInvalid, ProviderStatusCodeLocationInvalid},
 	providerStatusCauseNetworkOnly:          {ProviderStatusReasonNetworkOnly, ProviderStatusCodeNetworkOnly},
@@ -227,7 +237,6 @@ var providerStatusOutcomes = map[string]providerStatusOutcome{
 	ProviderExcludedLowSuccess:  {ProviderStatusReasonEgressLowSuccess, ProviderStatusCodeEgressFailing},
 	ProviderExcludedUnprobed:    {ProviderStatusReasonEgressUnprobed, ProviderStatusCodeWarmingUp},
 	ProviderExcludedHealth:      {ProviderStatusReasonEgressFailing, ProviderStatusCodeEgressFailing},
-	ProviderExcludedNotModern:   {ProviderStatusReasonNotModern, ProviderStatusCodeNotModern},
 	// a zero-carry verdict (provider_zero_carry.go): no anti-abuse signal.
 	// It holds only a provider every network check failed through, so it is
 	// told as the URL-success rule's reason, whose fix and way back (a check
@@ -373,6 +382,9 @@ type ProviderStatus struct {
 	// the data SN25 counted for the client in the newest settled epoch
 	// (provider_status_provided.go); absent while no epoch's rows are read
 	Provided *ProviderStatusProvided `json:"provided,omitempty"`
+	// the client's network check trial (provider_status_check_trial.go); absent
+	// while the client has none
+	CheckTrial *ProviderCheckTrial `json:"check_trial,omitempty"`
 }
 
 // A ProviderRankingNumber without its explanation. It gives a value, minimum
@@ -411,6 +423,7 @@ type ProviderStatusCompact struct {
 	EvaluateTime time.Time                       `json:"evaluate_time"`
 	Appearances  *ProviderAppearanceHistogram    `json:"appearances,omitempty"`
 	Provided     *ProviderStatusProvided         `json:"provided,omitempty"`
+	CheckTrial   *ProviderCheckTrial             `json:"check_trial,omitempty"`
 }
 
 // The compact form of status: the same facts, without the reason text and
@@ -425,6 +438,7 @@ func NewProviderStatusCompact(status *ProviderStatus) *ProviderStatusCompact {
 		EvaluateTime: status.EvaluateTime,
 		Appearances:  status.Appearances,
 		Provided:     status.Provided,
+		CheckTrial:   status.CheckTrial,
 	}
 	for _, number := range status.Ranking {
 		compactNumber := &ProviderRankingNumberCompact{
@@ -484,6 +498,19 @@ type ProviderStatusesResult struct {
 	Provided *ProviderStatusNetworkProvided `json:"provided,omitempty"`
 }
 
+// Runs reads of provider evidence on a connection: each on one of its own
+// (providerEvidenceOwnDb), or every read of a count's batch in the batch's
+// transaction (provider_status_counts.go). read may run again after a lost
+// connection, so it only fills what its caller holds.
+type providerEvidenceDb func(ctx context.Context, read func(conn server.PgCanQuery))
+
+// Takes a connection from the pool for each read.
+func providerEvidenceOwnDb(ctx context.Context, read func(conn server.PgCanQuery)) {
+	server.Db(ctx, func(conn server.PgConn) {
+		read(conn)
+	})
+}
+
 // The common SQL of providerCountFilterCommonSql scoped to the client ids in
 // $1. One builder writes both, so a scoped map holds exactly the fleet map's
 // entries for those providers.
@@ -494,18 +521,28 @@ func providerCountFilterClientSql() string {
 // newProviderCountFilter for only clientIds: every map holds what the fleet
 // filter holds for those providers and nothing for any other.
 func newProviderCountFilterForClients(ctx context.Context, clientIds []server.Id) providerCountFilter {
-	f := newProviderCommonFilterForClients(ctx, clientIds)
+	return newProviderCountFilterForClientsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same filter read on db.
+func newProviderCountFilterForClientsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) providerCountFilter {
+	f := newProviderCommonFilterForClientsIn(ctx, db, clientIds)
 	if len(clientIds) != 0 {
-		f.healthCounts, f.healthWindowEnd = getProviderEgressHealthCountsSnapshot(ctx, clientIds)
+		f.healthCounts, f.healthWindowEnd = getProviderEgressHealthCountsSnapshotIn(ctx, db, clientIds)
 	}
 	return f
 }
 
-// Common gates, fresh country evidence and the modern provider gate's
-// evidence, without the health aggregate. Score publication retains its
+// Common gates, fresh country evidence and the modern provider evidence,
+// without the health aggregate. Score publication retains its
 // existing fleet-wide SourceMap health census; other consumers load only
 // their own clients' accepted health window.
 func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.Id) providerCountFilter {
+	return newProviderCommonFilterForClientsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same filter read on db.
+func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) providerCountFilter {
 	// In the underlying evidence readers nil means the entire fleet. An empty
 	// consumer cohort must not accidentally request that unbounded history.
 	if len(clientIds) == 0 {
@@ -515,7 +552,8 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 			arinRisk: map[server.Id]bool{}, arinNonQuality: map[server.Id]bool{},
 			reliabilityFailed: map[server.Id]bool{}, reliabilityUnchecked: map[server.Id]bool{},
 			tlsAuthenticationFailed: map[server.Id]bool{}, zeroCarry: map[server.Id]bool{},
-			countryCodes: map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
+			countryReserve: map[server.Id]bool{},
+			countryCodes:   map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
 			modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{},
 		}
 	}
@@ -534,12 +572,13 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		arinRisk:                map[server.Id]bool{},
 		arinNonQuality:          map[server.Id]bool{},
 		reliabilityFailed:       map[server.Id]bool{},
-		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIds(ctx, clientIds),
-		zeroCarry:               getProviderZeroCarryClientIds(ctx, clientIds, now),
-		countryCodes:            getProviderEgressCountryCodes(ctx, clientIds),
-		modernEvidence:          getProviderModernEvidenceRecords(ctx, clientIds),
+		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, db, clientIds),
+		zeroCarry:               getProviderZeroCarryClientIdsIn(ctx, db, clientIds, now),
+		countryReserve:          getProviderCountryReserveClientIdsIn(ctx, db, clientIds, now),
+		countryCodes:            getProviderEgressCountryCodesIn(ctx, db, clientIds),
+		modernEvidence:          getProviderModernEvidenceRecordsIn(ctx, db, clientIds),
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		// Bound planner input even for a large export cohort. Each batch can
 		// return at most two rows per client, rather than fleet history.
 		const batchSize = 1024
@@ -585,7 +624,12 @@ type providerStatusFacts struct {
 	providePublic  bool
 	provideNetwork bool
 	// the provider has a location rollup row
-	hasRollup                bool
+	hasRollup bool
+	// the client limit turned the client away: its qualification failed and
+	// its network had no free slot
+	clientLimited bool
+	// the client's network check trial, nil for none
+	checkTrial               *ProviderCheckTrial
 	connected                bool
 	valid                    bool
 	netTypeScore             int
@@ -617,8 +661,13 @@ func providerStatusNeutralLookbacks() map[int]providerStatusLookback {
 
 // Loads each of clientIds that belongs to networkId, in clientIds order.
 func loadProviderStatusFacts(ctx context.Context, networkId server.Id, clientIds []server.Id) []*providerStatusFacts {
+	return loadProviderStatusFactsIn(ctx, providerEvidenceOwnDb, networkId, clientIds)
+}
+
+// The same read on db.
+func loadProviderStatusFactsIn(ctx context.Context, db providerEvidenceDb, networkId server.Id, clientIds []server.Id) []*providerStatusFacts {
 	clientFacts := map[server.Id]*providerStatusFacts{}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			`
@@ -763,12 +812,32 @@ type providerStatusEvaluation struct {
 	capability providerCapabilityClassification
 }
 
+// The cause the facts decide without any evidence, the first rules of a
+// status. ok is false when the evidence decides. Every status and every count
+// apply the rules here, so a count reads no evidence for these providers and
+// still tells the reason their own status gives.
+func (self *providerStatusFacts) decidedCause() (cause string, ok bool) {
+	switch {
+	case !self.providePublic && !self.provideNetwork:
+		return providerStatusCauseNotProviding, true
+	case (!self.hasRollup || !self.connected) && self.clientLimited:
+		return providerStatusCauseClientLimit, true
+	case !self.hasRollup || !self.connected:
+		return providerStatusCauseNotConnected, true
+	case !self.valid:
+		return providerStatusCauseLocationInvalid, true
+	case !self.providePublic:
+		return providerStatusCauseNetworkOnly, true
+	default:
+		return "", false
+	}
+}
+
 // Decides one provider with the rules and ranking of UpdateClientScores.
 func evaluateProviderStatus(
 	facts *providerStatusFacts,
 	countFilter providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	egressTestEnabled bool,
 	minIndependentReliabilityWeights map[int]float64,
 ) *providerStatusEvaluation {
 	clientScore := &ClientScore{
@@ -814,7 +883,7 @@ func evaluateProviderStatus(
 		facts.egressQuality,
 		egressSettings,
 	)
-	decision := decideProviderEgress(egressFacts, egressTestEnabled)
+	decision := decideProviderEgress(egressFacts)
 	rankClientScore(clientScore, decision, countFilter, egressSettings, minIndependentReliabilityWeights)
 
 	evaluation := &providerStatusEvaluation{
@@ -831,15 +900,10 @@ func evaluateProviderStatus(
 		),
 	}
 
+	factsCause, decidedByFacts := facts.decidedCause()
 	switch {
-	case !facts.providePublic && !facts.provideNetwork:
-		evaluation.cause = providerStatusCauseNotProviding
-	case !facts.hasRollup || !facts.connected:
-		evaluation.cause = providerStatusCauseNotConnected
-	case !facts.valid:
-		evaluation.cause = providerStatusCauseLocationInvalid
-	case !facts.providePublic:
-		evaluation.cause = providerStatusCauseNetworkOnly
+	case decidedByFacts:
+		evaluation.cause = factsCause
 	case decision.reason == ProviderExcludedReliability || !evaluation.passesReliability:
 		shortWeight, observed := weights[providerStatusShortLookbackIndex]
 		if !facts.hasReliabilityHistory || !observed || minIndependentReliabilityWeights[providerStatusShortLookbackIndex] <= shortWeight {
@@ -860,10 +924,10 @@ func evaluateProviderStatus(
 		// pass, on too few runs for a native bucket yet
 		evaluation.cause = providerStatusCauseEgressWarmingUp
 	case decision.reason != "":
-		// no success, low success, unprobed, health, not modern, and ARIN
-		// non-quality, which the table tells as withheld
+		// no success, low success, unprobed, health, and ARIN non-quality,
+		// which the table tells as withheld
 		evaluation.cause = decision.reason
-	case egressSettings.RankModernFirst && !egressFacts.modernGate && (decision.quality || decision.speed) && !decision.modern:
+	case egressSettings.RankModernFirst && (decision.quality || decision.speed) && !decision.modern:
 		// in its buckets, but every lookup requires modern providers
 		// (FindProviders2ForLookup), so none answers it. After the ARIN
 		// non-quality reason, so the anti-abuse signals stay one generic
@@ -902,6 +966,7 @@ func formatProviderStatusBytesPerSecond(bytesPerSecond ByteCount) string {
 var providerStatusOutOfPoolReasons = map[string]bool{
 	ProviderStatusReasonNotProviding:    true,
 	ProviderStatusReasonNotConnected:    true,
+	ProviderStatusReasonClientLimit:     true,
 	ProviderStatusReasonLocationInvalid: true,
 	ProviderStatusReasonNotEligible:     true,
 	ProviderStatusReasonEgressNoSuccess: true,
@@ -949,6 +1014,7 @@ func newProviderStatus(
 		},
 		Ranking:      []*ProviderRankingNumber{},
 		EvaluateTime: now,
+		CheckTrial:   facts.checkTrial,
 	}
 	if egress != ProviderEgressUnprobed && hasHealthCounts {
 		measuredAt := healthCounts.MeasuredAt.UTC()
@@ -1149,9 +1215,9 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	for _, facts := range allFacts {
 		factClientIds = append(factClientIds, facts.clientId)
 	}
+	addProviderIntentStates(ctx, networkId, allFacts)
 
 	egressSettings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 	minimums := providerReliabilityMinimums()
 	// Quality as the score export's published ARIN decision serves it
 	countFilter := newProviderQualityFilterForClients(ctx, factClientIds)
@@ -1161,7 +1227,7 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	countFilter.onlineSuccessBaseline = getProviderOnlineSuccessBaseline(ctx)
 	now := server.NowUtc()
 	for _, facts := range allFacts {
-		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, egressTestEnabled, minimums)
+		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, minimums)
 		statuses = append(statuses, newProviderStatus(facts, evaluation, countFilter, egressSettings, minimums, now))
 	}
 	return statuses

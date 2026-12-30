@@ -70,7 +70,7 @@ func TestOnlineUrlRuleAndCountryGuardReadTheGeneralTally(t *testing.T) {
 		}
 	}
 	healthy := onlineSuccessTestDecide(filter, usHealthy, "us", settings)
-	if !healthy.online || !healthy.qualityBeforeModernGate {
+	if !healthy.online || !healthy.quality {
 		t.Errorf("healthy decision %+v, want online with a Quality verdict", healthy)
 	}
 	broken := onlineSuccessTestDecide(filter, usBrokenCountrySite, "us", settings)

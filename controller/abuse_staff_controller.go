@@ -47,6 +47,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // A staff member's role (QD-126).
@@ -150,7 +151,7 @@ func NewAbuseStaffVerifier(data []byte) (*AbuseStaffVerifier, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(file); err != nil {
-		return nil, refuse("%v", err)
+		return nil, fmt.Errorf("%w: %w", ErrAbuseStaffFileRefused, yamlerror.Decode(AbuseStaffFileName, data, file, err))
 	}
 	self := &AbuseStaffVerifier{}
 	for index, entryYaml := range file.Staff {

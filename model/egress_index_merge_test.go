@@ -19,9 +19,9 @@ func TestEgressIndexSettingsYamlMerges(t *testing.T) {
 		func() {
 			pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(config))
 			defer pop()
-			settings, failure := decodeEgressIndexSettings()
-			if settings.OnlineRequiresUrlSuccess || settings.OnlineSuccessCountryFloor != 0.5 || settings.OnlineSuccessCountryFloorMargin != 0.07 || settings.MaxFailureIndex != 9 || failure != "" {
-				t.Errorf("merged settings lost inherited values for %q: %+v, failure %q", config, settings, failure)
+			settings := egressIndexSettings()
+			if settings.OnlineRequiresUrlSuccess || settings.OnlineSuccessCountryFloor != 0.5 || settings.OnlineSuccessCountryFloorMargin != 0.07 || settings.MaxFailureIndex != 9 {
+				t.Errorf("merged settings lost inherited values for %q: %+v", config, settings)
 			}
 		}()
 	}
@@ -69,7 +69,7 @@ func TestEgressIndexSettingsYamlMergeDuplicateKeys(t *testing.T) {
 }
 
 // Malformed or cyclic merges fail closed like an unreadable configuration;
-// they cannot leave the switches enabled or recurse indefinitely.
+// they cannot leave the switch enabled or recurse indefinitely.
 func TestEgressIndexSettingsYamlMergeUnreadable(t *testing.T) {
 	for _, config := range []string{
 		"<<: 7\n",
@@ -80,9 +80,9 @@ func TestEgressIndexSettingsYamlMergeUnreadable(t *testing.T) {
 		func() {
 			pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(config))
 			defer pop()
-			settings, failure := decodeEgressIndexSettings()
-			if settings.OnlineRequiresUrlSuccess || settings.QualitySpeedRequiresModernProvider == nil || *settings.QualitySpeedRequiresModernProvider || failure == "" {
-				t.Errorf("unreadable merge left a gate enabled for %q: %+v, failure %q", config, settings, failure)
+			settings := egressIndexSettings()
+			if settings.OnlineRequiresUrlSuccess {
+				t.Errorf("unreadable merge left the url-success rule enabled for %q: %+v", config, settings)
 			}
 		}()
 	}

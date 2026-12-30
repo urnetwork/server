@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	clientconnect "github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
@@ -480,6 +481,8 @@ func TestConnectH1SpeedTestCountsOnlyEchoedProbes(t *testing.T) {
 			return len(message) == 5 && message[0] == control
 		}
 
+		sentBefore := testutil.ToFloat64(connectionSpeedTestSentBytesCounter)
+		receivedBefore := testutil.ToFloat64(connectionSpeedTestReceivedBytesCounter)
 		announce.nextSpeed()
 
 		// the start control comes back, then the client's own traffic and the
@@ -539,6 +542,12 @@ func TestConnectH1SpeedTestCountsOnlyEchoedProbes(t *testing.T) {
 		}
 		if probeByteCount != int(speedTotalByteCount) {
 			t.Fatalf("the platform wrote %d bytes of probes of test %d, want %d", probeByteCount, testId, speedTotalByteCount)
+		}
+		// the counters hold the probes, and no user frame echoed among them
+		sentByteCount := testutil.ToFloat64(connectionSpeedTestSentBytesCounter) - sentBefore
+		receivedByteCount := testutil.ToFloat64(connectionSpeedTestReceivedBytesCounter) - receivedBefore
+		if sentByteCount != float64(speedTotalByteCount) || receivedByteCount != float64(speedTotalByteCount) {
+			t.Fatalf("the counters hold %.0f bytes sent and %.0f received, want %d each", sentByteCount, receivedByteCount, speedTotalByteCount)
 		}
 	})
 }

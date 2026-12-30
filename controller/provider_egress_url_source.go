@@ -40,6 +40,8 @@ import (
 type providerEgressUrlSources struct {
 	countrySites map[string][]string
 	destinations map[string]bool
+	// settings.country_checks
+	countryChecks bool
 }
 
 // The catalog's source for the outcome's destination, and for a country site
@@ -79,19 +81,15 @@ func providerEgressUrlCountryOf(ctx context.Context, clientId server.Id, country
 	return countryCodes[0]
 }
 
-// One qualityprobe.yml version's parse: its country sites, or when it failed
-// to parse.
+// One load of the served catalog: its sources, or none when there was no
+// catalog, and until when it is reused.
 type providerEgressUrlSourcesLoad struct {
-	sources  *providerEgressUrlSources
-	failedAt time.Time
+	sources *providerEgressUrlSources
+	// zero for the file's own catalog, which its version identifies
+	reloadTime time.Time
 }
 
-// How long a catalog version that failed to parse is left before it is parsed
-// again. Every URL outcome reads the catalog, so a version that does not
-// parse must not be parsed again for each of them.
-const providerEgressUrlSourcesRetry = time.Minute
-
-// The parse of the current qualityprobe.yml, reused while its version is
+// The sources of the served catalog, reused while the file's version is
 // unchanged, so the ingest parses the catalog once per change rather than once
 // per outcome.
 var providerEgressUrlSourcesCache server.ResourceValueCache[server.ResourceVersion, providerEgressUrlSourcesLoad]
@@ -105,38 +103,43 @@ var providerEgressUrlSourcesUnreadable = struct {
 	loggedAt time.Time
 }{}
 
-// The country sites of the served catalog. A catalog that cannot be read
-// serves no pool either (GetProviderEgressDestinationPool), so no prober draws
-// from it; but a prober can still hold a pool drawn from an earlier version,
-// so while it cannot be read only the pool places an outcome, and a country
-// site's outcome is unrecognized, on probation.
-func getProviderEgressUrlSources() *providerEgressUrlSources {
-	resource, err := server.Config.SimpleResource(model.ProviderEgressSitesResourceName)
-	if err != nil {
-		logProviderEgressUrlSourcesUnreadable(err)
-		return nil
+// The country sites of the served catalog, the last good one included
+// (provider_egress_catalog_last_good.go), so an outcome is placed by the catalog
+// its destination was served from. Without any catalog no pool is served either
+// (GetProviderEgressDestinationPool), so no prober draws from one; but a prober
+// can still hold a pool drawn earlier, so until there is one only the pool places
+// an outcome, and a country site's outcome is unrecognized, on probation.
+func getProviderEgressUrlSources(ctx context.Context) *providerEgressUrlSources {
+	// a missing file has the zero version
+	version := server.ResourceVersion{}
+	if resource, err := server.Config.SimpleResource(model.ProviderEgressSitesResourceName); err == nil {
+		version = resource.Version()
 	}
 	current := func(load providerEgressUrlSourcesLoad) bool {
-		return load.sources != nil || time.Since(load.failedAt) < providerEgressUrlSourcesRetry
+		return load.reloadTime.IsZero() || time.Now().Before(load.reloadTime)
 	}
-	return providerEgressUrlSourcesCache.Get(resource.Version(), current, func() (providerEgressUrlSourcesLoad, bool) {
+	return providerEgressUrlSourcesCache.Get(version, current, func() (providerEgressUrlSourcesLoad, bool) {
+		load := providerEgressUrlSourcesLoad{}
 		// the pool's own parse, without counting its refusals again: the
 		// pool request records those for the same version
-		sites, err := providerEgressUrlSourcesParse(resource.UnmarshalYamlE)
+		sites, _, source, err := readServedProviderEgressSites(ctx, providerEgressUrlSourcesParse)
+		if source != ProviderEgressCatalogSourceFile {
+			load.reloadTime = time.Now().Add(DefaultProviderEgressCatalogSettings().FallbackReloadInterval)
+		}
 		if err != nil {
 			logProviderEgressUrlSourcesUnreadable(err)
-			return providerEgressUrlSourcesLoad{failedAt: time.Now()}, true
+			return load, true
 		}
-		sources := &providerEgressUrlSources{countrySites: map[string][]string{}, destinations: map[string]bool{}}
+		load.sources = &providerEgressUrlSources{countrySites: map[string][]string{}, destinations: map[string]bool{}, countryChecks: sites.Settings.CountryChecks}
 		for _, countryCode := range providerEgressCountryCodes(sites.Countries) {
 			for _, destination := range sites.Countries[countryCode] {
-				sources.countrySites[destination.Name] = append(sources.countrySites[destination.Name], countryCode)
+				load.sources.countrySites[destination.Name] = append(load.sources.countrySites[destination.Name], countryCode)
 			}
 		}
 		for _, destination := range sites.Destinations {
-			sources.destinations[destination.Name] = true
+			load.sources.destinations[destination.Name] = true
 		}
-		return providerEgressUrlSourcesLoad{sources: sources}, true
+		return load, true
 	}).sources
 }
 
@@ -148,7 +151,7 @@ func logProviderEgressUrlSourcesUnreadable(err error) {
 	}
 	providerEgressUrlSourcesUnreadable.Unlock()
 	if due {
-		glog.Errorf("[egress]the qualityprobe.yml catalog cannot be read (%v); until it can, only the pool places URL outcomes, and a country site's are stored unrecognized, on probation\n", err)
+		glog.Errorf("[egress]no destination catalog can be read (%v); until one can, only the pool places URL outcomes, and a country site's are stored unrecognized, on probation\n", err)
 	}
 }
 

@@ -121,6 +121,56 @@ func GiveBackStoreOverlapInTx(
 	return giveBackStorePeriodInTx(tx, ctx, networkId, market, startTime, paidEndTime, nil, 0, now)
 }
 
+// X402MonthStartInTx is when a month that the network pays for by x402 starts: at
+// startTime, or, when another x402 month of it ends in the same second as this one
+// would, in the last second before it that is free. The days a month gives back are
+// known by the second its period ends in, and a program can pay for two months at
+// once: each needs a second of its own. It is an earlier second, not a later one, so
+// that the month runs once its payment is answered, and a Team month paid next
+// follows it. The month's credit calls it before it writes the month, in the same
+// ReadCommitted transaction; the network's lock it takes holds the network's other
+// x402 credits back until that commits.
+func X402MonthStartInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	startTime time.Time,
+	month time.Duration,
+) time.Time {
+	if !isReadCommittedInTx(tx, ctx) {
+		return startTime
+	}
+	lockProGrantCycleInTx(tx, ctx, networkId)
+	paidEnds := map[int64]bool{}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT paid_end_time
+			FROM subscription_renewal
+			WHERE
+				network_id = $1 AND
+				subscription_type = $2 AND
+				market = $3 AND
+				$4 < paid_end_time
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketX402,
+		startTime,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var paidEndTime time.Time
+			server.Raise(result.Scan(&paidEndTime))
+			paidEnds[paidEndTime.Unix()] = true
+		}
+	})
+	for paidEnds[startTime.Add(month).Unix()] {
+		startTime = startTime.Add(-time.Second)
+	}
+	return startTime
+}
+
 // giveBackStorePeriodInTx is GiveBackStoreOverlapInTx for a period that can have been
 // shut: it gives that time back as well, less what comes back otherwise (returned).
 func giveBackStorePeriodInTx(

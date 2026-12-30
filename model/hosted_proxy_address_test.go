@@ -62,6 +62,8 @@ func hostedProxyTestWallet(ctx context.Context, tx server.PgTx, networkId server
 	}, ctx))
 }
 
+// A product-updates email entered an hour before createTime and, when confirmed,
+// confirmed at createTime.
 func hostedProxyTestUpdatesEmail(confirmed bool) hostedProxyTestSignIn {
 	return func(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, createTime time.Time) {
 		var confirmTime *time.Time
@@ -146,6 +148,8 @@ func TestHostedProxyGraceNeedsAnAddress(t *testing.T) {
 			{"a seed phrase and Google", true, before, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestSso(AuthTypeGoogle, "seedphrasegoogle@example.com")}},
 			{"a wallet and a confirmed email", true, before, []hostedProxyTestSignIn{hostedProxyTestWallet, hostedProxyTestPassword("wallet@example.com", true)}},
 			{"a seed phrase and a confirmed product-updates email", true, before, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestUpdatesEmail(true)}},
+			// entered half an hour before the launch and confirmed half an hour after it
+			{"a seed phrase, and a product-updates email entered before the launch and confirmed after it", true, launchTime.Add(30 * time.Minute), []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestUpdatesEmail(true)}},
 
 			{"a seed phrase", false, before, []hostedProxyTestSignIn{hostedProxyTestSeedphrase}},
 			{"a wallet", false, before, []hostedProxyTestSignIn{hostedProxyTestWallet}},
@@ -157,7 +161,7 @@ func TestHostedProxyGraceNeedsAnAddress(t *testing.T) {
 			{"a seed phrase and a product-updates email that nobody confirmed", false, before, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestUpdatesEmail(false)}},
 			{"a seed phrase, and an email added after the launch", false, after, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestPassword("late@example.com", true)}},
 			{"a seed phrase, and Google added after the launch", false, after, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestSso(AuthTypeGoogle, "lategoogle@example.com")}},
-			{"a seed phrase, and a product-updates email confirmed after the launch", false, after, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestUpdatesEmail(true)}},
+			{"a seed phrase, and a product-updates email entered from the launch on", false, after, []hostedProxyTestSignIn{hostedProxyTestSeedphrase, hostedProxyTestUpdatesEmail(true)}},
 		} {
 			networkId, userSession := testProxyLimitNetwork(ctx)
 			hostedProxyTestSetNetworkCreateTime(ctx, networkId, before.Add(-day))

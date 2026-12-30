@@ -469,24 +469,25 @@ func answerNetworkNameCaseInTx(ctx context.Context, tx server.PgTx, caseId serve
 
 // ----- the key of a case -----
 
-const (
-	networkNameCaseKeyPurpose = "network-name-case"
-	networkNameTakeKeyPurpose = "network-name-take"
-)
-
 // The key that opens a case for the person whose address it was sent to. It is in every mail about the case.
 func NetworkNameCaseKey(caseId server.Id) string {
-	return networkNameKeyWith(session.DerivedKeys(networkNameCaseKeyPurpose)[0], "case", caseId, 0)
+	return networkNameKey(session.DerivedKeyNetworkNameCase, "case", caseId, 0)
 }
 
 func NetworkNameCaseKeyOpens(caseId server.Id, caseKey string) bool {
-	return networkNameKeyOpens(networkNameCaseKeyPurpose, "case", caseId, 0, caseKey)
+	return networkNameKeyOpens(session.DerivedKeyNetworkNameCase, "case", caseId, 0, caseKey)
 }
 
 // The key with which a network that isn't the claimant's gets a name that waits. It is in the one mail that says so, and
 // is of no use once the name waits no longer.
 func NetworkNameTakeKey(caseId server.Id, holdMs int64) string {
-	return networkNameKeyWith(session.DerivedKeys(networkNameTakeKeyPurpose)[0], "take", caseId, holdMs)
+	return networkNameKey(session.DerivedKeyNetworkNameTake, "take", caseId, holdMs)
+}
+
+func networkNameKey(purpose *session.DerivedKeyPurpose, what string, caseId server.Id, untilMs int64) string {
+	key, err := session.DerivedSigningKey(purpose)
+	server.Raise(err)
+	return networkNameKeyWith(key, what, caseId, untilMs)
 }
 
 func networkNameKeyWith(key []byte, what string, caseId server.Id, untilMs int64) string {
@@ -495,12 +496,10 @@ func networkNameKeyWith(key []byte, what string, caseId server.Id, untilMs int64
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func networkNameKeyOpens(purpose string, what string, caseId server.Id, untilMs int64, sent string) bool {
-	opens := false
-	for _, key := range session.DerivedKeys(purpose) {
-		opens = hmac.Equal([]byte(networkNameKeyWith(key, what, caseId, untilMs)), []byte(sent)) || opens
-	}
-	return opens
+func networkNameKeyOpens(purpose *session.DerivedKeyPurpose, what string, caseId server.Id, untilMs int64, sent string) bool {
+	return sent != "" && session.VerifyDerived(purpose, func(key []byte) bool {
+		return hmac.Equal([]byte(networkNameKeyWith(key, what, caseId, untilMs)), []byte(sent))
+	})
 }
 
 // ----- reading a case -----
@@ -564,7 +563,7 @@ func (self *NetworkNameCase) canTake(reader *NetworkNameCaseReader, keyed bool, 
 	if !reader.Acts || binding.HoldTime == nil {
 		return false
 	}
-	return !keyed || networkNameKeyOpens(networkNameTakeKeyPurpose, "take", self.CaseId, binding.HoldTime.UnixMilli(), reader.TakeKey)
+	return !keyed || networkNameKeyOpens(session.DerivedKeyNetworkNameTake, "take", self.CaseId, binding.HoldTime.UnixMilli(), reader.TakeKey)
 }
 
 // Keeps that whoever has the mail's key used it.

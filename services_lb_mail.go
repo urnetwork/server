@@ -3,10 +3,11 @@ package server
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // The warp service W4 sends a router interface's TCP 25 to: mxedge's router
@@ -45,7 +46,7 @@ func ParseServicesMailInterfaces(servicesYaml []byte, routerPort int) ([]Service
 	}
 	var streamServices hostStreamServicesYaml
 	if err := yaml.Unmarshal(servicesYaml, &streamServices); err != nil {
-		return nil, fmt.Errorf("services.yml: %w", err)
+		return nil, yamlerror.Decode("services.yml", servicesYaml, &streamServices, err)
 	}
 	if len(streamServices.Versions) == 0 {
 		return nil, errors.New("services.yml: no active version")

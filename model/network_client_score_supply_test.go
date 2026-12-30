@@ -204,9 +204,10 @@ func supplyTestMeasurement(measuredAt time.Time, count int, countries ...string)
 }
 
 // The series a measurement of countries countries publishes: three families
-// each, the three fleet families and the measurement time.
+// each, the three fleet families, the number of countries on reserve and the
+// measurement time.
 func supplyTestSeriesOf(countries int) int {
-	return 3*countries + 3 + 1
+	return 3*countries + 3 + 1 + 1
 }
 
 // What one scrape of the process publishes: its series and the measurement
@@ -522,10 +523,11 @@ func TestClientScoreSupplyClaimsAreBounded(t *testing.T) {
 	}
 }
 
-// One series per country and family, the fleet families and the measurement
-// time, whatever the export holds: about 250 countries at most, a code the
-// directory cannot vouch for left out, and nothing at all once the measurement
-// is older than an hour or before the first export.
+// One series per country and family, the fleet families, one per country on
+// reserve and their number, and the measurement time, whatever the export
+// holds: about 250 countries at most, a code the directory cannot vouch for
+// left out, and nothing at all once the measurement is older than an hour or
+// before the first export.
 func TestClientScoreSupplyCollectorCardinalityIsBounded(t *testing.T) {
 	clock := newSupplyTestClock(time.Unix(1_800_000_000, 0))
 	now := clock.now()
@@ -543,7 +545,8 @@ func TestClientScoreSupplyCollectorCardinalityIsBounded(t *testing.T) {
 	countries[clientScoreSupplyKey{"not-a-country", "any"}] = 1
 	countries[clientScoreSupplyKey{"DE", "any"}] = 1
 	countries[clientScoreSupplyKey{"de", "dualstack"}] = 1
-	collector.publish(context.Background(), &clientScoreSupply{measuredAt: now, countries: countries, fleet: map[string]int{"any": 9, "v4": 8, "v6": 7, "dualstack": 1}})
+	collector.publish(context.Background(), &clientScoreSupply{measuredAt: now, countries: countries, fleet: map[string]int{"any": 9, "v4": 8, "v6": 7, "dualstack": 1},
+		countryReserve: map[string]int{"de": 2, "kr": 1, "au": 0, "not-a-country": 1, "DE": 1}})
 	registry := prometheus.NewPedanticRegistry()
 	registry.MustRegister(collector)
 	gathered, err := registry.Gather()
@@ -568,6 +571,14 @@ func TestClientScoreSupplyCollectorCardinalityIsBounded(t *testing.T) {
 				if len(labels) != 1 || !supplyTestFamily(labels["ip_family"]) {
 					t.Fatalf("fleet series labels %v", labels)
 				}
+			case "urnetwork_client_score_country_reserve_providers":
+				if want := map[string]float64{"de": 2, "kr": 1}[labels["country"]]; len(labels) != 1 || want == 0 || metric.GetGauge().GetValue() != want {
+					t.Fatalf("reserve series %v", metric)
+				}
+			case "urnetwork_client_score_country_reserve_countries":
+				if len(labels) != 0 || metric.GetGauge().GetValue() != 2 {
+					t.Fatalf("reserve countries %v", metric)
+				}
 			case "urnetwork_client_score_supply_measured_timestamp_seconds":
 				if len(labels) != 0 || metric.GetGauge().GetValue() != float64(now.Unix()) {
 					t.Fatalf("measured series %v", metric)
@@ -580,7 +591,7 @@ func TestClientScoreSupplyCollectorCardinalityIsBounded(t *testing.T) {
 			}
 		}
 	}
-	if want := 26*26*3 + 3 + 1; series != want {
+	if want := 26*26*3 + 3 + 2 + 1 + 1; series != want {
 		t.Fatalf("series=%d, want %d", series, want)
 	}
 	clock.advance(clientScoreSupplyMaxAge + time.Second)

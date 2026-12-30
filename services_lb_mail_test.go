@@ -65,4 +65,9 @@ versions:
 			t.Fatalf("malformed source yielded %+v", rows)
 		}
 	}
+	// a part that this reader alone reads, and an error that quotes none of it
+	refused := strings.Replace(source, "tcp_stream_port_services: {25: mxedge}", "tcp_stream_port_services: Zqxjk-synthetic", 1)
+	if _, err := ParseServicesMailInterfaces([]byte(refused), 25); err == nil || err.Error() != "services.yml: line 4 does not decode" {
+		t.Fatalf("a source that does not decode answered %v", err)
+	}
 }

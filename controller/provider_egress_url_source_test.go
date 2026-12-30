@@ -18,6 +18,8 @@ import (
 // A catalog with one general destination, one candidate the test promotes
 // on probation, and one country list (REVIEW-INDEPENDENT.md D3).
 var providerEgressUrlSourceTestCatalog = []byte(`schema_version: 1
+settings:
+  country_checks: true
 destinations:
   - name: general-site
     class: site
@@ -65,8 +67,8 @@ func pushProviderEgressUrlSourceTestCatalog(t testing.TB, ctx context.Context) {
 	for _, destination := range pool.Destinations {
 		served[destination.Name] = true
 	}
-	if !served["general-site"] || !served["promoted-site"] || len(pool.Countries["de"]) != 1 || pool.Countries["de"][0].Name != "de-site" {
-		t.Fatalf("the served pool is not the test catalog: %+v %+v", pool.Destinations, pool.Countries)
+	if !served["general-site"] || !served["promoted-site"] || len(pool.Countries) != 0 || len(pool.CountrySites()["de"]) != 1 || pool.CountrySites()["de"][0].Name != "de-site" {
+		t.Fatalf("the served pool is not the test catalog: %+v %+v", pool.Destinations, pool.CountrySites())
 	}
 }
 
@@ -308,10 +310,11 @@ func TestProviderEgressUrlRecheckOfACountrySiteStaysSecurityOnly(t *testing.T) {
 // general and never reaches the Online rule, and it still counts in the
 // rolling quota as the measured run it is. A country site arrives this way
 // while a catalog version that adds it has reached the host that served the
-// prober but not this one, and every country site does while this host
-// cannot parse the current catalog; a destination the pool holds is still
-// general and scored then. Before the fix both country outcomes were stored
-// as scored general outcomes, Online included.
+// prober but not this one, and every country site does while this host has no
+// catalog at all; a destination the pool holds is still general and scored
+// then. Before the fix both country outcomes were stored as scored general
+// outcomes, Online included. A host whose file is refused still has the last
+// catalog that loaded, which is what it serves, so a site of that one is placed.
 func TestProviderEgressUrlOutcomeTheHostCannotPlaceFailsClosed(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -331,12 +334,28 @@ func TestProviderEgressUrlOutcomeTheHostCannotPlaceFailsClosed(t *testing.T) {
 		// a country site of a catalog version this host has not received yet
 		lagging := provider()
 		submitProviderEgressUrlSourceTestOutcome(t, ctx, lagging, cycleStartedAt, now.Add(-3*time.Minute), "fr-site", "https://fr-news.example/", true)
-		// this host cannot parse the current catalog: its country sites cannot
-		// be placed, while the pool's sites still can
+		// this host cannot parse the current catalog, and serves the last one
+		// that loaded: its country sites are placed as before
 		t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, []byte("schema_version: 2\n")))
+		lastGood := provider()
+		submitProviderEgressUrlSourceTestOutcome(t, ctx, lastGood, cycleStartedAt, now.Add(-2*time.Minute), "de-site", "https://de-news.example/", true)
+		// without any catalog its country sites cannot be placed, while the
+		// pool's sites still can
+		get := getProviderEgressCatalog
+		t.Cleanup(func() { getProviderEgressCatalog = get })
+		getProviderEgressCatalog = func(context.Context) *model.ProviderEgressCatalog { return nil }
+		t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, []byte("schema_version: 3\n")))
 		unparsed, pooled := provider(), provider()
 		submitProviderEgressUrlSourceTestOutcome(t, ctx, unparsed, cycleStartedAt, now.Add(-2*time.Minute), "de-site", "https://de-news.example/", true)
 		submitProviderEgressUrlSourceTestOutcome(t, ctx, pooled, cycleStartedAt, now.Add(-time.Minute), "general-site", "https://general.example/", true)
+
+		var lastGoodSource int
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT url_source FROM provider_egress_health_history WHERE client_id = $1`, lastGood).Scan(&lastGoodSource))
+		})
+		if lastGoodSource != int(model.ProviderEgressUrlSourceCountry) {
+			t.Errorf("a country site of the last good catalog was recorded source %d, want country", lastGoodSource)
+		}
 
 		counts := model.GetAllProviderEgressHealthCounts(ctx)
 		for name, clientId := range map[string]server.Id{"fr-site": lagging, "de-site": unparsed} {
@@ -429,7 +448,7 @@ func TestProviderEgressUrlOutcomeOfAConfiguredDestinationWithoutARowIsGeneral(t 
 // probation.
 func TestProviderEgressUrlSourcesOfTheServedCatalog(t *testing.T) {
 	t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, providerEgressUrlSourceTestCatalog))
-	sources := getProviderEgressUrlSources()
+	sources := getProviderEgressUrlSources(t.Context())
 	for _, c := range []struct {
 		name       string
 		source     model.ProviderEgressUrlSource
@@ -466,12 +485,13 @@ func TestProviderEgressUrlSourcesOfTheServedCatalog(t *testing.T) {
 	}
 }
 
-// A catalog that does not parse names no country site, so the classifier
+// A catalog that does not parse, with no last good one, names no country site, so the classifier
 // leaves every outcome to the pool (an outcome the pool does not hold is then
 // unrecognized, TestProviderEgressUrlOutcomeTheHostCannotPlaceFailsClosed),
 // and it is parsed once per retry interval rather than once per outcome; a
 // changed catalog is parsed at once.
 func TestProviderEgressUrlSourcesParseAnUnusableCatalogOncePerRetry(t *testing.T) {
+	newTestCatalogStore(t)
 	parses := 0
 	parse := providerEgressUrlSourcesParse
 	providerEgressUrlSourcesParse = func(unmarshal func(any) error) (*ProviderEgressSites, error) {
@@ -482,7 +502,7 @@ func TestProviderEgressUrlSourcesParseAnUnusableCatalogOncePerRetry(t *testing.T
 
 	t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, []byte("schema_version: 2\n")))
 	for range 3 {
-		if source, countries := getProviderEgressUrlSources().of(egresshealth.Destination{Name: "de-site"}); source != model.ProviderEgressUrlSourceGeneral || countries != nil {
+		if source, countries := getProviderEgressUrlSources(t.Context()).of(egresshealth.Destination{Name: "de-site"}); source != model.ProviderEgressUrlSourceGeneral || countries != nil {
 			t.Fatalf("an unusable catalog classified an outcome %s of %v", source, countries)
 		}
 	}
@@ -491,7 +511,7 @@ func TestProviderEgressUrlSourcesParseAnUnusableCatalogOncePerRetry(t *testing.T
 	}
 
 	t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, providerEgressUrlSourceTestCatalog))
-	if source, _ := getProviderEgressUrlSources().of(egresshealth.Destination{Name: "de-site"}); source != model.ProviderEgressUrlSourceCountry {
+	if source, _ := getProviderEgressUrlSources(t.Context()).of(egresshealth.Destination{Name: "de-site"}); source != model.ProviderEgressUrlSourceCountry {
 		t.Fatalf("a usable catalog after an unusable one classified a country site %s", source)
 	}
 	if parses != 2 {
