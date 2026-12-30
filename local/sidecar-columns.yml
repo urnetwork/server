@@ -47,6 +47,7 @@ tables:
     columns:
       api_key_id: api-11
       limited: api-11
+      team_sso: api-11
   sidecar_identity:
     group: MG1
     columns:
@@ -262,118 +263,118 @@ tables:
   network_name_binding:
     group: names
     columns:
-      case_id: api-2
-      create_time: api-2
-      hold_time: api-2
-      kind: api-2
-      network_id: api-2
-      network_name: api-2
-      show_handle: api-2
-      x_account_time: api-2
-      x_check_time: api-2
-      x_handle: api-2
-      x_user_id: api-2
+      case_id: api-18
+      create_time: api-18
+      hold_time: api-18
+      kind: api-18
+      network_id: api-18
+      network_name: api-18
+      show_handle: api-18
+      x_account_time: api-18
+      x_check_time: api-18
+      x_handle: api-18
+      x_user_id: api-18
   network_name_case:
     group: names
     columns:
-      act_id: api-14
-      answer_time: api-14
-      appeal_by: api-14
-      appeal_decision: api-14
-      appeal_decision_at: api-14
-      appeal_decision_by: api-14
-      appeal_reason: api-14
-      appeal_text: api-14
-      appeal_time: api-14
-      case_id: api-14
-      category: api-14
-      claim_id: api-14
-      claimant_name: api-14
-      claimant_network_id: api-14
-      claimant_user_id: api-14
-      close_time: api-14
-      contact_email: api-14
-      contact_locale: api-14
-      create_time: api-14
-      decide_time: api-14
-      decision: api-14
-      decision_at: api-14
-      decision_by: api-14
-      decision_reason: api-14
-      extended: api-14
-      ground: api-14
-      holder_network_id: api-14
-      key_time: api-14
-      kind: api-14
-      links: api-14
-      mark: api-14
-      mark_number: api-14
-      mark_office: api-14
-      move_time: api-14
-      moved_time: api-14
-      network_name: api-14
-      notice_time: api-14
-      profile_token: api-14
-      reason: api-14
-      represents: api-14
-      review_by: api-14
-      review_time: api-14
-      state: api-14
+      act_id: api-18
+      answer_time: api-18
+      appeal_by: api-18
+      appeal_decision: api-18
+      appeal_decision_at: api-18
+      appeal_decision_by: api-18
+      appeal_reason: api-18
+      appeal_text: api-18
+      appeal_time: api-18
+      case_id: api-18
+      category: api-18
+      claim_id: api-18
+      claimant_name: api-18
+      claimant_network_id: api-18
+      claimant_user_id: api-18
+      close_time: api-18
+      contact_email: api-18
+      contact_locale: api-18
+      create_time: api-18
+      decide_time: api-18
+      decision: api-18
+      decision_at: api-18
+      decision_by: api-18
+      decision_reason: api-18
+      extended: api-18
+      ground: api-18
+      holder_network_id: api-18
+      key_time: api-18
+      kind: api-18
+      links: api-18
+      mark: api-18
+      mark_number: api-18
+      mark_office: api-18
+      move_time: api-18
+      moved_time: api-18
+      network_name: api-18
+      notice_time: api-18
+      profile_token: api-18
+      reason: api-18
+      represents: api-18
+      review_by: api-18
+      review_time: api-18
+      state: api-18
   network_name_case_entry:
     group: names
     columns:
-      act_id: api-14
-      audience: api-14
-      author: api-14
-      author_id: api-14
-      case_id: api-14
-      create_time: api-14
-      entry_id: api-14
-      kind: api-14
-      links: api-14
-      text: api-14
+      act_id: api-18
+      audience: api-18
+      author: api-18
+      author_id: api-18
+      case_id: api-18
+      create_time: api-18
+      entry_id: api-18
+      kind: api-18
+      links: api-18
+      text: api-18
   network_name_claim:
     group: names
     columns:
-      case_id: api-14
-      check_time: api-14
-      claim_id: api-14
-      claimant_network_id: api-14
-      claimant_user_id: api-14
-      create_time: api-14
-      end_time: api-14
-      holder_network_id: api-14
-      move_time: api-14
-      network_name: api-14
-      next_check_time: api-14
-      next_name: api-14
-      objected: api-14
-      reason: api-14
-      remind_time: api-14
-      review_time: api-14
-      state: api-14
-      unread_time: api-14
-      x_account_time: api-14
-      x_handle: api-14
-      x_user_id: api-14
+      case_id: api-18
+      check_time: api-18
+      claim_id: api-18
+      claimant_network_id: api-18
+      claimant_user_id: api-18
+      create_time: api-18
+      end_time: api-18
+      holder_network_id: api-18
+      move_time: api-18
+      network_name: api-18
+      next_check_time: api-18
+      next_name: api-18
+      objected: api-18
+      reason: api-18
+      remind_time: api-18
+      review_time: api-18
+      state: api-18
+      unread_time: api-18
+      x_account_time: api-18
+      x_handle: api-18
+      x_user_id: api-18
   network_name_history:
     group: names
     columns:
-      case_id: api-2
-      cause: api-2
-      claim_id: api-2
-      create_time: api-2
-      from_network_id: api-2
-      history_id: api-2
-      network_name: api-2
-      to_network_id: api-2
+      case_id: api-18
+      cause: api-18
+      claim_id: api-18
+      create_time: api-18
+      from_network_id: api-18
+      history_id: api-18
+      network_name: api-18
+      to_network_id: api-18
   network_name_mail:
     group: names
     columns:
-      alias: api-2
-      create_time: api-2
-      network_id: api-2
-      root: api-2
+      alias: api-18
+      create_time: api-18
+      network_id: api-18
+      root: api-18
   network_name_reclaim:
     group: names
     existing: true
@@ -382,32 +383,32 @@ tables:
   network_name_report:
     group: names
     columns:
-      act_id: api-14
-      case_id: api-14
-      category: api-14
-      contact_email: api-14
-      contact_locale: api-14
-      create_time: api-14
-      links: api-14
-      place: api-14
-      report_id: api-14
-      text: api-14
+      act_id: api-18
+      case_id: api-18
+      category: api-18
+      contact_email: api-18
+      contact_locale: api-18
+      create_time: api-18
+      links: api-18
+      place: api-18
+      report_id: api-18
+      text: api-18
   network_name_reserved:
     group: names
     columns:
-      case_id: api-2
-      create_time: api-2
-      network_name: api-2
+      case_id: api-18
+      create_time: api-18
+      network_name: api-18
   network_name_restriction:
     group: names
     columns:
-      case_id: api-14
-      create_time: api-14
-      expire_time: api-14
-      kind: api-14
-      network_name: api-14
-      set_by: api-14
-      set_by_id: api-14
+      case_id: api-18
+      create_time: api-18
+      expire_time: api-18
+      kind: api-18
+      network_name: api-18
+      set_by: api-18
+      set_by_id: api-18
   network_plan_end:
     group: plan-end
     columns:
@@ -1094,6 +1095,23 @@ tables:
       share_id: api-9
       target_table: api-9
       target_table_version: api-9
+  network_bridge_share_device:
+    group: MG6
+    columns:
+      end_time: api-9
+      given: api-9
+      share_id: api-9
+      sidecar_id: api-9
+  network_bridge_share_statement:
+    group: MG6
+    columns:
+      given: api-9
+      issue_time: api-9
+      log_version: api-9
+      network_id: api-9
+      share_id: api-9
+      signer_sidecar_id: api-9
+      statement: api-9
   # a sign-in wallet's double key, which its network registered at its sign-up (DESIGN-MCP §51.5)
   network_user_auth_wallet:
     group: MG6
