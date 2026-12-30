@@ -122,8 +122,9 @@ func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, expor
 }
 
 // Signs the device in once more, which is a new device with a storage of its own by then, and joins it to the storage that holder
-// has. Answers its app.
-func returnsHome13(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative, holder *userSdkPhone) *sdk.Sidecar {
+// has. Its desktop app finds the new device; what is in the storage its person reads there with ur, since the app over a daemon has
+// no files of its own (sdk's GetEvs is nil there).
+func returnsHome13(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative, holder *userSdkPhone) {
 	t.Helper()
 	before := native.Binding.SidecarId
 	native.Binding = enrollUserStartSelectionNetwork(ctx, t, native.s5NativeUr, world.World, &WorldNetwork{T3Network: world.Network}, "Bearer "+world.Credential)
@@ -155,7 +156,7 @@ func returnsHome13(ctx context.Context, t testing.TB, world *userVariantWorld, n
 	joining.Answer("yes")
 	joining.Finish()
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-	return openHomeDesktop(ctx, t, native)
+	openHomeDesktop(ctx, t, native)
 }
 
 // HOME-13. Sam removes her NAS on her phone's list of devices, and it is the one device with the network's storage. Then the phone
@@ -254,8 +255,8 @@ func TestE2eUserHome13(t *testing.T) {
 
 		// 4. The NAS goes on having its storage until her yes, and comes in as a new device.
 		signsHome13Out(ctx, t, closing, exports, "This device was removed from your network and still has the storage it kept", phoneIdentity.SidecarId.String())
-		again := returnsHome13(ctx, t, world, nas, laptop)
-		notes.awaitOpen(ctx, t, again, "note.txt", third)
+		returnsHome13(ctx, t, world, nas, laptop)
+		notes.awaitRead(ctx, t, nas, "note.txt", third)
 
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
@@ -506,8 +507,8 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 		// 5. Her yes, and a new device.
 		signsHome13Out(ctx, t, closing, exports, "URnetwork says that this device was removed from your network. Its own records don't say so.",
 			phone.app.Core().Identity().SidecarId.String(), computerId.String())
-		again := returnsHome13(ctx, t, world, nas, computer)
-		notes.awaitOpen(ctx, t, again, "note.txt", third)
+		returnsHome13(ctx, t, world, nas, computer)
+		notes.awaitRead(ctx, t, nas, "note.txt", third)
 
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
