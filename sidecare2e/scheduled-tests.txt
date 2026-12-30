@@ -1211,7 +1211,7 @@ user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub9
-# Not scheduled: TestE2eUserScrub10, for ur.io has no run view that redacts yet (DESIGN-COMPUTE.md 37.11 and 37.12).
+user stack default sidecare2e TestE2eUserScrub10 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks

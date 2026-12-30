@@ -24,6 +24,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -139,6 +140,12 @@ const userHumanSiteHost = "site.example"
 // Serves pages, HTML by path, on the stand-in web, where the phone's own web_fetch reads them.
 func (self *userHumanWorld) openWeb(t testing.TB, pages map[string]string) *computetest.FakeWeb {
 	t.Helper()
+	return openUserHumanWeb(t, self.phone.app, pages)
+}
+
+// The same for any app.
+func openUserHumanWeb(t testing.TB, app *sdk.Sidecar, pages map[string]string) *computetest.FakeWeb {
+	t.Helper()
 	web, err := computetest.NewFakeWeb(nil, "human-fixture")
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +156,7 @@ func (self *userHumanWorld) openWeb(t testing.TB, pages map[string]string) *comp
 			t.Fatalf("the stand-in web took no page at %s", path)
 		}
 	}
-	err = sidecar.InstallWebFetchOutsideForTest(self.phone.app.Core(), web.RootCAs(), func(context.Context) (sidecar.FetchSession, error) {
+	err = sidecar.InstallWebFetchOutsideForTest(app.Core(), web.RootCAs(), func(context.Context) (sidecar.FetchSession, error) {
 		return &userHumanWebSession{web: web}, nil
 	})
 	if err != nil {
