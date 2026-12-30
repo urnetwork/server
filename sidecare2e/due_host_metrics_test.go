@@ -274,6 +274,19 @@ func (self *dueHost) awaitMeasure(ctx context.Context, t testing.TB, count int) 
 	}
 }
 
+// Wait until the machine was read at from or later, by the Harness's clock.
+func (self *dueHost) awaitMeasureFrom(ctx context.Context, t testing.TB, from time.Time) {
+	t.Helper()
+	for {
+		// Counted first, so a read between the two is not waited for.
+		count := self.measureCount()
+		if reads := self.callsOf(dueHostCallMeasure); len(reads) != 0 && !reads[len(reads)-1].At.Before(from) {
+			return
+		}
+		self.awaitMeasure(ctx, t, count)
+	}
+}
+
 // The scripted machine is what Dana's laptop reports while a run works on it:
 // each change shows in the next report, sleep ends them, and the run's end
 // ends the reads.
