@@ -423,7 +423,7 @@ func TestE2eUserTier17(t *testing.T) {
 		world.publishCatalog(ctx, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		cleo := addUserPay6Member(ctx, t, team, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-		dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0)
+		dee, deeInvite := addUserPay6InvitedMember(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0)
 		if err := team.AwaitServerRole(ctx, dee, model.NetworkMemberRoleBillingAdmin); err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +431,7 @@ func TestE2eUserTier17(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := team.AdmitMemberDevices(ctx, dee, nil, deeDevices); err != nil {
+		if err := team.AdmitMemberDevices(ctx, dee, deeInvite, deeDevices); err != nil {
 			t.Fatal(err)
 		}
 		workers := slices.Concat(team.Owner.Devices(), ben.Devices(), cleo.Devices())
