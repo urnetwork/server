@@ -1207,25 +1207,6 @@ func (self *userGatewayStockRun) checkRecordedEntry(t testing.TB, ctx context.Co
 	t.Logf("Dana's second device saw EVS 503 with zero bytes and then recovered the same signed %s record", name)
 }
 
-// Builds the real CLI with the same local workspace dependencies as the test.
-func buildUserGatewayUr(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "ur")
-	env := append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
-	locate := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
-	locate.Env = env
-	moduleDirectory, err := locate.Output()
-	if err != nil {
-		t.Fatalf("locate the paired Sidecar source: %v", err)
-	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, ".")
-	cmd.Dir, cmd.Env = filepath.Join(strings.TrimSpace(string(moduleDirectory)), "cli", "ur"), env
-	if data, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the workspace ur CLI: %v\n%s", err, data)
-	}
-	return path
-}
-
 // One terminal, temporary home and Unix daemon socket for the local recorded case.
 type userGatewayCli struct {
 	// The daemon behind the socket, for a case to register the methods its own commands call.

@@ -742,6 +742,26 @@ class GoStandInTest(unittest.TestCase):
         self.assertEqual(97, refused.returncode)
         self.assertIn("no prebuilt test binary", refused.stderr)
 
+    def test_a_case_that_builds_ur_gets_the_one_built_for_it(self):
+        package = self.folder / "src/sidecar/cli/ur"
+        package.mkdir(parents=True)
+        prebuilt = self.folder / "ur"
+        prebuilt.write_bytes(b"ur")
+        (self.folder / "manifest.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+        text = (worker.CONTAINER / "go").read_text(encoding="utf-8")
+        self.assertIn('Path("/work/src")', text)
+        (self.folder / "go").write_text(text.replace('Path("/work/src")', f"Path({str(self.folder / 'src')!r})"), encoding="utf-8")
+        environment = {**os.environ, "SIDECAR_E2E_PREBUILT": str(self.folder / "manifest.json"),
+                       "SIDECAR_E2E_PREBUILT_UR": json.dumps({"file": "ur", "sha256": worker.sha256(prebuilt)})}
+        for directory, status in ((package, 0), (package.parent, 97)):
+            with self.subTest(directory=directory):
+                output = directory / "built"
+                result = subprocess.run([sys.executable, "-I", "-B", str(self.folder / "go"), "build", "-o", str(output), "."],
+                                        cwd=directory, env=environment, check=False, stderr=subprocess.PIPE)
+                self.assertEqual(status, result.returncode, result.stderr)
+        self.assertEqual(b"ur", (package / "built").read_bytes())
+        self.assertTrue(os.access(package / "built", os.X_OK))
+
     def test_refuses_a_binary_the_manifest_does_not_name(self):
         self.add_binary("sidecar_e2e", sha256="0" * 64)
         refused = self.run_named("sidecar_e2e")
