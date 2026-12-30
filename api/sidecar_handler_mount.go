@@ -366,8 +366,9 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 				return
 			}
 		}
+		began := time.Now()
 		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
-		computeApiNoteFailure(clientSession.Ctx, route, caller, answer)
+		computeApiNoteFailure(clientSession.Ctx, route, caller, answer, time.Since(began))
 		if path == "/compute/tiers" && answer != nil && answer.Status == http.StatusOK {
 			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
 				if refusal.status != http.StatusConflict {
@@ -644,11 +645,19 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 // Where computeApiNoteFailure's lines go. Tests replace it.
 var computeApiFailureLog = glog.Warningf
 
-// Logs why route answered caller internal, where it did: the caller hears that code alone, so this line is where anyone
-// learns why.
-func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer) {
-	if answer.Err != nil && ctx.Err() == nil {
-		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, computeApiFailureText(answer.Err))
+// Logs why route answered caller internal after took, where it did: the caller hears that code alone, so this line is
+// where anyone learns why. A read that ends with its caller is no failure. A purchase that does is told, with how long
+// the caller waited: most who go away from one do so because no answer came.
+func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer, took time.Duration) {
+	if answer.Err == nil {
+		return
+	}
+	switch text := computeApiFailureText(answer.Err); {
+	case ctx.Err() == nil:
+		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, text)
+	case route.Method != http.MethodGet:
+		computeApiFailureLog("[compute-api][%s]%s %s ended with its caller after %s: %s\n",
+			caller.NetworkId, route.Method, route.Path, took.Round(time.Millisecond), text)
 	}
 }
 

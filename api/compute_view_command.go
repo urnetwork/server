@@ -56,8 +56,9 @@ func (self *computeApiMount) serveViewCommand(w http.ResponseWriter, r *http.Req
 		self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnlinkedRetryAfter})
 		return
 	}
+	began := time.Now()
 	answer := route.Serve(ctx, caller, view.Query, nil)
-	computeApiNoteFailure(ctx, route, caller, answer)
+	computeApiNoteFailure(ctx, route, caller, answer, time.Since(began))
 	if answer.Status == http.StatusOK {
 		answer.Body = computeApiSpendViewCommand(ctx, use, answer.Body)
 	}

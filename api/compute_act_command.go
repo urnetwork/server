@@ -101,8 +101,9 @@ func (self *computeApiMount) serveActCommand(w http.ResponseWriter, r *http.Requ
 		if act.Tier != 0 && !self.tierReviewed(ctx, caller, act, command) {
 			answer = nil
 		} else {
+			began := time.Now()
 			answer = computeApiServeRoute(ctx, route, caller, body)
-			computeApiNoteFailure(ctx, route, caller, answer)
+			computeApiNoteFailure(ctx, route, caller, answer, time.Since(began))
 		}
 		if answer == nil || answer.Status != http.StatusOK {
 			server.Raise(model.UnclaimAdminTokenUseInTx(ctx, tx, use.Jti))
