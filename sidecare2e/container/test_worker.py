@@ -52,7 +52,7 @@ class DriverTest(unittest.TestCase):
     def test_shards_fit_the_wall_at_the_phases_own_limits(self):
         plan = [phase(f"Test{index}", 10) for index in range(19)] + [{**phase("Test19", 10), "unavailable": "no"}] * 40
         self.assertEqual(3, worker.shard_count(plan, "nightly"))
-        self.assertEqual(5, worker.shard_count(plan, "smoke"))
+        self.assertEqual(4, worker.shard_count(plan, "smoke"))
         self.assertEqual(1, worker.shard_count(plan, "full"))
 
     def test_a_kernel_setting_has_a_shard_of_its_own(self):

@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func TestE2eHome8LogStays(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "HOME-8", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
 		graces := model.DefaultNetworkDowngradeGraceSettings()
 		graces.SnapshotTtl = 0
 		defer model.Testing_SetNetworkDowngradeGraceSettings(graces)()
@@ -37,7 +39,7 @@ func TestE2eHome8LogStays(t *testing.T) {
 		journey := newUserHome8Journey(ctx, t, world, closing)
 		defer journey.jobs.close()
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
-		sam, ada := journey.open(ctx, "sam", "Sam's hosted notebook.\n"), journey.open(ctx, "ada", "Ada's old notebook.\n")
+		sam, ada := journey.open(ctx, "sam", privacy.Canary("Sam's hosted notebook")), journey.open(ctx, "ada", privacy.Canary("Ada's old notebook"))
 		if plan := model.GetNetworkStoragePlan(ctx, ada.NetworkId); plan.Tier != model.NetworkTierFree || plan.OnCredits {
 			t.Fatalf("Ada, who never paid, is on the storage plan %+v", plan)
 		}
@@ -62,6 +64,13 @@ func TestE2eHome8LogStays(t *testing.T) {
 			journey.requireShown(ctx, network)
 			journey.requireStays(ctx, network)
 		}
+		kept := sam.Owner().Sidecar().StorageStatus().PlanEnd
+		who := "the plan ran out"
+		if kept.Chosen {
+			who = "ended by the owner"
+		}
+		closing.Screens().Showed("laptop", "storage", fmt.Sprintf("%s, %s until %s", who, kept.State, kept.DeleteTime.UTC().Format("January 2, 2006")))
+		closing.Screens().Says("laptop", "storage", "ended by the owner, kept until "+sam.planEnd.day.UTC().Format("January 2, 2006"))
 
 		// 2. Sam reads what he has, and a new file is refused. Ada writes and reads.
 		journey.requireReadOnly(ctx, sam)
@@ -83,19 +92,24 @@ func TestE2eHome8LogStays(t *testing.T) {
 			journey.requireSettingsStay(ctx, network, before.GetVersion()+1)
 		}
 
+		expected := []*caseNetwork{}
 		for _, network := range journey.networks {
 			laptop := network.Owner()
+			closing.Screens().Showed("laptop", userHome8FilePath,
+				requireUserHomeDowngradeRead(ctx, t, network.repo, userHome8FilePath, network.text, network.ack, laptop.Sidecar().Identity().SidecarId))
 			files := []*caseRepoFile{{repo: network.repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}}}
 			if network == ada {
 				files = append(files, &caseRepoFile{repo: ada.repo, path: path, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(text)}}})
 			}
-			closing.expect(&caseNetwork{
+			expected = append(expected, &caseNetwork{
 				network: network.T3Network, client: laptop.Follower().Client(),
 				deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop"},
 				files:       files,
 				statements:  []string{"repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop"},
 			})
 		}
+		privacy.Check(ctx, t)
+		closing.expect(expected...)
 		closing.finish(ctx, t)
 	})
 }
