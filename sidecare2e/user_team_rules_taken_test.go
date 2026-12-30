@@ -33,7 +33,7 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 		defer cancel()
 		acme := newUserNetTeam(ctx, t, world, closing, "acme")
 		ana := acme.owner(ctx, t, "ana")
-		acme.join(ctx, t, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		ben := acme.join(ctx, t, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		office := ana.computer(ctx, t, "office")
 		const before, opened = 8080, 5432
 		reach := func(port int) string {
@@ -43,12 +43,31 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 
 		// 1. The computer is off. Ana opens the port, and changes the rules twice more. A chaos run loses api's answer to one.
 		office.Stop()
+		desk := acme.desk().Follower().Client()
+		known := desk.Pin().GetVersion()
 		disturbed := run.Disturb(t, world.World, 0, 1, userLostConfigBase())
 		wide := userNetPolicy(t, false, []string{reach(before), reach(opened)})
 		for range 3 {
 			acme.savePolicy(ctx, t, wide)
 		}
 		disturbed()
+		// A saved policy keeps the fold of the base before it, and the log goes back to there (§7.9's retention row). A day on
+		// an admin's device folds through its end.
+		folded, err := desk.ConfirmedWriter().PublishBase(ctx, true)
+		if err != nil {
+			t.Fatalf("fold the Team's log: %v", err)
+		}
+		hearUserNetLog(ctx, t, closing, desk)
+		// the phones are on, and hold all of it before it is shortened
+		for name, person := range map[string]*userNetPerson{"ana": ana, "ben": ben} {
+			follower, err := person.Phone.app.Core().ConfigFollower().WaitStanding(ctx)
+			if err != nil {
+				t.Fatalf("%s's phone follows the Team's log: %v", name, err)
+			}
+			if _, err := follower.WaitFor(ctx, folded.GetVersion()); err != nil {
+				t.Fatalf("%s's phone reads the rules: %v", name, err)
+			}
+		}
 		// the taskworker's pass of a month later leaves the log from the base before the newest on
 		sequencer, err := model.CurrentWorkerConfigLogSequencer()
 		if err != nil {
@@ -59,10 +78,13 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 		if err != nil || kept.DeletedCount == 0 {
 			t.Fatalf("shorten the log: %+v, %v", kept, err)
 		}
+		if kept.Point <= known+1 {
+			t.Fatalf("the log goes back to %d, and the computer that is off knows it through %d", kept.Point, known)
+		}
 
 		// 2. The computer is on again, and its app says what it took.
 		office.Start(ctx, t)
-		office.AwaitConfig(ctx, t, acme.desk().Follower().Client().Pin().GetVersion())
+		office.AwaitConfig(ctx, t, desk.Pin().GetVersion())
 		// Her apps are signed in to her account, each through an api of its own, as every page of them asks: to anybody else
 		// they show nothing. The space of her phone has its client's token alone.
 		account := userSdkAccountApi(ctx, t, ana.Phone.space, ana.Phone.root)
@@ -74,6 +96,10 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 			snapshot := page.GetSnapshot()
 			if taken = snapshot.Taken; taken == nil {
 				return "", fmt.Errorf("the page says nothing of them, read as %+v", snapshot.Read)
+			}
+			if !taken.Compared {
+				// the computer compares them just after they are in force, and an open page reads again only a minute later
+				page.Refresh()
 			}
 			text, err := json.Marshal(taken)
 			return string(text), err
