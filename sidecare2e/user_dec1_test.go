@@ -392,9 +392,6 @@ func TestE2eUserDec1(t *testing.T) {
 		home.write(ctx, t)
 		work.write(ctx, t)
 
-		// the phone is signed in to the network whose keychain it loses
-		keepUserSdkSignIn(t, home.userSdkPhone)
-
 		// 1. Nothing is lost while the network opens, and nothing says so while the phone is locked.
 		home.refuseStartOver(ctx, t, true, sdk.SidecarCodeStartOverNothingLost)
 		home.read(ctx, t)
