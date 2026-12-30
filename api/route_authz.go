@@ -106,6 +106,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
 	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
+	"GET /skills/pack":                              routeAccessPublic, // the skill library's signed statement, the same for every caller
 	"GET /competition/v2/rounds/([^/]+)/result":     routeAccessPublic,
 	"GET /competition/v2/rounds/([^/]+)/decisions":  routeAccessPublic,
 	"GET /stats/last-90":                            routeAccessPublic,
@@ -211,6 +212,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
+	"POST /bash/missing-commands":                   routeAccessPublic,   // names on a public list and counts, from nobody we could name
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
 	"POST /team-launch/notice":                      routeAccessNetwork,  // the account administrator alone, checked again at commit
 	"POST /preferences/confirm-email":               routeAccessPublic,   // the product-updates email's confirmation link; the token is the proof
@@ -663,7 +665,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /names/case-act":            routeAccessPublic,
 }
 
-// The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
+// The routes that read no credential at all: public routes answering every caller alike, in front of
 // which no gate reads a bearer, so a token sent there is never decoded, verified or counted, and the route learns an
 // address and never a member. The strict_exp, forwarding client and lag.dev guest gates, which every other public
 // route keeps, refuse a credential only after reading it, so these routes go without them; being public, they carry
@@ -672,13 +674,17 @@ var routeAccessByRoute = map[string]routeAccess{
 // the public class. DESIGN-COMPUTE §14.3's model routes (CO-49): "no token, so the api learns a file and an address
 // but never a member" (§6.5). GET /hello is the one connect's client strategy asks, with the bearer of the request it
 // goes beside, to learn that api answers: refused, each of a sidecar's requests was one more refusal on the count that
-// watches for a sidecar's token where it has no business (HOME-10).
+// watches for a sidecar's token where it has no business (HOME-10). GET /skills/pack names the files that a device then
+// takes by the model routes (DESIGN-COMPUTE §60.4), so it too never says who asks. POST /bash/missing-commands takes a
+// report that says nothing of who sends it, so that a token sent with one by mistake doesn't either (§61.4, CO-235).
 var credentialUnreadRoutes = map[string]bool{
 	"GET /hello":                                  true,
+	"GET /skills/pack":                            true,
 	"GET /compute/models/([^/]+)/index":           true,
 	"HEAD /compute/models/([^/]+)/index":          true,
 	"GET /compute/models/([^/]+)/chunks/([^/]+)":  true,
 	"HEAD /compute/models/([^/]+)/chunks/([^/]+)": true,
+	"POST /bash/missing-commands":                 true,
 }
 
 // The only routes a lag.dev guest's client token is accepted on

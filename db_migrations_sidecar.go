@@ -58,6 +58,7 @@ const (
 	sidecarMemberSuspensionMigrationId        = "sidecar_member_suspension"
 	sidecarPlanEndMigrationId                 = "sidecar_plan_end"
 	sidecarPlanEndNoticeMigrationId           = "sidecar_plan_end_notice"
+	missingCommandMigrationId                 = "sidecar_missing_command"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -98,6 +99,7 @@ var (
 	sidecarMemberSuspensionLinked        = sidecarGroupLinked(sidecarMemberSuspensionMigrationId)
 	sidecarPlanEndLinked                 = sidecarGroupLinked(sidecarPlanEndMigrationId)
 	sidecarPlanEndNoticeLinked           = sidecarGroupLinked(sidecarPlanEndNoticeMigrationId)
+	missingCommandLinked                 = sidecarGroupLinked(missingCommandMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -195,6 +197,17 @@ func SidecarPlanEndNoticeLinked() bool {
 // The marker follows both tables, or is zero in an unlinked binary.
 func SidecarPlanEndNoticeMigrationVersion() int {
 	return CodeMigrationVersion(sidecarPlanEndNoticeMigrationId)
+}
+
+// Whether this binary links missing_command_tally, the daily counts of the commands `ur bash` didn't have
+// (model/missing_command_model.go). Nothing may read or write it, and no report is taken, while it is false.
+func MissingCommandLinked() bool {
+	return missingCommandLinked()
+}
+
+// The marker follows the table, or is zero in an unlinked binary.
+func MissingCommandMigrationVersion() int {
+	return CodeMigrationVersion(missingCommandMigrationId)
 }
 
 // The marker follows both columns, or is zero in an unlinked binary.
