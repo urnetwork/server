@@ -279,6 +279,10 @@ type ContractHorizonSettings struct {
 	// control sets no horizon. Values below ContractHorizonFloor count as
 	// ContractHorizonFloor.
 	Horizon time.Duration
+	// Whether a deleted contract leaves a copy of its usage although every SN
+	// epoch that could read it is recorded (contract_usage_final.go), while
+	// the control does not say. False: such a copy has no reader.
+	KeepFinalUsage bool
 	// The longest horizon the control can set, with
 	// ContractHorizonControlFieldPastPublished; without that field it is
 	// ContractHorizonPublished. Never below Horizon.
@@ -473,11 +477,14 @@ const contractHorizonControlKey = "{contract_horizon}control"
 //     (MaxWorkers). `maxRowsPerSecond` is their total, and `batchSize` bounds
 //     each one's batches. A change applies from the next run: a worker that
 //     reads a new count ends the run, and the next run splits the pass anew
-//     (contract_horizon_reaper_workers.go). 1 is the single pass of before.
+//     (contract_horizon_reaper_workers.go). 1 is the single pass of before;
+//   - `finalUsage`: drop or keep (contract_usage_final.go). keep copies every
+//     credit-bearing contract to the usage archive as it is deleted; drop
+//     copies only those an epoch not yet recorded can still read.
 //
 // A field that does not parse narrows as far as it can: mode off, rate zero
 // (which is off), the minimum batch size, the code's horizon, the zero-byte
-// pass off, one worker.
+// pass off, one worker, copies kept.
 const (
 	ContractHorizonControlFieldMode             = "mode"
 	ContractHorizonControlFieldMaxRowsPerSecond = "maxRowsPerSecond"
@@ -485,6 +492,7 @@ const (
 	ContractHorizonControlFieldHorizonDays      = "horizonDays"
 	ContractHorizonControlFieldPastPublished    = "horizonPastPublished"
 	ContractHorizonControlFieldWorkers          = "workers"
+	ContractHorizonControlFieldFinalUsage       = "finalUsage"
 )
 
 // The one value of ContractHorizonControlFieldPastPublished that admits a
@@ -510,6 +518,9 @@ type ContractHorizonControl struct {
 	ZeroByteHorizon time.Duration
 	// Workers of the horizon's pass, at least 1.
 	Workers int
+	// A deleted contract leaves a copy of its usage although every epoch that
+	// could read it is recorded.
+	KeepFinalUsage bool
 }
 
 // The control the fields narrow the settings to. Pure: fields is the control
@@ -522,6 +533,7 @@ func NarrowContractHorizonControl(fields map[string]string, settings *ContractHo
 		BatchSize:        max(settings.MinBatchSize, settings.BatchSize),
 		Horizon:          settings.horizon(),
 		Workers:          settings.boundWorkers(settings.Workers),
+		KeepFinalUsage:   contractHorizonKeepsFinalUsage(fields, settings),
 	}
 	if value, ok := fields[ContractHorizonControlFieldWorkers]; ok {
 		workers, err := strconv.Atoi(strings.TrimSpace(value))
@@ -797,8 +809,11 @@ type ContractHorizonReport struct {
 	Eligible int64
 	// Rows deleted, by table.
 	Deleted map[string]int64
-	// Credit-bearing contracts deleted, each archived by the capture trigger.
-	Archived int64
+	// Credit-bearing contracts deleted, each archived by the capture trigger,
+	// and those it left no copy of because their usage is final
+	// (contract_usage_final.go).
+	Archived   int64
+	FinalUsage int64
 	// Contracts kept, by reason.
 	Protected map[string]int64
 	// The pass reached the horizon.
@@ -869,6 +884,7 @@ func (self *ContractHorizonReport) add(batch *contractHorizonBatch) {
 	self.Scanned += batch.scanned
 	self.Eligible += int64(len(batch.eligibleIds))
 	self.Archived += batch.archived
+	self.FinalUsage += batch.finalUsage
 	for table, count := range batch.deleted {
 		self.Deleted[table] += count
 	}
@@ -882,6 +898,10 @@ var (
 		Name: "urnetwork_contract_horizon_deleted_rows_total",
 		Help: "Rows the contract horizon reaper deleted, by table",
 	}, []string{"table"})
+	contractHorizonFinalUsageCounter = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "urnetwork_contract_horizon_final_usage_contracts_total",
+		Help: "Credit-bearing contracts the contract horizon reaper deleted without a copy of their usage, because every SN epoch that could read it is recorded",
+	})
 	contractHorizonArchivedCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "urnetwork_contract_horizon_archived_contracts_total",
 		Help: "Contracts the contract horizon reaper deleted whose usage the capture trigger archived to st_provider_usage_archive: credit-bearing ones, except an exactly zero-byte snapshot (owner 2026-12-17)",
@@ -959,6 +979,7 @@ func init() {
 	prometheus.MustRegister(
 		contractHorizonDeletedRowsCounter,
 		contractHorizonArchivedCounter,
+		contractHorizonFinalUsageCounter,
 		contractHorizonScannedCounter,
 		contractHorizonEligibleCounter,
 		contractHorizonProtectedCounter,
@@ -1050,7 +1071,7 @@ func RemoveContractsPastHorizon(
 				workerScanned[i] = worker.Scanned
 			}
 			glog.Infof(
-				"[contract_horizon]run mode=%s stop=%s workers=%d worker_stops=%v worker_scanned=%v batches=%d scanned=%d eligible=%d deleted=%v archived=%d protected=%v caught_up=%t horizon_days=%g horizon=%s sn_floor=%s pass_start=%s pass_skipped=%v zero_byte_mode=%s zero_byte_horizon_days=%g zero_byte_batches=%d zero_byte_scanned=%d zero_byte_eligible=%d zero_byte_deleted=%v zero_byte_archived=%d zero_byte_kept=%v zero_byte_caught_up=%t\n",
+				"[contract_horizon]run mode=%s stop=%s workers=%d worker_stops=%v worker_scanned=%v batches=%d scanned=%d eligible=%d deleted=%v archived=%d final_usage=%d protected=%v caught_up=%t horizon_days=%g horizon=%s sn_floor=%s pass_start=%s pass_skipped=%v zero_byte_mode=%s zero_byte_horizon_days=%g zero_byte_batches=%d zero_byte_scanned=%d zero_byte_eligible=%d zero_byte_deleted=%v zero_byte_archived=%d zero_byte_kept=%v zero_byte_caught_up=%t\n",
 				report.Mode,
 				report.Stop,
 				len(report.Workers),
@@ -1061,6 +1082,7 @@ func RemoveContractsPastHorizon(
 				report.Eligible,
 				report.Deleted,
 				report.Archived,
+				report.FinalUsage,
 				report.Protected,
 				report.CaughtUp,
 				reaper.horizon.Hours()/24,
@@ -1251,6 +1273,9 @@ type contractHorizonReaper struct {
 	// The SN epochs' floor the horizon was held to, as the last control read
 	// found it (readContractHorizonSnFloor); nil for none.
 	snFloor *time.Time
+	// The time a batch names as final, nil to copy every credit-bearing
+	// contract (contract_usage_final.go).
+	usageFinalTime *time.Time
 	// A batch reads only ids below this: the floor of the horizon less
 	// CloseSettleTime.
 	windowId server.Id
@@ -1299,6 +1324,7 @@ func (self *contractHorizonReaper) observe(batch *contractHorizonBatch, mode Con
 		contractHorizonDeletedRowsCounter.WithLabelValues(table).Add(float64(count))
 	}
 	contractHorizonArchivedCounter.Add(float64(batch.archived))
+	contractHorizonFinalUsageCounter.Add(float64(batch.finalUsage))
 }
 
 // The next batch deletes the contracts minted and closed more than horizon
@@ -1325,6 +1351,7 @@ type contractHorizonBatch struct {
 	protected   map[string]int64
 	deleted     map[string]int64
 	archived    int64
+	finalUsage  int64
 }
 
 // The next contract ids after start and below the window, in id order, at
@@ -1500,15 +1527,29 @@ const contractHorizonDeleteDependentsSql = `
 `
 
 // Deletes the eligible contracts, and counts those the capture trigger
-// archives: a credit-bearing one, unless its snapshot is exactly zero-byte
-// (the capture's own condition, server.ProviderUsageArchiveKeepsSql).
+// archives: a credit-bearing one, unless its snapshot is exactly zero-byte or
+// its usage is final (the capture's own condition,
+// server.ProviderUsageArchiveCopiesSql).
 var contractHorizonDeleteContractsSql = `
 	WITH deleted AS (
 		DELETE FROM transfer_contract
 		WHERE contract_id = ANY($1::uuid[])
-		RETURNING ` + server.ProviderUsageArchiveKeepsSql("transfer_contract") + ` AS archived
+		RETURNING ` + server.ProviderUsageArchiveCopiesSql("transfer_contract") + ` AS archived
 	)
 	SELECT count(*), count(*) FILTER (WHERE archived) FROM deleted
+`
+
+// As contractHorizonDeleteContractsSql, and counts beside them the
+// credit-bearing contracts that left no copy because their usage is final.
+var contractHorizonDeleteFinalContractsSql = `
+	WITH deleted AS (
+		DELETE FROM transfer_contract
+		WHERE contract_id = ANY($1::uuid[])
+		RETURNING
+			` + server.ProviderUsageArchiveKeepsSql("transfer_contract") + ` AS credits,
+			` + server.ProviderUsageArchiveCopiesSql("transfer_contract") + ` AS archived
+	)
+	SELECT count(*), count(*) FILTER (WHERE archived), count(*) FILTER (WHERE credits AND NOT archived) FROM deleted
 `
 
 var errContractHorizonDeleteChanged = errors.New("contract horizon reaper deleted a different number of contracts than it locked")
@@ -1632,10 +1673,12 @@ func (self *contractHorizonReaper) removeBatch(
 				&sweepCount,
 				&extenderCount,
 			))
+			setContractUsageFinalInTx(ctx, tx, self.usageFinalTime)
 			var contractCount int64
-			server.Raise(tx.QueryRow(ctx, contractHorizonDeleteContractsSql, batch.eligibleIds).Scan(
+			server.Raise(tx.QueryRow(ctx, contractHorizonDeleteFinalContractsSql, batch.eligibleIds).Scan(
 				&contractCount,
 				&batch.archived,
+				&batch.finalUsage,
 			))
 			if contractCount != int64(len(batch.eligibleIds)) {
 				// every eligible contract is locked by this transaction

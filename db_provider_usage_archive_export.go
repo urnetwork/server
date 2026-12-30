@@ -66,13 +66,24 @@
 // leaf whose digest matched the copy and whose row count still equals it
 // holds exactly the copy's rows.
 //
+// # The final mode
+//
+// Since a contract whose usage is final leaves no copy
+// (db_provider_usage_final.go), a week holds only what an epoch recorded late
+// still needed. In the mode `final` such a week drops as soon as its usage is
+// final too, at providerUsageArchiveFinalCloseAge at the earliest, without a
+// copy off the primary: the same floors, brake and fence, and no ledger row.
+// It goes with the reaper's `finalUsage` drop: while that keeps copies, the
+// reaper still archives contracts of a week dropped here, into the DEFAULT
+// partition. It cannot be undone.
+//
 // # The control
 //
 // The Redis hash `{usage_archive_export}control`, read once per retention
 // run, before any transaction, and carried in the run's context
 // (WithProviderUsageArchiveExportControl), so no Redis read happens while a
 // drop holds its locks. Its fields, all optional:
-//   - `mode`: on, dry_run or off. Absent, or any other value, is off: a
+//   - `mode`: on, final, dry_run or off. Absent, or any other value, is off: a
 //     deploy drops nothing early until an operator sets it.
 //   - `closeTimeFloor`: the floor, as YYYY-MM-DD or RFC 3339, or `rolling`
 //     for none: the floor in force then rolls usagearchive.MinCloseAge (25
@@ -151,6 +162,13 @@ func ProviderUsageArchiveExportLedgerMigrationVersion() int {
 	return migrationVersion(providerUsageArchiveExportLedgerMigration)
 }
 
+// The least age of a week's closes in the final mode: the longest the contract
+// horizon reaper is held for the SN epochs (model ContractHorizonSnHold), past
+// which it deletes the week's contracts whatever their epochs. What it deletes
+// later is final and leaves no copy, so usagearchive.MinCloseAge's longer age,
+// which waits for its rescans, isn't needed.
+const providerUsageArchiveFinalCloseAge = 18 * 24 * time.Hour
+
 const providerUsageArchiveExportControlKey = "{usage_archive_export}control"
 
 const (
@@ -173,6 +191,9 @@ const (
 	ProviderUsageArchiveExportModeDryRun ProviderUsageArchiveExportMode = 1
 	// eligible, verified weeks drop
 	ProviderUsageArchiveExportModeOn ProviderUsageArchiveExportMode = 2
+	// eligible weeks drop once their usage is final, with or without a copy
+	// off the primary: nothing reads them
+	ProviderUsageArchiveExportModeFinal ProviderUsageArchiveExportMode = 3
 )
 
 func (self ProviderUsageArchiveExportMode) String() string {
@@ -181,6 +202,8 @@ func (self ProviderUsageArchiveExportMode) String() string {
 		return "dry_run"
 	case ProviderUsageArchiveExportModeOn:
 		return "on"
+	case ProviderUsageArchiveExportModeFinal:
+		return "final"
 	default:
 		return "off"
 	}
@@ -244,6 +267,8 @@ func NarrowProviderUsageArchiveExportControl(fields map[string]string, settings 
 		control.Mode = ProviderUsageArchiveExportModeOn
 	case "dry_run":
 		control.Mode = ProviderUsageArchiveExportModeDryRun
+	case "final":
+		control.Mode = ProviderUsageArchiveExportModeFinal
 	}
 	if value, ok := fields[ProviderUsageArchiveExportControlFieldCloseTimeFloor]; ok {
 		floor, err := parseProviderUsageArchiveExportFloor(value)
@@ -276,9 +301,30 @@ func parseProviderUsageArchiveExportFloor(value string) (time.Time, error) {
 }
 
 // The floor in force at now, before the SN epochs hold it back (the drop
-// reads those in its own snapshot).
+// reads those in its own snapshot). In the final mode the control's date does
+// not count: only the epochs and the reaper's horizon keep a week.
 func (self *ProviderUsageArchiveExportControl) EffectiveFloor(now time.Time) time.Time {
+	if self.Mode == ProviderUsageArchiveExportModeFinal {
+		return now.Add(-self.minCloseAge())
+	}
 	return usagearchive.EffectiveCloseTimeFloor(self.CloseTimeFloor, now)
+}
+
+// The control's date as the drop's statements read it: the rolling one in the
+// final mode.
+func (self *ProviderUsageArchiveExportControl) closeTimeFloor() time.Time {
+	if self.Mode == ProviderUsageArchiveExportModeFinal {
+		return usagearchive.RollingCloseTimeFloor
+	}
+	return self.CloseTimeFloor
+}
+
+// How long past its close every row of a week must be before the week may drop.
+func (self *ProviderUsageArchiveExportControl) minCloseAge() time.Duration {
+	if self.Mode == ProviderUsageArchiveExportModeFinal {
+		return providerUsageArchiveFinalCloseAge
+	}
+	return usagearchive.MinCloseAge
 }
 
 // The control's floor as an operator writes it: rolling, or a date.
@@ -525,7 +571,7 @@ func SnEpochCloseFloorSql() string {
 // every leaf it read: on Main each 15-minute pass counted the seven retained
 // weeks, none exported, about 6.6M block reads and 193M buffer hits a pass,
 // only to print the counts in the blockers.
-func providerUsageArchiveWeekFiguresSql(leaf string) string {
+func providerUsageArchiveWeekFiguresSql(leaf string, minCloseAge time.Duration) string {
 	quoted := "public." + quoteIdentifier(leaf)
 	return fmt.Sprintf(`
 		WITH sn AS (
@@ -558,7 +604,7 @@ func providerUsageArchiveWeekFiguresSql(leaf string) string {
 			coalesce(clock.floor = clock.sn_floor, false)
 		FROM figures
 		CROSS JOIN clock
-	`, quoted, int64(usagearchive.MinCloseAge/time.Second), int64(providerUsageArchiveRetention/time.Second), providerUsageArchiveSnFloorSql)
+	`, quoted, int64(minCloseAge/time.Second), int64(providerUsageArchiveRetention/time.Second), providerUsageArchiveSnFloorSql)
 }
 
 // The leaf's row count and the ledger's newest verified export of the week
@@ -629,16 +675,16 @@ func (self *providerUsageArchiveWeekFigures) floorText() string {
 // after them is a third: a row archived in between reaches the count and the
 // digest but not the close times. The drop's transaction reads both again
 // after the detach, when no row can reach the leaf, and that read decides.
-func readProviderUsageArchiveWeekFigures(ctx context.Context, conn PgQuerier, r PartitionRange, floor time.Time) (*providerUsageArchiveWeekFigures, error) {
+func readProviderUsageArchiveWeekFigures(ctx context.Context, conn PgQuerier, r PartitionRange, control *ProviderUsageArchiveExportControl) (*providerUsageArchiveWeekFigures, error) {
 	leaf := usagearchive.LeafOfWeek(r.Lower)
 	lower := ContractIdFloor(r.Lower).String()
 	upper := ContractIdFloor(r.Upper).String()
 	figures := &providerUsageArchiveWeekFigures{}
 	err := conn.QueryRow(
 		ctx,
-		providerUsageArchiveWeekFiguresSql(leaf),
+		providerUsageArchiveWeekFiguresSql(leaf, control.minCloseAge()),
 		r.Upper.UTC().Format(partitionTimestampLayout),
-		floor.UTC().Format(partitionTimestampLayout),
+		control.closeTimeFloor().UTC().Format(partitionTimestampLayout),
 		leaf,
 		lower,
 		upper,
@@ -650,7 +696,7 @@ func readProviderUsageArchiveWeekFigures(ctx context.Context, conn PgQuerier, r 
 	if err != nil {
 		return nil, err
 	}
-	if !figures.needsCount() {
+	if control.Mode == ProviderUsageArchiveExportModeFinal || !figures.needsCount() {
 		return figures, nil
 	}
 	err = conn.QueryRow(
@@ -688,7 +734,7 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 	if !inDrop && !control.weeksLeft() && NowUtc().Before(r.Upper.Add(providerUsageArchiveRetention)) {
 		return fmt.Sprintf("the export brake's %d weeks this pass are used", control.MaxWeeksPerPass)
 	}
-	figures, err := readProviderUsageArchiveWeekFigures(ctx, conn, r, control.CloseTimeFloor)
+	figures, err := readProviderUsageArchiveWeekFigures(ctx, conn, r, control)
 	if err != nil {
 		return fmt.Sprintf("the week's figures: %s", err)
 	}
@@ -702,6 +748,8 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 		return "a row has no close time"
 	case !figures.closedBefore:
 		return fmt.Sprintf("a row closed at %s, not before the close time floor %s", figures.maxClose, figures.floorText())
+	case control.Mode == ProviderUsageArchiveExportModeFinal:
+		return providerUsageArchiveFinalWeekBlocker(r, control, inDrop)
 	case !figures.exported:
 		// decided without counting the leaf (needsCount)
 		return "no verified export of the week is in the ledger"
@@ -765,6 +813,22 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 		return fmt.Sprintf("export %s was already used", figures.exportFile)
 	}
 	glog.Infof("[partitions]st_provider_usage_archive drops the week of %s: its %d rows are in export %s\n", r.Lower.Format(time.DateOnly), figures.rows, figures.exportFile)
+	return ""
+}
+
+// What the final mode still checks of a week whose every row is final: the
+// pass's brake, before the drop. No copy is asked for, and neither is the
+// reaper's progress: a contract of the week it deletes later is final too and
+// leaves no copy. One that a dispute closed after the floor is archived in the
+// DEFAULT partition, where an epoch still reads it.
+func providerUsageArchiveFinalWeekBlocker(r PartitionRange, control *ProviderUsageArchiveExportControl, inDrop bool) string {
+	if inDrop {
+		glog.Infof("[partitions]st_provider_usage_archive drops the week of %s: every epoch that could read it is recorded\n", r.Lower.Format(time.DateOnly))
+		return ""
+	}
+	if !control.weeksLeft() {
+		return fmt.Sprintf("the export brake's %d weeks this pass are used", control.MaxWeeksPerPass)
+	}
 	return ""
 }
 
@@ -886,7 +950,7 @@ func providerUsageArchiveLeafDigest(ctx context.Context, conn PgQuerier, leaf st
 func providerUsageArchiveExportFence(ctx context.Context, tx PgTx, r PartitionRange) {
 	keptUntil := r.Upper.Add(providerUsageArchiveRetention).Format(time.RFC3339)
 	control := providerUsageArchiveExportControlIn(ctx)
-	if control == nil || control.Mode != ProviderUsageArchiveExportModeOn {
+	if control == nil || (control.Mode != ProviderUsageArchiveExportModeOn && control.Mode != ProviderUsageArchiveExportModeFinal) {
 		panic(fmt.Errorf("archived provider usage is append-only: the week of %s is kept until %s, or until its export drops it with the usage archive export control on", r.Lower.Format(time.DateOnly), keptUntil))
 	}
 	var byFloor bool
@@ -894,11 +958,11 @@ func providerUsageArchiveExportFence(ctx context.Context, tx PgTx, r PartitionRa
 		ctx,
 		fmt.Sprintf(
 			`SELECT coalesce($1::timestamp <= least($2::timestamp, (now() AT TIME ZONE 'UTC') - interval '%d seconds', (%s)), false)`,
-			int64(usagearchive.MinCloseAge/time.Second),
+			int64(control.minCloseAge()/time.Second),
 			providerUsageArchiveSnFloorSql,
 		),
 		r.Upper.UTC().Format(partitionTimestampLayout),
-		control.CloseTimeFloor.UTC().Format(partitionTimestampLayout),
+		control.closeTimeFloor().UTC().Format(partitionTimestampLayout),
 	).Scan(&byFloor))
 	if !byFloor {
 		panic(fmt.Errorf("archived provider usage is append-only: the week of %s ends after the export's close time floor, and is kept until %s", r.Lower.Format(time.DateOnly), keptUntil))

@@ -52,7 +52,7 @@ Usage:
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
     bringyourctl db contract-origin-unlink [--mode=<mode>] [--max-rows-per-second=<n>] [--age-days=<n>] [--remove]
-    bringyourctl db contract-horizon [--mode=<mode>] [--max-rows-per-second=<n>] [--horizon-days=<n>] [--past-published] [--remove]
+    bringyourctl db contract-horizon [--mode=<mode>] [--max-rows-per-second=<n>] [--horizon-days=<n>] [--past-published] [--final-usage=<mode>] [--remove]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
@@ -332,8 +332,10 @@ Options:
                    While it is on the evidence keeps its 7-day window. With
                    db usage-archive-export, set
                    the export control's mode: on drops exported, verified
-                   weeks early, dry_run verifies them and keeps them, off
-                   drops nothing early from the next retention pass. With
+                   weeks early, dry_run verifies them and keeps them, final
+                   drops weeks no SN epoch can still read, exported or not
+                   (it can't be undone), off drops nothing early from the
+                   next retention pass. With
                    db contract-origin-unlink, set the unlink's mode: off,
                    dry_run (reads and counts, changes nothing) or on, from
                    its next batch. With db contract-horizon, the same for the
@@ -359,6 +361,10 @@ Options:
     --past-published  With db contract-horizon --horizon-days, admit more than
                    18 days, up to 91. Only after the published texts (privacy
                    policy, threat model, law enforcement page) say so.
+    --final-usage=<mode>  With db contract-horizon, whether a deleted contract
+                   leaves a copy of its usage once every SN epoch that could
+                   read it is recorded: drop leaves none, keep copies it to
+                   the usage archive.
     --age-days=<n> With db contract-origin-unlink, the window in whole days
                    (14 to 91): a contract keeps its origin until this long
                    past its creation and its close.
@@ -1319,10 +1325,15 @@ func dbContractHorizon(opts docopt.Opts) {
 	stored, err := model.GetContractHorizonControlFields(ctx, settings)
 	server.Raise(err)
 	control := model.NarrowContractHorizonControl(stored, settings)
+	finalUsage := model.ContractHorizonFinalUsageDrop
+	if control.KeepFinalUsage {
+		finalUsage = model.ContractHorizonFinalUsageKeep
+	}
 	fmt.Printf(
-		"Contract horizon control: %v, mode %s at up to %g contracts a second, horizon %d days (up to %d while an SN epoch is not yet recorded)\n",
+		"Contract horizon control: %v, mode %s at up to %g contracts a second, horizon %d days (up to %d while an SN epoch is not yet recorded), final usage %s\n",
 		stored, control.Mode, control.MaxRowsPerSecond, int64(control.Horizon/(24*time.Hour)),
 		int64(max(control.Horizon, model.ContractHorizonSnHold)/(24*time.Hour)),
+		finalUsage,
 	)
 }
 
@@ -1376,6 +1387,12 @@ func contractHorizonControlChange(opts docopt.Opts, settings *model.ContractHori
 	} else if pastPublished {
 		return nil, false, errors.New("--past-published needs --horizon-days")
 	}
+	if finalUsage, _ := opts.String("--final-usage"); finalUsage != "" {
+		if finalUsage != model.ContractHorizonFinalUsageDrop && finalUsage != model.ContractHorizonFinalUsageKeep {
+			return nil, false, fmt.Errorf("--final-usage must be %s or %s, not %q", model.ContractHorizonFinalUsageDrop, model.ContractHorizonFinalUsageKeep, finalUsage)
+		}
+		fields[model.ContractHorizonControlFieldFinalUsage] = finalUsage
+	}
 	if remove && 0 < len(fields) {
 		return nil, false, errors.New("--remove deletes the control; set fields without it")
 	}
@@ -1387,7 +1404,8 @@ func contractHorizonControlChange(opts docopt.Opts, settings *model.ContractHori
 // as stored and as the next retention pass narrows it, after setting its
 // fields with --mode, --close-time-floor and --max-weeks-per-pass, or deleting
 // it with --remove. The control only lets the retention pass drop a week
-// early that a verified export in the ledger holds exactly; its kill switch is
+// early that a verified export in the ledger holds exactly, or, with
+// --mode=final, one that no SN epoch can still read; its kill switch is
 // --mode=off (or --remove): the next pass drops nothing early. The 52-week
 // drops never read it.
 func dbUsageArchiveExport(opts docopt.Opts) {
@@ -1420,14 +1438,14 @@ func dbUsageArchiveExport(opts docopt.Opts) {
 // The export control fields and removal the options ask for. Every value is
 // checked as the retention pass narrows it (server.NarrowProviderUsageArchiveExportControl),
 // so the command refuses what the pass would read as off: a mode other than on,
-// dry_run or off, a floor that is neither YYYY-MM-DD nor rolling, and a weekly
+// final, dry_run or off, a floor that is neither YYYY-MM-DD nor rolling, and a weekly
 // brake outside 1 to the settings' most. --remove with fields is refused.
 func usageArchiveExportControlChange(opts docopt.Opts, settings *server.ProviderUsageArchiveExportSettings) (fields map[string]string, remove bool, err error) {
 	fields = map[string]string{}
 	remove, _ = opts.Bool("--remove")
 	if mode, _ := opts.String("--mode"); mode != "" {
-		if mode != "on" && mode != "dry_run" && mode != "off" {
-			return nil, false, fmt.Errorf("--mode must be on, dry_run or off, not %q", mode)
+		if mode != "on" && mode != "final" && mode != "dry_run" && mode != "off" {
+			return nil, false, fmt.Errorf("--mode must be on, final, dry_run or off, not %q", mode)
 		}
 		fields[server.ProviderUsageArchiveExportControlFieldMode] = mode
 	}

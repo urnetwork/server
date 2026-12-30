@@ -12632,6 +12632,14 @@ var migrations = []any{
 	// lock bound, beside the tables' reads and writes. The running release does
 	// not depend on it; apply it before, or with, the next deploy.
 	newSqlMigration(keyColumnStatisticsSql),
+
+	// A deleted contract leaves no copy of its usage once every SN epoch that
+	// could read it is recorded (db_provider_usage_final.go): replaces the
+	// capture's body under its name; the triggers on transfer_contract and its
+	// partitions keep calling it. A deleting transaction says what is final; the
+	// running release says nothing and keeps copying as before. CREATE OR REPLACE
+	// FUNCTION locks no table and rewrites nothing.
+	newSqlMigration(providerUsageFinalSkipSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

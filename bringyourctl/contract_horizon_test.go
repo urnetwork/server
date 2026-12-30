@@ -47,6 +47,8 @@ func TestContractHorizonCommandKeepsThePublishedHorizon(t *testing.T) {
 		{args: []string{"--horizon-days=18"}, fields: horizon("18", "no")},
 		{args: []string{"--horizon-days=19", "--past-published"}, fields: horizon("19", "yes")},
 		{args: []string{"--horizon-days=91", "--past-published"}, fields: horizon("91", "yes")},
+		{args: []string{"--final-usage=drop"}, fields: map[string]string{model.ContractHorizonControlFieldFinalUsage: "drop"}},
+		{args: []string{"--final-usage=keep"}, fields: map[string]string{model.ContractHorizonControlFieldFinalUsage: "keep"}},
 		{args: []string{"--remove"}, fields: map[string]string{}, remove: true},
 	} {
 		fields, remove, err := parse(test.args)
@@ -59,6 +61,8 @@ func TestContractHorizonCommandKeepsThePublishedHorizon(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--mode=ON"},
+		{"--final-usage=never"},
+		{"--remove", "--final-usage=keep"},
 		{"--max-rows-per-second=-1"},
 		{"--max-rows-per-second=5001"},
 		{"--horizon-days=13"},
