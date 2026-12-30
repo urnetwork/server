@@ -349,7 +349,8 @@ func TestComputePolicyCommandsRoundTrip(t *testing.T) {
 	world.clock.AdvanceTo(testComputePolicySitting.Add(7 * 24 * time.Hour))
 	changes := world.writeChanges(t, "second-changes.json", fmt.Sprintf(`{
 	  "profiles": [{"provider": "teetest", "profile": {"id": "teetest-2026.12.2", "guest_version": "test-2", "cpu": "tdx",
-	    "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s", "gpu_model": "b200", "gpu_count": 1, "expires_ms": 1830000000000,
+	    "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s", "gpu_model": "b200", "gpu_count": 1, "gpu_topology": "single",
+	    "gpu_driver_min": "595.112.13", "gpu_vbios_releases": [{"version": "97.00.AB.00.01", "release": "1.2.1"}], "expires_ms": 1830000000000,
 	    "replayed": [], "review": "listed", "review_list_sha256": "%[2]s"}}],
 	  "revoke": {"profiles": ["teetest-2026.12.1"], "chips": [], "gpu_serials": []}
 	}`, testComputePolicyMeasured("next register", 48), testComputePolicyMeasured("review list", 32)))
