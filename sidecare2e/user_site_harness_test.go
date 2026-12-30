@@ -401,6 +401,23 @@ func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, config
 	return self, ctx, pageSettings
 }
 
+// Waits for the vault that the phone files by itself, since it decides Sam's requests.
+func (self *userSite3) awaitVault(ctx context.Context, t testing.TB) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "the vault the phone made", func() (bool, error) {
+		config, err := self.Phone.app.Core().MemberHarnessConfig()
+		if err != nil {
+			return false, err
+		}
+		read, err := config.Read(ctx)
+		if err != nil || read.VaultId == (sidecar.Id{}) {
+			return false, err
+		}
+		self.vaultId = read.VaultId
+		return true, nil
+	})
+}
+
 // How many windows the devices of a journey may open to the exits.
 const siteWindowCount = 60
 

@@ -657,6 +657,11 @@ async function answer(input) {
     const front = await tab.frame.act(act);
     return {ok: true, private_input: tab.private.snapshot, refused: tab.private.refused, outcomes: tab.private.outcomes, front};
   }
+  if (input.sheet) {
+    // a sheet that something done on a screen brings, which no request of the page's waits for: the person presses on it, or looks
+    const {press} = input.sheet;
+    return {ok: true, shown: [press === undefined ? tab.frame.shown() : await tab.frame.press(press)]};
+  }
   if (input.files) return fileScreen(tab, input.files);
   // of its Worker and of those that a program runs in alone
   if (input.memory) return {memory: (await Promise.all(Array.from(tab.threads, memoryOf))).reduce((sum, byteCount) => sum + byteCount, 0)};
