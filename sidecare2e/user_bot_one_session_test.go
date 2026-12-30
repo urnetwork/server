@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -194,7 +195,8 @@ func TestE2eUserBot5OneSession(t *testing.T) {
 		methods := append(userCacheRunHarnessMethods(ben), sidecar.DaemonTeamAgentsMethods(hosted)...)
 		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben, methods...)
 		// Ben gives his computer's unlock for a link to another device, which his daemon asks (DESIGN-COMPUTE 7.10)
-		benDaemon.SetPersonUnlock(&dueHostPerson{})
+		benPerson := &dueHostPerson{}
+		benDaemon.SetPersonUnlock(benPerson)
 		whole := []string{"harness", "request", "--device=" + link.desktopId.String()}
 		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, whole...)); err == nil {
 			t.Fatalf("a script asked for Ben: %s", output)
@@ -307,11 +309,24 @@ func TestE2eUserBot5OneSession(t *testing.T) {
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 
-		// Ben sees whether that session works, and nothing more
+		// Ben's list says what he may do. It asks nobody for his computer's unlock, so it says nothing of what the session
+		// does (DESIGN-COMPUTE 7.10)
 		if said, err := askUserBot5Terminal(ctx, t, ur, "agents", "team"); err != nil || !strings.Contains(said, userBot5AgentName) ||
 			!strings.Contains(said, ref.String()) || !strings.Contains(said, "you may see whether it's working, until ") ||
-			!strings.Contains(said, "; it waits for a task") || strings.Contains(said, userBot5UnshownName) || strings.Contains(said, unshown.Id().String()) {
+			strings.Contains(said, "; it") || strings.Contains(said, userBot5UnshownName) || strings.Contains(said, unshown.Id().String()) {
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
+		}
+		if devices := benPerson.linked(); len(devices) != 0 {
+			t.Fatalf("Ben's computer asked for his unlock for %q before he used anything", devices)
+		}
+		// with that unlock he sees whether that session works, and nothing more
+		if said, err := askUserBot5Terminal(ctx, t, ur, "agents", "use", ref.String()); err != nil || !strings.Contains(said, userBot5AgentName) ||
+			!strings.Contains(said, "you may see whether it's working, until ") || !strings.Contains(said, "; it waits for a task") ||
+			strings.Contains(said, userBot5UnshownName) || strings.Contains(said, unshown.Id().String()) {
+			t.Fatalf("with Dana's yes her session tells Ben at his terminal: %v\n%s", err, said)
+		}
+		if devices := benPerson.linked(); !slices.Equal(devices, []string{link.desktopId.String()}) {
+			t.Fatalf("Ben's computer asked for his unlock for %q, not once for Dana's desktop", devices)
 		}
 		if said, err := askUserBot5Terminal(ctx, t, ur, "agents", "use", ref.String(), "Write a note."); err == nil || strings.Contains(said, "[y/N]") ||
 			!strings.Contains(said, "you can only see whether it's working") {
