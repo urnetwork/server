@@ -635,8 +635,8 @@ func (self *networkTeams) createBeside(args *CreateNetworkTeamArgs, clientSessio
 	if err := self.screen(name); err != nil {
 		return refuse(CreateNetworkTeamRefusalInvalid, err.Error())
 	}
-	// a name within the near distance of any network's is refused, as at a rename
-	if 0 < len(networkNameSearch().AroundIds(ctx, name, self.renameSettings.NearDistance)) {
+	// a name that could pass for any network's is refused, as at a rename
+	if networkNameNearAnotherNetwork(ctx, name, nil) {
 		return refuse(CreateNetworkTeamRefusalNotAvailable, renameNetworkNotAvailableMessage)
 	}
 	containsProfanity := goaway.IsProfane(name)

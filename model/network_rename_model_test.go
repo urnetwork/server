@@ -114,7 +114,8 @@ func TestRenameAllowsTwoADay(t *testing.T) {
 }
 
 // Another network's name one edit away refuses a name, before any budget is
-// spent; two edits away does not, and neither does the network's own name.
+// spent, and so does one drawn like it however many edits away; two other edits
+// away does not, and neither does the network's own name.
 func TestRenameRefusesANameOneEditFromAnotherNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -132,6 +133,7 @@ func TestRenameRefusesANameOneEditFromAnotherNetwork(t *testing.T) {
 
 		requireRenameRefused(t, renamer.rename(clientSession, &RenameNetworkArgs{NewName: "nearby-networx"}), RenameNetworkRefusalNotAvailable)
 		requireRenameRefused(t, renamer.rename(clientSession, &RenameNetworkArgs{NewName: "nearby-network"}), RenameNetworkRefusalNotAvailable)
+		requireRenameRefused(t, renamer.rename(clientSession, &RenameNetworkArgs{NewName: "n3arby-netvv0rk"}), RenameNetworkRefusalNotAvailable)
 		// refusals spent nothing: two renames still go through
 		requireRenamed(t, ctx, renamer.rename(clientSession, &RenameNetworkArgs{NewName: "nearby-netwoyz"}), networkId, "nearby-netwoyz")
 		inMemorySearch.Add(ctx, "nearby-netwoyz", networkId, 0)
@@ -157,7 +159,8 @@ func TestRenameAppliesTheLabelRules(t *testing.T) {
 
 // §12.5's reserved list and brand rule, through sidecar's ValidateDnsName
 // (DNS-M0-01): a reserved label, a reserved pattern and a brand-confusable
-// token are refused as invalid, with a sentence about the network name.
+// token are refused as invalid, with a sentence about the network name. A name
+// that reads as URnetwork's own is not available, as at network create.
 func TestRenameRefusesReservedAndBrandNames(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -166,9 +169,15 @@ func TestRenameRefusesReservedAndBrandNames(t *testing.T) {
 		renamer := testNetworkRenamer(server.NowUtc)
 		networkId, clientSession := testRenameNetwork(t, ctx, "reserved-rules-network")
 
-		for _, name := range []string{"postmaster", "main-reserved", "rules-lb", "urnetw0rk-team", "paypa1-help"} {
+		for name, code := range map[string]string{
+			"postmaster":     RenameNetworkRefusalInvalid,
+			"main-reserved":  RenameNetworkRefusalInvalid,
+			"rules-lb":       RenameNetworkRefusalInvalid,
+			"urnetw0rk-team": RenameNetworkRefusalNotAvailable,
+			"paypa1-help":    RenameNetworkRefusalInvalid,
+		} {
 			result := renamer.rename(clientSession, &RenameNetworkArgs{NewName: name})
-			requireRenameRefused(t, result, RenameNetworkRefusalInvalid)
+			requireRenameRefused(t, result, code)
 			if !strings.HasPrefix(result.Error.Message, "Network name ") {
 				t.Fatalf("%q refused with %q", name, result.Error.Message)
 			}
