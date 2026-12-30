@@ -9,8 +9,9 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,10 @@ import (
 // writes and reads as before.
 func TestE2eHome8LogStays(t *testing.T) {
 	requireUserSdkFixture(t)
+	binary := os.Getenv("UR_S5_NATIVE_BINARY")
+	if binary == "" {
+		t.Skip("set UR_S5_NATIVE_BINARY to the paired native ur binary")
+	}
 	closing := newCaseClose(t, "HOME-8", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
@@ -64,13 +69,15 @@ func TestE2eHome8LogStays(t *testing.T) {
 			journey.requireShown(ctx, network)
 			journey.requireStays(ctx, network)
 		}
-		kept := sam.Owner().Sidecar().StorageStatus().PlanEnd
-		who := "the plan ran out"
-		if kept.Chosen {
-			who = "ended by the owner"
+		if kept := sam.Owner().Sidecar().StorageStatus().PlanEnd; kept == nil || !kept.Chosen || kept.State != sidecar.QuotaPlanEndStateKept {
+			t.Errorf("Sam ended his plan himself, and his laptop has it as %+v", kept)
 		}
-		closing.Screens().Showed("laptop", "storage", fmt.Sprintf("%s, %s until %s", who, kept.State, kept.DeleteTime.UTC().Format("January 2, 2006")))
-		closing.Screens().Says("laptop", "storage", "ended by the owner, kept until "+sam.planEnd.day.UTC().Format("January 2, 2006"))
+		closing.Screens().Showed("laptop", "ur storage status", journey.storageStatus(ctx, binary, sam))
+		closing.Screens().Says("laptop", "ur storage status", "ended. URnetwork keeps what you stored until "+sam.planEnd.day.UTC().Format("Jan 2, 2006")+" (",
+			"You can still read everything. New mail and files need a plan or credit.")
+		if shown := journey.storageStatus(ctx, binary, ada); !strings.Contains(shown, "hosted") || strings.Contains(shown, "plan:") || strings.Contains(shown, "grace:") {
+			t.Errorf("Ada, for whom no day counts, reads on her laptop:\n%s", shown)
+		}
 
 		// 2. Sam reads what he has, and a new file is refused. Ada writes and reads.
 		journey.requireReadOnly(ctx, sam)
@@ -112,6 +119,24 @@ func TestE2eHome8LogStays(t *testing.T) {
 		closing.expect(expected...)
 		closing.finish(ctx, t)
 	})
+}
+
+// What `ur storage status` shows on the network's laptop: the shipped program, asking the laptop's own daemon methods.
+func (self *userHome8Journey) storageStatus(ctx context.Context, binary string, network *userHome8Network) string {
+	t := self.t
+	t.Helper()
+	cli := newUserRevokeCli(ctx, t, binary, network.Owner().Sidecar())
+	defer cli.close(t)
+	for _, method := range sidecar.DaemonStorageMethods(cli.daemon) {
+		if err := cli.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shown, err := cli.command(ctx, "storage", "status").CombinedOutput()
+	if err != nil {
+		t.Fatalf("ur storage status on %s's laptop: %v\n%s", network.Name, err, shown)
+	}
+	return string(shown)
 }
 
 // After the plan ended and before the move the network's storage stays where it is, and its laptop reads that it can go
