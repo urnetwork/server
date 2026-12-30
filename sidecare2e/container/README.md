@@ -11,7 +11,7 @@ sidecare2e/container/worker.py full    /path/to/logs --test GATE-1 --test TestE2
 sidecare2e/container/worker.py nightly /path/to/logs --plan-only
 ```
 
-The host needs Docker, Python 3.9 or later, Git and the module's Go toolchain with a filled module cache. `GO` can name a Go wrapper. Run it from a Server checkout beside the siblings its `go.mod` names. Links to them are followed.
+The host needs Docker, Python 3.9 or later, Git and the module's Go toolchain with a filled module cache. `GO` can name a Go wrapper. Run it from a Server checkout beside the siblings its `go.mod` names, and `mmm`, `localizations`, `skill` and `factury`, whose files some tests read. Links to them are followed. A file that a planned test reads and its checkout lacks ends the build with its name.
 
 - `--leg`, `--test`, `--variant` and `--seed` mean what they mean to `sidecar-e2e.sh`. Every shard gets the same seed. Repeat `--test` to replay the phases that failed.
 - `--shards` defaults to the fewest shards whose phases fit the mode's wall at their own time limits: 1 hour for `smoke`, 90 minutes for `nightly`, 4 hours for `full`. Ask for more to finish sooner.
