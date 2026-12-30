@@ -63,7 +63,10 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 		// 2. The computer is on again, and its app says what it took.
 		office.Start(ctx, t)
 		office.AwaitConfig(ctx, t, acme.desk().Follower().Client().Pin().GetVersion())
-		page := openHomeDesktop(ctx, t, office).OpenTeamRulesViewController(ana.Phone.space.GetApi())
+		// Her apps are signed in to her account, each through an api of its own, as every page of them asks: to anybody else
+		// they show nothing. The space of her phone has its client's token alone.
+		account := userSdkAccountApi(ctx, t, ana.Phone.space, ana.Phone.root)
+		page := openHomeDesktop(ctx, t, office).OpenTeamRulesViewController(account)
 		defer page.Close()
 		page.Start()
 		var taken *sdk.SidecarTeamRulesTaken
@@ -82,7 +85,7 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 		}
 
 		// Her phone saw each change.
-		phone := ana.Phone.app.OpenTeamRulesViewController(ana.Phone.space.GetApi())
+		phone := ana.Phone.app.OpenTeamRulesViewController(userSdkAccountApi(ctx, t, ana.Phone.space, ana.Phone.root))
 		defer phone.Close()
 		phone.Start()
 		userRecoveryWait(ctx, t, "the rules on Ana's phone", func() (bool, error) {
@@ -106,7 +109,7 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 		page.Close()
 		office.Stop()
 		office.Start(ctx, t)
-		again := openHomeDesktop(ctx, t, office).OpenTeamRulesViewController(ana.Phone.space.GetApi())
+		again := openHomeDesktop(ctx, t, office).OpenTeamRulesViewController(account)
 		defer again.Close()
 		again.Start()
 		gone(again, "after the next start")
