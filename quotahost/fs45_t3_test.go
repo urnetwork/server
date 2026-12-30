@@ -7,8 +7,8 @@ package quotahost
 // transfer_balance and service_debit_journal after every step. A network near empty with N relayed pairs
 // gets grants that shrink and stop at the balance, and spending stops there; the refusal marks the network
 // spent and the next contract is refused; a pair bound to a stream is granted its request with nothing
-// reserved; a contract's close journals one debit under its contract id, however its reports and its deadline
-// are replayed; and with Redis lost the grants then outstanding are forgotten, which bounds what the next
+// reserved, and its network pays what the relay carried of it; a contract's close journals one debit under
+// its contract id, however its reports and its deadline are replayed; and with Redis lost the grants then outstanding are forgotten, which bounds what the next
 // grants over-admit, each contract still debiting once.
 
 import (
@@ -175,7 +175,7 @@ func fs45T3GrantsShrinkAndStopAtTheBalance(t *testing.T, ctx context.Context) {
 		t.Fatal("a spent network was granted a contract")
 	}
 
-	// a P2P-bound pair is unaffected, on the spent network: its request granted, nothing reserved, no payer
+	// a P2P-bound pair is unaffected, on the spent network: its request granted, nothing reserved
 	bound := model.WithPairStreamBinding(ctx, network.sourceId, network.destinationId, true)
 	boundContractId, grant, err := network.reserve(bound)
 	if err != nil || grant != fs45T3Request {
@@ -184,21 +184,46 @@ func fs45T3GrantsShrinkAndStopAtTheBalance(t *testing.T, ctx context.Context) {
 	if got := network.balance().ReservedByteCount; got != int64(total) {
 		t.Fatalf("the stream-bound pair reserved: %d held", got)
 	}
+	// the network is its payer all the same, without an escrow, for what the relay carries of it
 	var payerNetworkId *server.Id
+	var hasEscrow bool
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT payer_network_id FROM transfer_contract WHERE contract_id = $1`, boundContractId).Scan(&payerNetworkId))
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT payer_network_id, EXISTS (SELECT 1 FROM transfer_escrow WHERE contract_id = $1)
+				FROM transfer_contract
+				WHERE contract_id = $1
+			`,
+			boundContractId,
+		).Scan(&payerNetworkId, &hasEscrow))
 	})
-	if payerNetworkId != nil {
-		t.Fatalf("the stream-bound pair has a payer: %s", payerNetworkId)
+	if payerNetworkId == nil || *payerNetworkId != network.networkId || hasEscrow {
+		t.Fatalf("the stream-bound pair's payer: %v, an escrow: %t", payerNetworkId, hasEscrow)
 	}
 	network.check(t)
+	// the relay carried a little of it and the rest went direct: P2P bytes never count
+	carried := model.ByteCount(800)
+	if isCounted, err := model.AddRelayCarried(ctx, network.sourceId, network.destinationId, carried); err != nil || !isCounted {
+		t.Fatalf("what the relay carried of the stream-bound pair is not counted: %t, %v", isCounted, err)
+	}
+	network.oracle.Meter(connect.Id(network.networkId), sidecar.QuotaMeterRelay, int64(carried))
+	for _, clientId := range []server.Id{network.sourceId, network.destinationId} {
+		if err := model.CloseContract(ctx, boundContractId, clientId, fs45T3Request, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	network.check(t)
+	if rowCount, byteCount := network.journaled(boundContractId); rowCount != 1 || byteCount != int64(carried) {
+		t.Fatalf("the stream-bound contract's journal: %d rows, %d bytes", rowCount, byteCount)
+	}
 
 	// every pair spends its whole grant: spending stops at the balance
 	for index, contractId := range contractIds {
 		network.closeBoth(t, contractId, grants[index])
 	}
 	network.checkSettled(t)
-	if balance := network.balance(); balance.ByteCount != int64(room-total) || balance.ByteCount < 0 || balance.ReservedByteCount != 0 {
+	if balance := network.balance(); balance.ByteCount != int64(room-total-carried) || balance.ByteCount < 0 || balance.ReservedByteCount != 0 {
 		t.Fatalf("after %d granted and spent of %d: %+v", total, room, balance)
 	}
 }
