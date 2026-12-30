@@ -260,16 +260,22 @@ type caseClose struct {
 // metrics are one too.
 var caseCloseRunning atomic.Pointer[caseClose]
 
-// The migrations of the template that a whole process's databases are copies of are off the clock of the case that needs
-// one first, which is every case where each runs in a process of its own. Its receipt says how long they took.
+// What a suite makes for itself is off the clock of the case that needs it first, and that case's receipt says how long it
+// took: the migrations of the template that a whole process's databases are copies of, which is one a case where each runs
+// in a process of its own, and the release of ur that stands for what the release's own machine makes.
 func init() {
-	aroundTemplateMigrations = func(migrate func()) {
-		if closing := caseCloseRunning.Load(); closing != nil {
-			closing.Untimed("the migrations of the process's database template", migrate)
-			return
-		}
-		migrate()
+	aroundTemplateMigrations = func(migrate func()) { caseUntimed("the migrations of the process's database template", migrate) }
+	releaseKitMake = func(work func()) { caseUntimed("a release of ur in every package", work) }
+}
+
+// Runs work off the clock of the case that is running, where one is (sidecartest's CaseClose.Untimed): what the suite makes
+// for itself, and nothing that the product does.
+func caseUntimed(what string, work func()) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Untimed(what, work)
+		return
 	}
+	work()
 }
 
 // The metrics whose name says alarm, by name and labels, with their values.
@@ -336,7 +342,8 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
-	self.recordRun()
+	// the test binary and ur have 800 MB
+	self.Untimed("the digests of the programs it runs", self.recordRun)
 	previous := caseCloseRunning.Swap(self)
 	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self

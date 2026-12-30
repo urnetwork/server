@@ -105,8 +105,18 @@ func (self *releaseKit) release(t *testing.T, version string, change func(args *
 	return self.releaseBy(t, self.pair(t, 1), nil, version, change)
 }
 
+// Runs the making of a release, which stands for what the release's own machine makes: a user case keeps it off its clock.
+var releaseKitMake = func(work func()) { work() }
+
 // The same, signed by pair and holding a ur built with it and with spare, nil for a build that pins no other.
 func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePair, spare *computetest.FakeReleasePair, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
+	t.Helper()
+	var release *computetest.FakeRelease
+	releaseKitMake(func() { release = self.make(t, pair, spare, version, change) })
+	return release
+}
+
+func (self *releaseKit) make(t *testing.T, pair *computetest.FakeReleasePair, spare *computetest.FakeReleasePair, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
 	t.Helper()
 	args := &computetest.FakeReleaseArgs{Version: version, Pair: pair, Signed: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), Files: map[string][]byte{}}
 	// which a promotion publishes, as it does no install.sh

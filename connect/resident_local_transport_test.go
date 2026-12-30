@@ -1454,8 +1454,9 @@ func TestLocalTransportWaitForIdleJoinsLinkDetach(t *testing.T) {
 		t.Error("the exchange's accounting was not final when WaitForIdle returned")
 	}
 	// the close ends the resident and the transport together, and either end
-	// may reach the link first
-	if reason := testLink.reason(t); reason != localTransportDetachResidentDone && reason != localTransportDetachTransportDone {
+	// may reach the link first. The link's owner hands its reason on after the
+	// detach WaitForIdle waited for
+	if reason := testLink.waitDetach(t, "the exchange's close"); reason != localTransportDetachResidentDone && reason != localTransportDetachTransportDone {
 		t.Errorf("detach reason = %d, want resident_done or transport_done", reason)
 	}
 	if count := violations(); count != 0 {
