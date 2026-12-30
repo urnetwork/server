@@ -62,6 +62,7 @@ func runUserScrub10BotAtUrIo(t testing.TB, run *userVariantRun, closing *caseClo
 
 	// 1. the run at ur.io shows the key
 	bot := page.NewAgent(ctx, t, "chat", "sam-reads")
+	page.OpenUnsavedWork(ctx, t, "chat")
 	self.askForNotes(ctx, t, bot, "door", siteRedactAsk, siteWaitingTurns("door", siteRedactAnswered+siteRedactDoor)...)
 	self.readAtUrIo(ctx, t, bot, 2, siteDialogRevised, func() int { return len(notes.taken()) })
 	page.AwaitSaid(ctx, t, "chat", bot, siteRedactAnswered+siteRedactDoor)
