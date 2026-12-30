@@ -3,6 +3,18 @@
   "support": false,
   "engines": [
     {
+      "platform": "darwin/amd64",
+      "version": "v0.0.1",
+      "libraries": [
+        {
+          "name": "libengine-computetest-darwin-amd64.bin",
+          "url": "https://models.example/computetest/libengine-computetest-darwin-amd64.bin",
+          "sha256": "af158bcbc6556722a6c91deb2cbf8fe4a4ba82f3efe832eb8c7084a9f7c6c3f2",
+          "byte_count": 1048576
+        }
+      ]
+    },
+    {
       "platform": "darwin/arm64",
       "version": "v0.0.1",
       "libraries": [
@@ -51,12 +63,29 @@
       ]
     },
     {
+      "platform": "windows/arm64",
+      "version": "v0.0.1",
+      "libraries": [
+        {
+          "name": "libengine-computetest-windows-arm64.bin",
+          "url": "https://models.example/computetest/libengine-computetest-windows-arm64.bin",
+          "sha256": "f20aa3df50fd0d6655522ceaef77cc2c26bc56b26048c7c30cfec4f3fde95233",
+          "byte_count": 1048576
+        }
+      ]
+    },
+    {
       "platform": "ios/arm64",
       "version": "v0.0.1",
       "libraries": null
     },
     {
       "platform": "android/arm64",
+      "version": "v0.0.1",
+      "libraries": null
+    },
+    {
+      "platform": "android/amd64",
       "version": "v0.0.1",
       "libraries": null
     }
