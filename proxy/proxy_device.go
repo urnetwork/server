@@ -29,6 +29,7 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		CheckProxyDeviceIdleTimeout:    1 * time.Minute,
 		SequenceBufferSize:             2048,
 		DeviceMemoryTargetByteCount:    proxyDeviceMemoryTargetByteCountFromConfig(),
+		SpeedRuns:                      DefaultSpeedRunSettings(),
 		HostedMintConcurrency:          defaultHostedMintConcurrency,
 		HostedContractConcurrency:      proxyHostedContractConcurrencyFromConfig(),
 		HostedEvaluationPoolMultiple:   defaultHostedEvaluationPoolMultiple,
@@ -156,7 +157,9 @@ type ProxyDeviceManagerSettings struct {
 	// expired credentials. Nonpositive disables new cache entries.
 	ProxyLockCacheMaxEntries int
 	// Holds failed construction back so repeated opens do not repeat durable
-	// setup. Nonpositive disables the cooldown; waiters still share each result.
+	// setup. A construction that found the proxy gone is held for
+	// ProxyLockCacheTtl if that is longer. Nonpositive disables the cooldown;
+	// waiters still share each result.
 	DeviceCreationRetryTimeout time.Duration
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
@@ -174,6 +177,9 @@ type ProxyDeviceManagerSettings struct {
 	// devices closed idle without carrying user traffic
 	// (proxy_device_unused_reopen.go). The zero value holds none.
 	UnusedReopen UnusedReopenSettings
+	// The speed test runs the devices of this manager may do
+	// (proxy_device_speed_limit.go). The zero value bounds none.
+	SpeedRuns SpeedRunSettings
 	// HostedMintConcurrency bounds the derived-client registrations in flight
 	// across every device of this manager; past it a registration is refused
 	// as a rate limit (see localclient.MintAdmission). Nonpositive is unbounded.
@@ -301,6 +307,9 @@ type ProxyDeviceManager struct {
 	// Each proxy's hosted session, reused by its next device
 	// (hosted_session_reuse.go).
 	hostedSessions *hostedSessionCache
+	// The speed test runs of this manager's devices
+	// (proxy_device_speed_limit.go).
+	speedRuns *speedRuns
 	// One registration bound shared by every device this manager opens.
 	mintAdmission *localclient.MintAdmission
 	// One contract creation bound shared by every device this manager opens.
@@ -406,6 +415,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		),
 		hostedSessions:         newHostedSessionCache(),
 		unusedReopens:          newUnusedReopens(settings.UnusedReopen),
+		speedRuns:              newSpeedRuns(settings.SpeedRuns),
 		mintAdmission:          localclient.NewMintAdmission(settings.HostedMintConcurrency),
 		contractAdmission:      localclient.NewContractAdmission(settings.HostedContractConcurrency),
 		schedulerPauseDetector: connect.NewSchedulerPauseDetector(cancelCtx),
@@ -831,10 +841,22 @@ func (self *ProxyDeviceManager) creationCooldown(proxyId server.Id) error {
 	return nil
 }
 
-// Holds the proxy id's next device creation back for the cooldown.
+// Whether the proxy id's last device creation, moments ago, found the proxy
+// gone (proxy_gone.go).
+func (self *ProxyDeviceManager) proxyFoundGone(proxyId server.Id) bool {
+	return proxyDeviceGone(self.creationCooldown(proxyId))
+}
+
+// Holds the proxy id's next device creation back for the cooldown. A proxy
+// that is gone stays gone, so that verdict is held for as long as the caller
+// check remembers an id without a configuration.
 func (self *ProxyDeviceManager) holdCreation(proxyId server.Id, err error) {
 	if self.settings.DeviceCreationRetryTimeout <= 0 {
 		return
+	}
+	retryTimeout := self.settings.DeviceCreationRetryTimeout
+	if proxyDeviceGone(err) {
+		retryTimeout = max(retryTimeout, self.settings.ProxyLockCacheTtl)
 	}
 	self.creationFailureLock.Lock()
 	defer self.creationFailureLock.Unlock()
@@ -849,7 +871,7 @@ func (self *ProxyDeviceManager) holdCreation(proxyId server.Id, err error) {
 	}
 	self.creationFailures[proxyId] = deviceCreationFailure{
 		err:        err,
-		retryAfter: now.Add(self.settings.DeviceCreationRetryTimeout),
+		retryAfter: now.Add(retryTimeout),
 	}
 }
 
@@ -885,6 +907,7 @@ func (self *ProxyDeviceManager) proxyDeviceSettings() *ProxyDeviceSettings {
 	settings.PlatformPlacement = self.settings.PlatformPlacement
 	settings.windowIdentityGate = self.windowIdentityGate
 	settings.hostedSessions = self.hostedSessions
+	settings.speedRuns = self.speedRuns
 	settings.mintAdmission = self.mintAdmission
 	settings.contractAdmission = self.contractAdmission
 	settings.contractOriginNotifications = self.contractOriginNotifications
@@ -976,8 +999,8 @@ func (self *ProxyDeviceManager) ValidCaller(proxyId server.Id, addr netip.Addr) 
 var errCallerNotAuthorized = errors.New("Not authorized")
 
 // checkCaller is ValidCaller with the refusal's reason: errProxyDeviceNotFound
-// for a proxy id with no config, errCallerNotAuthorized for a caller outside
-// the ip lock.
+// for a proxy id with no config, or whose device's construction has just found
+// the proxy gone, errCallerNotAuthorized for a caller outside the ip lock.
 func (self *ProxyDeviceManager) checkCaller(proxyId server.Id, addr netip.Addr) error {
 	return self.checkCallerWithContext(self.ctx, proxyId, addr)
 }
@@ -988,6 +1011,14 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 	return server.HandleRequestError1(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		// a removed proxy's configuration can outlive its client. The verdict
+		// is the construction's own read of the client, never a removal
+		// notice, and a proxy created again has a new id. A client that keeps
+		// signing in is refused again and again, so only the admission
+		// outcome counts each refusal
+		if self.proxyFoundGone(proxyId) {
+			return errProxyDeviceNotFound
 		}
 		entry := self.proxyLock(ctx, proxyId)
 		if err := ctx.Err(); err != nil {
@@ -1442,6 +1473,8 @@ type ProxyDeviceSettings struct {
 	hostedSessions *hostedSessionCache
 	// the owning manager's registration bound; nil is unbounded
 	mintAdmission *localclient.MintAdmission
+	// the owning manager's speed test runs; nil bounds none
+	speedRuns *speedRuns
 	// the owning manager's contract creation bound; nil is unbounded
 	contractAdmission *localclient.ContractAdmission
 	// the owning manager's contract origin notifications; nil builds one per
@@ -1653,6 +1686,11 @@ func NewProxyDevice(
 	// discovery the device makes requires the class, set before the device
 	// exists, so its first window already draws under the lock
 	localControl.SetExitClass(proxyDeviceConfig.ExitClass)
+	// a proxy created to stay in its location: every discovery the device
+	// makes answers that location only, from its first window on
+	if initialDeviceState := proxyDeviceConfig.InitialDeviceState; initialDeviceState != nil {
+		localControl.SetStrictLocation(initialDeviceState.StrictLocation)
+	}
 	deviceLocal, err := sdk.NewPlatformDeviceLocal(
 		nil,
 		networkSpace,
@@ -1893,6 +1931,11 @@ func newProxyDeviceLocalSettings(
 	// hosted windows hand drained slots over (connect StrictWindowHandover,
 	// which apps leave off), unless proxy.yml window_strict_handover is false
 	deviceLocalSettings.StrictWindowHandover = !proxyDeviceSettings.DisableStrictWindowHandover
+	// the process bounds the speed test runs of its devices
+	// (proxy_device_speed_limit.go)
+	if speedRuns := proxyDeviceSettings.speedRuns; speedRuns != nil {
+		deviceLocalSettings.SpeedCheckGate = speedRuns.gate(proxyDeviceConfig.ProxyId)
+	}
 	// while the payer's balance refuses the device's contracts, a hosted
 	// window sends one balance probe per expansion step instead of building
 	// window clients the balance refuses, and a granted contract resumes the

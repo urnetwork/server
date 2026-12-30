@@ -617,11 +617,17 @@ func openOutboundEpisode(
 		// every earlier episode started before now
 		cooldownBefore = now
 	}
-	if !model.StartNetworkReengagement(ctx, row, cooldownBefore, now) {
-		return false
-	}
-	started := model.GetNetworkReengagement(ctx, networkId)
-	if started == nil {
+	started := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		// the episode and its first step, both or neither
+		// (openReengagementEpisode)
+		var episode int
+		episode, started = model.StartNetworkReengagementInTx(tx, ctx, row, cooldownBefore, now)
+		if started {
+			scheduleReengagementStepInTx(tx, clientSession, networkId, episode, firstStep, 0, at)
+		}
+	})
+	if !started {
 		return false
 	}
 	props := map[string]any{
@@ -644,9 +650,6 @@ func openOutboundEpisode(
 	// at the scan's own now: the waves, the band gaps and a campaign's
 	// earlier episodes are read from these
 	writeOutboundEvent(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform, now)
-	server.Tx(ctx, func(tx server.PgTx) {
-		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
-	})
 	return true
 }
 

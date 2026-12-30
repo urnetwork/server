@@ -107,7 +107,9 @@ exit "$status"
 			if marker == "" {
 				t.Fatal("unexpected generated proxy collector")
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// Only a hang guard: the collector starts some thirty processes, which
+			// takes seconds on a busy machine.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			if result, ok := results[marker]; ok {
 				command += fmt.Sprintf("\nexit %d\n", result.status)

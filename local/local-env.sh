@@ -7,8 +7,7 @@
 # named by WARP_TEST_ENV_ATTESTED_ADDRS, and refuses every dial without them
 # (test_env_dial_guard.go). Source this from the bash shell that starts the
 # process, after exporting the process's own WARP_* identity; the
-# cli/*/run-local.sh, bringyourctl/run-local.sh and
-# connect/sim-latency/run-local.sh scripts do:
+# cli/*/run-local.sh and bringyourctl/run-local.sh scripts do:
 #
 #   source "$server_dir/local/local-env.sh" || exit 1
 #

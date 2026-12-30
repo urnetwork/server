@@ -141,7 +141,6 @@ func sdkH1LiteralTunFirstSyn(t *testing.T, loseInitialSyn bool) {
 
 	settings := routeClientStrategySettings()
 	settings.EnableNormal, settings.EnableResilient = true, false
-	settings.MinNextConnectDelay, settings.MaxNextConnectDelay = 0, 0
 	settings.ConnectSettings.TlsConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}
 	settings.ConnectSettings.DialContextSettings = &clientconnect.DialContextSettings{DialContext: path.left.DialContext}
 	strategy := clientconnect.NewClientStrategy(ctx, settings)

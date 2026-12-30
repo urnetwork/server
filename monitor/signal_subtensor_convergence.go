@@ -132,6 +132,12 @@ var subtensorHelperContainers = map[string]bool{
 	"subtensor-mainnet":   true,
 }
 
+// Metrics jobs follow the container names, except the published Finney
+// archive's: it is scraped as the job of the archive it replaced.
+var subtensorMetricsJobs = map[string]string{
+	"subtensor-mainnet": "subtensor",
+}
+
 func subtensorConvergenceTargets(hosts []*host) (map[string]subtensorConvergenceTarget, error) {
 	targets := map[string]subtensorConvergenceTarget{}
 	for _, configuredHost := range hosts {
@@ -139,9 +145,11 @@ func subtensorConvergenceTargets(hosts []*host) (map[string]subtensorConvergence
 			return nil, fmt.Errorf("subtensor convergence: %s has no configured nodes", configuredHost.name)
 		}
 		for _, node := range configuredHost.subtensor.Nodes {
-			// Metrics jobs follow independently supervised container names.
 			// A semantic fallback cannot qualify a container generation.
 			job := strings.TrimSpace(node.ContainerName)
+			if metricsJob, ok := subtensorMetricsJobs[job]; ok {
+				job = metricsJob
+			}
 			if job == "" {
 				job = strings.TrimSpace(node.Name)
 			}

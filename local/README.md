@@ -117,10 +117,9 @@ to its launcher's attested endpoints for its whole run:
   The preflight checks that the vault's `pg.yml` and `redis.yml` name the
   launcher's endpoints, which does not prove that the launcher started from
   that vault ([DB tests and the test vault guard](#db-tests-and-the-test-vault-guard)).
-- The `cli/*/run-local.sh` services, `bringyourctl/run-local.sh` and
-  `connect/sim-latency/run-local.sh` (for `run`, `fleet`, `reset` and a
-  measuring `baseline`) source `local/local-env.sh` before they start the
-  process, and exit without starting it when the launcher is not up.
+- The `cli/*/run-local.sh` services and `bringyourctl/run-local.sh` source
+  `local/local-env.sh` before they start the process, and exit without starting
+  it when the launcher is not up.
 - Every `WARP_ENV=local` process, test or not, pins every PostgreSQL and Redis
   socket to those endpoints
   ([`test_env_dial_guard.go`](../test_env_dial_guard.go)). Each dial resolves
@@ -146,7 +145,7 @@ to its launcher's attested endpoints for its whole run:
   that says to start `./local/run-local.sh` and restart the process through its
   `run-local.sh` (or source `test-env.sh` for tests). That includes a process
   started directly with `go run .`, one whose `main` sets `WARP_ENV=local`
-  itself (sim-latency's defaults: a binary other than a test that starts
+  itself (a binary other than a test that starts
   without `WARP_ENV` chooses its guard at its first PostgreSQL or Redis use
   rather than at startup), and a shell that sourced an older `test-env.sh`. A
   test binary, and any process that starts with `WARP_ENV` set, chooses at
@@ -154,20 +153,16 @@ to its launcher's attested endpoints for its whole run:
   included, locks in no guard. Integration fixtures (`TestEnv`) refuse to start
   without the attestation, so DB tests run only through `./test.sh` or a
   sourced `test-env.sh`.
-- `sim-latency reset` and `run --reset` truncate tables with `CASCADE` and run
-  `FLUSHALL` on logical db 0, which sends no `SELECT`. Before either sends
-  anything, `server.RequireAttestedLocalEndpoints` checks every pool's vault
-  authority (`pg.yml`, `pg_maintenance.yml` when present, and `redis.yml`):
-  each must resolve only to attested endpoints, never an admitted test
-  listener, and none may be loopback outside the private portable root.
+- A tool that empties the local databases (`TRUNCATE ... CASCADE`, `FLUSHALL`)
+  calls `server.RequireAttestedLocalEndpoints` before it sends anything. The
+  call checks every pool's vault authority (`pg.yml`, `pg_maintenance.yml` when
+  present, and `redis.yml`): each must resolve only to attested endpoints, never
+  an admitted test listener, and none may be loopback outside the private
+  portable root.
 - Loopback is admitted only when the attestation itself is loopback, which
   only the private portable root below produces (both portable flags and
   `WARP_TEST_ENV_PORTABLE_ROOT`), with its own `127.0.0.1` authorities, and
   never on a tunnel port (`5432`, `6432`, `6379`-`6427`).
-- The sim-latency evaluator container has no launcher. Its entrypoint resolves
-  the job's own `postgres` and `redis` Compose services once, requires exactly
-  one address that is not loopback for each, and exports that attestation for
-  the migrator and the runner.
 - `WARP_ENV=local` matches in any case and with surrounding space, since a
   case-insensitive filesystem resolves `vault/Local` to `vault/local`. With
   `WARP_ENV` unset, a `WARP_VAULT_HOME` that names a local vault directory

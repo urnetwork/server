@@ -272,48 +272,6 @@ func TestVerifyRateMetersExcludeOnlySourceIp(t *testing.T) {
 	})
 }
 
-func TestVerifyEligibilityTokens(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		settings := DefaultVerifySettings() // EligibilityBurst = 2
-
-		// D26: the bucket defaults OFF (EligibilityInterval 0) — every provider
-		// always holds a token past the burst, so each validator sets its own
-		// measurement rate.
-		clientOff := server.NewId()
-		if !CheckVerifyEligibilityToken(ctx, clientOff, settings) ||
-			!SpendVerifyEligibilityToken(ctx, clientOff, settings) ||
-			!SpendVerifyEligibilityToken(ctx, clientOff, settings) ||
-			!SpendVerifyEligibilityToken(ctx, clientOff, settings) ||
-			!CheckVerifyEligibilityToken(ctx, clientOff, settings) {
-			t.Fatal("with the bucket off (interval 0) tokens never exhaust (D26)")
-		}
-
-		// a positive interval re-enables the §5.3 bucket (still configurable)
-		settings.EligibilityInterval = 60 * time.Second
-		clientId := server.NewId()
-
-		if !CheckVerifyEligibilityToken(ctx, clientId, settings) {
-			t.Fatal("unspent client must hold a token")
-		}
-		if !SpendVerifyEligibilityToken(ctx, clientId, settings) {
-			t.Fatal("spend 1/2 must succeed")
-		}
-		if !CheckVerifyEligibilityToken(ctx, clientId, settings) {
-			t.Fatal("1/2 spent must still hold")
-		}
-		if !SpendVerifyEligibilityToken(ctx, clientId, settings) {
-			t.Fatal("spend 2/2 must succeed")
-		}
-		if CheckVerifyEligibilityToken(ctx, clientId, settings) {
-			t.Fatal("burst exhausted must not hold")
-		}
-		if SpendVerifyEligibilityToken(ctx, clientId, settings) {
-			t.Fatal("spend over burst must fail")
-		}
-	})
-}
-
 // testVerifyBuildTrail builds an active trail with a seed hop and a pending
 // assignment at `assignedMs`.
 func testVerifyBuildTrail(poison bool, assignedMs uint64) *VerifyTrail {
@@ -647,11 +605,7 @@ func TestVerifyStatsRollupIdempotent(t *testing.T) {
 func TestSampleVerifyNextHop(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		settings := DefaultVerifySettings() // EligibilityBurst = 2
-		// D26: the default EligibilityInterval of 0 disables the token bucket
-		// (every provider always assignable). Force the bucket ON so this test
-		// keeps covering the §5.3 burst accounting.
-		settings.EligibilityInterval = time.Minute
+		settings := DefaultVerifySettings()
 
 		providerA, providerB := server.NewId(), server.NewId()
 		testVerifySetProvideModes(ctx, providerA)
@@ -662,29 +616,25 @@ func TestSampleVerifyNextHop(t *testing.T) {
 			t.Fatal("both providers must be eligible")
 		}
 
-		// excluding A leaves only B drawable, with n = |set| - |excluded∩set|
-		for draw := 0; draw < 2; draw++ {
+		// excluding A leaves only B drawable, with n = |set| - |excluded∩set|.
+		// Nothing limits how often one provider is drawn (§5.3, D26)
+		for draw := 0; draw < 5; draw++ {
 			nextHop, n := SampleVerifyNextHop(ctx, []server.Id{providerA}, settings)
 			if nextHop == nil || *nextHop != providerB || n != 1 {
 				t.Fatalf("draw %d = %v n=%d, want B n=1", draw, nextHop, n)
 			}
-		}
-		// B's eligibility burst (2) is spent: the sample finds no assignable hop
-		if nextHop, _ := SampleVerifyNextHop(ctx, []server.Id{providerA}, settings); nextHop != nil {
-			t.Fatalf("token-exhausted draw = %v, want nil", nextHop)
 		}
 		// excluding everyone yields n = 0
 		if nextHop, n := SampleVerifyNextHop(ctx, []server.Id{providerA, providerB}, settings); nextHop != nil || n != 0 {
 			t.Fatalf("fully excluded draw = %v n=%d", nextHop, n)
 		}
 
-		// the poison-path pad reports the set size without touching real tokens:
-		// A (never drawn above) still holds its full burst afterwards
+		// the poison-path pad reports the set size and changes no membership
 		if n := PadVerifySample(ctx, settings); n != 2 {
 			t.Fatalf("pad n = %d, want 2", n)
 		}
-		if !CheckVerifyEligibilityToken(ctx, providerA, settings) {
-			t.Fatal("pad must not spend a real provider's tokens")
+		if !testVerifyEligible(ctx, providerA) || !testVerifyEligible(ctx, providerB) {
+			t.Fatal("the pad changed the eligible set")
 		}
 	})
 }

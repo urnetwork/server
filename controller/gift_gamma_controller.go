@@ -187,6 +187,9 @@ func giftGammaIntent(
 	if !giftConfig.Enabled {
 		return giftGammaIntentError(GiftErrorCodeSalesClosed, giftSalesClosedMessage), nil
 	}
+	if refusal := gammaCodesDeviceRefusal(clientSession); refusal != nil {
+		return giftGammaIntentRefusal(refusal), nil
+	}
 	order, errCode, errMessage := giftValidatePurchase(&args.GiftPurchaseArgs, giftConfig, server.NowUtc())
 	if errMessage != "" {
 		return giftGammaIntentError(errCode, errMessage), nil

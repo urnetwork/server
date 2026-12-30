@@ -479,7 +479,16 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 	edgeAddress := edgeTun.LocalAddresses()[0]
 	edgeIP := net.IP(edgeAddress.AsSlice())
 
-	exchangeListener, err := edgeTun.ListenTCP(&net.TCPAddr{IP: edgeIP, Port: 0})
+	exchangeAddress := edgeAddress.String()
+	exchangeDialContext := edgeTun.DialContext
+	var exchangeListener net.Listener
+	if profile.PlatformSystemSockets {
+		// the exchange dials the system then
+		exchangeAddress, exchangeDialContext = "127.0.0.1", nil
+		exchangeListener, err = net.Listen("tcp4", net.JoinHostPort(exchangeAddress, "0"))
+	} else {
+		exchangeListener, err = edgeTun.ListenTCP(&net.TCPAddr{IP: edgeIP, Port: 0})
+	}
 	if err != nil {
 		network.close()
 		cancel()
@@ -487,7 +496,7 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 	}
 	exchangePort := exchangeListener.Addr().(*net.TCPAddr).Port
 	host := "perfvar-edge"
-	routes := map[string]string{host: edgeAddress.String()}
+	routes := map[string]string{host: exchangeAddress}
 	exchangeSettings := connectserver.DefaultExchangeSettings()
 	exchangeSettings.ExchangeResidentTtl = 10 * time.Second
 	exchangeSettings.EnableNetworkPeers = enableNetworkPeers
@@ -497,7 +506,7 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 	exchangeSettings.ConnectionAnnounceTimeout = 0
 	exchangeSettings.ConnectionRateLimitSettings.BurstConnectionCount = 1000
 	exchangeSettings.ConnectionTestConfig = connectserver.V0TestConfig()
-	exchangeSettings.DialContext = edgeTun.DialContext
+	exchangeSettings.DialContext = exchangeDialContext
 	exchange := connectserver.NewExchangeWithListeners(
 		environmentCtx,
 		host,
@@ -509,7 +518,8 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 		map[int]net.Listener{exchangePort: exchangeListener},
 	)
 
-	h1Listener, err := edgeTun.ListenTCP(&net.TCPAddr{IP: edgeIP, Port: 0})
+	var h1Listener net.Listener
+	h1Listener, err = edgeTun.ListenTCP(&net.TCPAddr{IP: edgeIP, Port: 0})
 	if err != nil {
 		exchange.Close()
 		network.close()
@@ -517,6 +527,17 @@ func newRouteEnvironmentWithNetworkPeersAndHandlerSettings(
 		t.Fatalf("listen route H1: %v", err)
 	}
 	h1Port := h1Listener.Addr().(*net.TCPAddr).Port
+	if profile.PlatformSystemSockets {
+		sockets := newSdkDeviceSockets()
+		if err := network.setSockets(edgeTun, sockets); err != nil {
+			h1Listener.Close()
+			exchange.Close()
+			network.close()
+			cancel()
+			t.Fatalf("note what the platform sends: %v", err)
+		}
+		h1Listener = &platformSocketListener{Listener: h1Listener, t: t, ctx: environmentCtx, sockets: sockets}
+	}
 	h3PacketConn, err := edgeTun.ListenUDP(&net.UDPAddr{IP: edgeIP, Port: 0})
 	if err != nil {
 		h1Listener.Close()
@@ -783,8 +804,6 @@ func (self *routeEnvironment) newClientNodeWithProfileAt(
 
 	strategySettings := routeClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay = 0
-	strategySettings.MaxNextConnectDelay = 0
 	edgeTrust := self.platformTrust[edgeName]
 	if edgeTrust == nil || edgeTrust.h1Roots == nil {
 		self.t.Fatalf("missing H1 roots for route edge %s", edgeName)

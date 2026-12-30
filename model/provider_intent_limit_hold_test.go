@@ -140,7 +140,7 @@ func TestProviderIntentReliabilityFloorTakesOutLimitHolds(t *testing.T) {
 		weight := validBlockCount / windowBlockCount
 		return &providerIntentEvidence{
 			PublicProvider:             true,
-			ProbeAttempted:             true,
+			ProbeAttemptCount:          1,
 			ProbePassed:                true,
 			ClientCreateTime:           now.Add(-30 * 24 * time.Hour),
 			ReliabilityWeight:          &weight,
@@ -227,8 +227,8 @@ func TestProviderIntentStatesKeepLimitHolds(t *testing.T) {
 	start := providerIntentTestStart
 	holds := providerIntentLimitHoldsTurnedAway(nil, start.Add(-7*time.Hour))
 	holds = providerIntentLimitHoldsAdmitted(holds, start.Add(-6*time.Hour))
-	qualifying := &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true}
-	failing := &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: false}
+	qualifying := &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: true}
+	failing := &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: false}
 
 	pending := newProviderIntentAttempt(start)
 	pending.LimitHolds = holds

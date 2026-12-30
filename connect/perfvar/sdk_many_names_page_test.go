@@ -71,6 +71,8 @@ const (
 	// what a download beside a page fetches, and its request
 	manyNamesPageDownloadByteCount = 5 * 1024 * 1024
 	manyNamesPageDownloadRequest   = "GET download"
+	// the request of an upload, whose data follows until its sender closes
+	manyNamesPageUploadRequest = "PUT upload"
 	// a page that has not loaded by then is given up
 	manyNamesPagePatience = 60 * time.Second
 	// What may wait for the rate of the phone's link and of an exit's, as the time
@@ -374,7 +376,8 @@ func logManyNamesPageDevice(t testing.TB, pageIndex int, page manyNamesPage, rep
 }
 
 // The document's and the files' origin: a small file for each request, or a
-// large one for a download's.
+// large one for a download's. It reads an upload to its end, and answers it if
+// its sender only ended the data and still listens.
 func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 	file := make([]byte, manyNamesPageFileByteCount)
 	for {
@@ -388,6 +391,12 @@ func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 			request := make([]byte, 64)
 			n, err := secure.Read(request)
 			if err != nil {
+				return
+			}
+			if string(request[:n]) == manyNamesPageUploadRequest {
+				if _, err := io.Copy(io.Discard, secure); err == nil {
+					_, _ = secure.Write(request[:1])
+				}
 				return
 			}
 			byteCount := len(file)
@@ -563,6 +572,11 @@ func medianAndSlowest(times []time.Duration) (median time.Duration, slowest time
 // Runs a page test on a device whose tunnel is up and whose resolver answers,
 // with the pages' origin and the TLS configuration its pages are fetched with.
 func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessConfig, accessLink linkProfile, run func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config)) {
+	runWithManyNamesPageFixtureOnLinks(t, processConfig, accessLink, accessLink, run)
+}
+
+// The same on a phone whose link differs from it and to it.
+func runWithManyNamesPageFixtureOnLinks(t *testing.T, processConfig *sdkDeviceProcessConfig, upLink linkProfile, downLink linkProfile, run func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config)) {
 	if testing.Short() {
 		t.Skip("full native page fixture requires TestEnv services")
 	}
@@ -571,8 +585,7 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 	}
 	profile := initialNetworkProfiles(7919)["clean-lan"]
 	profile.Name = "many-names-access"
-	profile.Forward = accessLink
-	profile.Reverse = profile.Forward
+	profile.Forward, profile.Reverse = upLink, downLink
 	providerProfile := initialNetworkProfiles(7927)["clean-lan"]
 	providerProfile.Forward = newLinkProfile(200_000_000, manyNamesPageRoundTripTime/10, 0, 0, manyNamesPageLinkQueue)
 	providerProfile.Reverse = providerProfile.Forward
@@ -580,9 +593,14 @@ func runWithManyNamesPageFixture(t *testing.T, processConfig *sdkDeviceProcessCo
 	// grows while the receiver's limit holds the sender.
 	profile.TcpCongestionControl, providerProfile.TcpCongestionControl = "cubic", "cubic"
 	profile.PlatformTcpCongestionControl = manyNamesPagePlatformCongestionControl
+	profile.PlatformSystemSockets = true
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
-		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig)
+		encryption, err := choosePhoneEncryption(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig, encryption)
 		if err != nil {
 			t.Fatal(err)
 		}

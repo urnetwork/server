@@ -186,6 +186,16 @@ type providerOnlineSuccessBaseline struct {
 	// whether it keeps the country exemption
 	urlSuccessRatio          float64
 	urlRatioCountryExemption bool
+	// the general runs in a row without traffic that take a provider out where
+	// the ratio applies (provider_egress_failed_in_a_row.go), zero for none:
+	// off by its setting, or held by this pass because too many stopped at once
+	maxFailedInARow int
+	// the measured providers at the ratio by country and by how many of their
+	// newest runs carried nothing: a fleet pass's own while the rule is on or
+	// held, nil while it is off and in a published guard
+	failedInARowCounts map[providerFailedInARowCount]int
+	// more than one in providerOnlineStoppedMaxShareDivisor of them stopped
+	stoppedTooMany bool
 	// normalized published country code, "" for none, to its measured
 	// providers and verdict; a country without a measured provider is absent
 	countryCodeCounts map[string]providerOnlineSuccessCount
@@ -500,6 +510,10 @@ func newProviderOnlineSuccessBaseline(
 		baseline.countryCodeOutlierNetworkCounts[countryCode] = outlierNetworkCounts
 	}
 	decideProviderOnlineSuccessCountries(baseline.countryCodeCounts, baseline.floor, baseline.margin, previouslyExemptCountryCodes)
+	if 0 < settings.OnlineMaxFailedInARow {
+		baseline.countFailedInARow(filter, clientIdCountryCodes, settings)
+		baseline.decideFailedInARow(settings.OnlineMaxFailedInARow)
+	}
 	return baseline
 }
 
@@ -635,6 +649,12 @@ func (self *providerOnlineSuccessBaseline) logSummary() string {
 		} else {
 			urlRatioText = fmt.Sprintf(", online url ratio %v in every country", self.urlSuccessRatio)
 		}
+		if standing, stopped := self.stoppedCarrying(ProviderOnlineMaxFailedInARow); 0 < stopped {
+			urlRatioText += fmt.Sprintf(", %d of %d at the ratio stopped carrying", stopped, standing)
+			if self.stoppedTooMany {
+				urlRatioText += ", too many at once"
+			}
+		}
 	}
 	// nothing without outlier networks, the line as it was before them
 	outlierText := ""
@@ -712,6 +732,10 @@ type providerOnlineSuccessBaselineDocument struct {
 	// version 3
 	UrlSuccessRatio          *float64 `json:"url_success_ratio,omitempty"`
 	UrlRatioCountryExemption *bool    `json:"url_ratio_country_exemption,omitempty"`
+	// Version 3, absent while the rule takes no provider out: a guard written
+	// before it reads as off, and a reader from before it, which ignores it,
+	// keeps the providers whose share stands.
+	MaxFailedInARow int `json:"max_failed_in_a_row,omitempty"`
 }
 
 // One measured country of the published guard.
@@ -769,6 +793,7 @@ func encodeProviderOnlineSuccessBaseline(baseline *providerOnlineSuccessBaseline
 		document.Version = providerOnlineSuccessBaselineVersion
 		document.UrlSuccessRatio = &urlSuccessRatio
 		document.UrlRatioCountryExemption = &urlRatioCountryExemption
+		document.MaxFailedInARow = baseline.maxFailedInARow
 	}
 	return json.Marshal(document)
 }
@@ -1017,6 +1042,7 @@ func decodeProviderOnlineSuccessBaseline(value []byte, now time.Time) (*provider
 	withUrlRatio := document.Version == providerOnlineSuccessBaselineVersion
 	urlSuccessRatio := 0.0
 	urlRatioCountryExemption := true
+	maxFailedInARow := 0
 	if withUrlRatio {
 		if document.UrlSuccessRatio == nil || !(0 <= *document.UrlSuccessRatio && *document.UrlSuccessRatio <= 1) ||
 			document.UrlRatioCountryExemption == nil {
@@ -1024,6 +1050,10 @@ func decodeProviderOnlineSuccessBaseline(value []byte, now time.Time) (*provider
 		}
 		urlSuccessRatio = *document.UrlSuccessRatio
 		urlRatioCountryExemption = *document.UrlRatioCountryExemption
+		if document.MaxFailedInARow < 0 {
+			return nil, fmt.Errorf("it does not say how the export applied the failures in a row")
+		}
+		maxFailedInARow = document.MaxFailedInARow
 	}
 	if document.Countries == nil {
 		return nil, fmt.Errorf("it has no countries")
@@ -1072,6 +1102,7 @@ func decodeProviderOnlineSuccessBaseline(value []byte, now time.Time) (*provider
 		margin:                   *document.Margin,
 		urlSuccessRatio:          urlSuccessRatio,
 		urlRatioCountryExemption: urlRatioCountryExemption,
+		maxFailedInARow:          maxFailedInARow,
 		countryCodeCounts:        countryCodeCounts,
 	}, nil
 }

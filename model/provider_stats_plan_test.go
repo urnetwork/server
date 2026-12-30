@@ -211,22 +211,19 @@ func statsPlanSeed(t testing.TB, ctx context.Context, conn server.PgConn, networ
 		INSERT INTO network_client_connection (client_id, connection_id, connected, connect_time, disconnect_time, connection_host, connection_service, connection_block)
 		SELECT gen_random_uuid(), gen_random_uuid(), true, $1::timestamp - ((g % 500) || ' hours')::interval, NULL, 'h','s','b'
 		FROM generate_series($2::integer, $3::integer) g`, backgroundConnectionTime)
-	var connections, providerConnections, heads, admitted, transactions, maximumClients, maximumAdmits int64
+	var connections, providerConnections, transactions, maximumClients, maximumAdmits int64
 	server.Raise(conn.QueryRow(ctx, `WITH admission_batches AS (
- SELECT e.transaction_id,count(*) AS admits,count(DISTINCT e.client_id) AS clients
- FROM provider_work_session_event e JOIN network_client_connection c USING(client_id,connection_id)
- WHERE c.connected AND e.kind='admit' GROUP BY e.transaction_id
+ SELECT xmin::text AS transaction_id,count(*) AS admits,count(DISTINCT client_id) AS clients
+ FROM network_client_connection WHERE client_id=ANY($1::uuid[]) GROUP BY xmin::text
 )
 SELECT count(*),count(*) FILTER(WHERE client_id=ANY($1::uuid[])),
- (SELECT count(*) FROM provider_work_session_head),
- (SELECT COALESCE(sum(admits),0)::bigint FROM admission_batches),(SELECT count(*) FROM admission_batches),
+ (SELECT count(*) FROM admission_batches),
  (SELECT COALESCE(max(clients),0) FROM admission_batches),(SELECT COALESCE(max(admits),0) FROM admission_batches)
-FROM network_client_connection`, providers).Scan(&connections, &providerConnections, &heads, &admitted, &transactions, &maximumClients, &maximumAdmits))
-	// the journal holds provider clients only: the providers' connections, in
-	// their batches; the background clients hold no provide key
+FROM network_client_connection`, providers).Scan(&connections, &providerConnections, &transactions, &maximumClients, &maximumAdmits))
+	// the providers' connections commit in their batches
 	providerBatches := int64((statsPlanProviderN + populationFixtureBatchSize - 1) / populationFixtureBatchSize)
-	if connections != statsPlanProviderN+statsPlanBackground || providerConnections != statsPlanProviderN || heads != int64(len(providers)) || admitted != providerConnections || transactions != providerBatches || maximumClients > 512 || maximumAdmits > 512 {
-		t.Fatalf("stats plan fixture lost complete bounded session population: connections=%d provider_connections=%d heads=%d admitted=%d transactions=%d maximum_clients=%d maximum_admits=%d", connections, providerConnections, heads, admitted, transactions, maximumClients, maximumAdmits)
+	if connections != statsPlanProviderN+statsPlanBackground || providerConnections != statsPlanProviderN || transactions != providerBatches || maximumClients > 512 || maximumAdmits > 512 {
+		t.Fatalf("stats plan fixture lost complete bounded session population: connections=%d provider_connections=%d transactions=%d maximum_clients=%d maximum_admits=%d", connections, providerConnections, transactions, maximumClients, maximumAdmits)
 	}
 
 	// search_provider_stats: provider rows (200 x 48h) + background

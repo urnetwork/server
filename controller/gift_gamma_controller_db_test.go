@@ -85,7 +85,7 @@ func TestGiftGammaOrderLifecycle(t *testing.T) {
 		giftPurchaseTestConfig(t)
 		notices, restoreNotices := model.Testing_CaptureSalesPaymentNotices()
 		t.Cleanup(restoreNotices)
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgamma")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgamma")
 		connect.AssertEqual(t, f.run().Readiness, gammaReady)
 
 		giftPurchaseTestResetLimiters()
@@ -304,7 +304,7 @@ func TestGiftGammaIntentRefusals(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		config := giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammarefusals")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammarefusals")
 		counts := func() (orders int, intents int) {
 			return gammaDbCount(t, ctx, `SELECT COUNT(*) FROM gift_order`), gammaDbCount(t, ctx, `SELECT COUNT(*) FROM gamma_payment_intent`)
 		}
@@ -417,7 +417,7 @@ func TestGiftConfigGammaAvailableFollowsGamma(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammaconfig")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammaconfig")
 		giftConfig := func() *GiftConfigResult {
 			t.Helper()
 			giftPurchaseTestResetLimiters()
@@ -460,7 +460,7 @@ func TestGiftRetentionUnlinksGammaOrders(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammaunlink")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammaunlink")
 		f.run()
 
 		intent := giftGammaTestIntent(t, clientSession, giftGammaTestArgs(2, model.GiftDeliveryMe))
@@ -530,7 +530,7 @@ func TestGiftGammaNewPurchaseVoidsTheOpenOne(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammareplace")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammareplace")
 		f.run()
 
 		data := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib, Delivery: model.CryptoDeliveryCode})
@@ -601,7 +601,7 @@ func TestGiftGammaPaymentInProgress(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammainflight")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammainflight")
 		f.run()
 		counts := func() (orders int, intents int) {
 			return gammaDbCount(t, ctx, `SELECT COUNT(*) FROM gift_order`), gammaDbCount(t, ctx, `SELECT COUNT(*) FROM gamma_payment_intent`)
@@ -661,7 +661,7 @@ func TestGiftGammaCancel(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammacancel")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammacancel")
 		signedOut := giftPurchaseTestSession()
 		f.run()
 
@@ -750,7 +750,7 @@ func TestGiftGammaConcurrentPurchasesLeaveOneOpen(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammaconcurrent")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammaconcurrent")
 		f.run()
 		// the account's hotkey exists before the race, as after its first
 		// purchase
@@ -795,7 +795,7 @@ func TestGiftGammaPurchaseExpiresInTwoHours(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammattl")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammattl")
 		f.run()
 		connect.AssertEqual(t, f.settings.IntentTtl, 24*time.Hour)
 
@@ -854,8 +854,8 @@ func TestGiftGammaOrdersListWhatCanStillBeChargedOrWasPaid(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammaorders")
-		_, _, otherSession := cryptoDbTestNetwork(t, ctx, "giftgammaordersother")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftgammaorders")
+		_, _, otherSession := gammaDbTestNetwork(t, ctx, "giftgammaordersother")
 		f.run()
 		read := func(readSession *session.ClientSession, settings *GiftGammaOrdersSettings) []*GiftGammaOrder {
 			t.Helper()
@@ -983,7 +983,7 @@ func TestGiftCreditErrorsNeverNameTheOrder(t *testing.T) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
 		giftPurchaseTestConfig(t)
-		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftcrediterrors")
+		_, _, clientSession := gammaDbTestNetwork(t, ctx, "giftcrediterrors")
 		f.run()
 		taken := func(purchaseEventId string) {
 			t.Helper()

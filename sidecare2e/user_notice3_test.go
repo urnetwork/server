@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // NOTICE-3: what a reviewer may read of the launch campaigns by arm. The product's own scan decides who qualifies for
-// the relaunch, its own steps write and hold out, and the report is the admin endpoint's. One reader of the relaunch
+// the relaunch, its own steps write and hold out, and the report is the nightly rollup's stored rows. One reader of the relaunch
 // then downloads a model to her phone and runs it there, and the report by arm says nothing of it.
 //
 // The aggregate count of local model use is not built: Q-OB-43's weekly opt-in row has no writer and no table. What a
@@ -13,8 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,22 +21,18 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/reengagement"
-	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/sidecar"
 )
 
 const (
-	noticeAdminBearer = "synthetic-notice-admin"
-	noticeReportPath  = "/admin/reengagement/results"
-	noticePhoneSpec   = "17.1 pixel 8 pro"
-	noticeAppleSpec   = "17.1 iPhone"
+	noticePhoneSpec = "17.1 pixel 8 pro"
+	noticeAppleSpec = "17.1 iPhone"
 	// How long ago the measured cohort was written to: every window has closed since.
 	noticeCohortDays = 100
-	// An arm has this many readers, the fewest the report shows one with.
+	// An arm of the measured cohort has this many readers.
 	noticeArmSize = 10
 	// What Sam asks his phone's own model, and what it says.
 	noticeLocalPrompt = "When does the causeway by the old ferry dry out?"
@@ -46,12 +40,10 @@ const (
 	noticeLocalChat   = "the chat on Sam's phone"
 )
 
-// GET /admin/reengagement/results, as a reviewer's browser reads it.
+// The nightly rollup's rows as a reviewer reads them, and what it says they leave out.
 type noticeReport struct {
-	Rows         []map[string]any `json:"rows"`
-	NextCursor   *string          `json:"next_cursor"`
-	MinExposures int              `json:"min_exposures"`
-	NotMeasured  []struct {
+	Rows        []map[string]any `json:"rows"`
+	NotMeasured []struct {
 		Measure, Campaign, Reason, Detail string
 	} `json:"not_measured"`
 }
@@ -110,33 +102,27 @@ func (self *noticeReport) fixed() []map[string]any {
 }
 
 // Runs the nightly rollup over the cohort's days and reads the report of them.
-func (self *noticeCampaign) report(api http.Handler, from time.Time, to time.Time) *noticeReport {
+func (self *noticeCampaign) report(from time.Time, to time.Time) *noticeReport {
 	t := self.t
 	t.Helper()
-	if _, err := controller.RunReengagementResultsRollup(self.ctx, from, to); err != nil {
+	result, err := controller.RunReengagementResultsRollup(self.ctx, from, to)
+	if err != nil {
 		t.Fatalf("the nightly rollup: %v", err)
 	}
-	query := "?from=" + from.Format(time.DateOnly) + "&to=" + to.Format(time.DateOnly) + "&stream=" + reengagement.StreamOutbound
-	read := func(bearer string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, "https://"+tierSiteApiHost+noticeReportPath+query, nil)
-		request.RemoteAddr = "[2001:db8:fffc::1]:40000"
-		if bearer != "" {
-			request.Header.Set("Authorization", "Bearer "+bearer)
-		}
-		response := httptest.NewRecorder()
-		api.ServeHTTP(response, request)
-		return response
+	rows := slices.DeleteFunc(model.Testing_ReadReengagementResults(self.ctx, from, to), func(row *model.ReengagementResultsRow) bool {
+		return row.Stream != reengagement.StreamOutbound
+	})
+	stored, err := json.Marshal(map[string]any{"rows": rows, "not_measured": result.NotMeasured})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if refused := read(""); refused.Code != http.StatusUnauthorized || strings.Contains(refused.Body.String(), "exposures") {
-		t.Errorf("the report without a bearer answers %d %s", refused.Code, refused.Body)
-	}
-	response, report := read(noticeAdminBearer), &noticeReport{}
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), report) != nil || report.NextCursor != nil {
-		t.Fatalf("the report answers %d %s", response.Code, response.Body)
+	report := &noticeReport{}
+	if err := json.Unmarshal(stored, report); err != nil {
+		t.Fatalf("the report reads %s: %v", stored, err)
 	}
 	for _, reader := range self.readers {
 		for _, held := range []string{reader.email, reader.networkId.String()} {
-			if strings.Contains(response.Body.String(), held) {
+			if strings.Contains(string(stored), held) {
 				t.Errorf("the report names a reader: %s", held)
 			}
 		}
@@ -189,12 +175,6 @@ func TestE2eUserNotice3(t *testing.T) {
 			map[string]map[string]string{reengagement.TemplateRelaunchBot: {
 				"ios": cohortDay.Format(time.DateOnly), "android": scanDay.AddDate(0, 1, 0).Format(time.DateOnly),
 			}})
-		restore, err := controller.Testing_UseOnboardingAdminBearer(noticeAdminBearer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer restore()
-		apiRoutes := router.NewRouter(ctx, api.Routes())
 		device := func(reader *noticeReader, spec string) {
 			model.Testing_CreateDevice(ctx, reader.networkId, server.NewId(), server.NewId(), "synthetic phone", spec)
 		}
@@ -321,13 +301,13 @@ func TestE2eUserNotice3(t *testing.T) {
 		some := func(count int) noticeCount { return noticeCount{available: true, count: count} }
 		requireWhole := func(what string) {
 			t.Helper()
-			report := campaign.report(apiRoutes, cohortFrom, cohortTo)
+			report := campaign.report(cohortFrom, cohortTo)
 			requireCounts(what, report, noticeTeamExperiment, map[string]map[string]noticeCount{
 				noticeControlArm:               {"exposures": some(noticeArmSize), "teams_21d": some(1), "teammates_invited_21d": some(1), "cli_two_devices_21d": zero},
 				model.ExperimentVariantHoldout: {"exposures": some(noticeArmSize), "virtual_exposures": some(noticeArmSize), "teams_21d": zero, "teammates_invited_21d": zero, "cli_two_devices_21d": zero},
 			})
-			if left := report.leavesOut(); len(left) != 0 || report.MinExposures != noticeArmSize {
-				t.Errorf("%s: with every source there the report leaves out %q and shows arms of %d", what, left, report.MinExposures)
+			if left := report.leavesOut(); len(left) != 0 {
+				t.Errorf("%s: with every source there the report leaves out %q", what, left)
 			}
 		}
 		requireWhole("with every source")
@@ -337,7 +317,7 @@ func TestE2eUserNotice3(t *testing.T) {
 			})
 		}
 		moveTeamEvents("network_admin_event", "network_admin_event_gone")
-		withoutTeams := campaign.report(apiRoutes, cohortFrom, cohortTo)
+		withoutTeams := campaign.report(cohortFrom, cohortTo)
 		moveTeamEvents("network_admin_event_gone", "network_admin_event")
 		requireCounts("with no Team tables", withoutTeams, noticeTeamExperiment, map[string]map[string]noticeCount{
 			noticeControlArm:               {"exposures": some(noticeArmSize), "teams_21d": gone, "teammates_invited_21d": gone, "cli_two_devices_21d": zero},
@@ -470,7 +450,7 @@ func TestE2eUserNotice3(t *testing.T) {
 				}
 			}
 		}
-		before := campaign.report(apiRoutes, cohortFrom, cohortTo)
+		before := campaign.report(cohortFrom, cohortTo)
 		requireRelaunch("before the local run", before, 0)
 
 		available := mirror.index.ChunkCount()
@@ -513,14 +493,14 @@ func TestE2eUserNotice3(t *testing.T) {
 			t.Fatalf("local model use: %d index reads, %d loads, %d turns, %d credentials and %d requests to a remote model",
 				mirror.indexes.Load(), host.loads.Load(), host.calls.Load(), mirror.credentials.Load(), mirror.inferenceRequests.Load())
 		}
-		after := campaign.report(apiRoutes, cohortFrom, cohortTo)
+		after := campaign.report(cohortFrom, cohortTo)
 		requireRelaunch("after the local run", after, 0)
 		if !reflect.DeepEqual(after.fixed(), before.fixed()) || !reflect.DeepEqual(after.NotMeasured, before.NotMeasured) {
 			t.Errorf("local model use changed the report by arm:\n%v\nwas\n%v", after.fixed(), before.fixed())
 		}
 		// The same report does move with what it counts: one more reader of the arm connects within 90 days.
 		campaign.happened(quiet, model.EventConnectDay, quietAt.AddDate(0, 0, 88))
-		requireRelaunch("after one more connection", campaign.report(apiRoutes, cohortFrom, cohortTo), 1)
+		requireRelaunch("after one more connection", campaign.report(cohortFrom, cohortTo), 1)
 		campaign.brevo.requireNothingStrange(t)
 
 		screens.Says("phone", noticeLocalChat, noticeLocalPrompt, noticeLocalAnswer)

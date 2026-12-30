@@ -397,19 +397,8 @@ func (self *frontQuicRun) carrier() ResidentCarrier {
 }
 
 // Routes one accepted connection by the name it presented. Returns when the
-// connection is finished.
-//
-// Every connection shares connect's receive window budget through the
-// public QUIC config. Connect's handler returns what a connection it served
-// was granted; every other connection, api or refused, returns its own here,
-// once closed, so no later increase can be charged to it.
+// connection is finished, and closed.
 func (self *frontQuicRun) dispatch(conn *quic.Conn) {
-	servedByConnect := false
-	defer func() {
-		if !servedByConnect {
-			self.frontServer.connectQuic.releaseQuicWindow(conn)
-		}
-	}()
 	serverName := self.serverName(conn)
 	nameClass := self.frontServer.front.ClassifyName(serverName)
 	if self.frontServer.settings.dispatchObserverForTest != nil {
@@ -417,14 +406,14 @@ func (self *frontQuicRun) dispatch(conn *quic.Conn) {
 	}
 	switch nameClass {
 	case nginx.NameClassConnect:
-		servedByConnect = self.serveConnect(conn)
+		self.serveConnect(conn)
 	case nginx.NameClassApi:
 		self.serveApi(conn)
 	default:
 		self.refuseUnknownName(conn)
 	}
 	// every path above closed the connection already, and a second close is
-	// a no-op: the window is returned only once nothing can draw on it
+	// a no-op
 	conn.CloseWithError(0, "")
 }
 
@@ -582,28 +571,26 @@ func frontQuicVersionLabel(version quic.Version) string {
 // rate limit. The cap is charged only once the handshake proves the source
 // receives packets at its address, so a spoofed source can't take a victim's
 // slots.
-// Reports whether connect's handler served the connection, and so owns
-// returning its window.
 //
 // The connection counts as connect's when it is handed over, so the count
 // follows accepts rather than each resident's lifetime. What the handler then
 // does with it, serving it or refusing it while it drains or closes, is
 // connect's to count.
-func (self *frontQuicRun) serveConnect(conn *quic.Conn) bool {
+func (self *frontQuicRun) serveConnect(conn *quic.Conn) {
 	if !self.awaitHandshake(conn) {
-		return false
+		return
 	}
 	addrPort, err := server.ParseClientAddress(conn.RemoteAddr().String())
 	if err != nil {
 		self.countConnection(frontQuicResultRateLimited)
 		conn.CloseWithError(frontQuicErrorCodeRateLimited, "unknown client address")
-		return false
+		return
 	}
 	release, ok := self.frontServer.front.AcquireQuicConnection(self.group.key.interfaceName, addrPort.Addr().Unmap(), nginx.NameClassConnect)
 	if !ok {
 		self.countConnection(frontQuicResultRateLimited)
 		conn.CloseWithError(frontQuicErrorCodeRateLimited, "too many connections")
-		return false
+		return
 	}
 	defer release()
 	self.countConnection(frontQuicResultConnect)
@@ -611,17 +598,7 @@ func (self *frontQuicRun) serveConnect(conn *quic.Conn) bool {
 		if glog.V(1) {
 			glog.Infof("[front]connect closing, refused a %s connection on %s\n", self.group.key.portKind, self.group.key.interfaceName)
 		}
-		return false
 	}
-	return true
-}
-
-// Returns everything one connection was granted from the handler's receive
-// window budget. The caller runs it once the connection is closed, so no
-// later increase can be charged to it. A nil budget, the default, has nothing
-// to return.
-func (self *ConnectHandler) releaseQuicWindow(conn *quic.Conn) {
-	self.quicWindowBudget.release(conn)
 }
 
 // Serves one api connection as h3, once its handshake completes: a request

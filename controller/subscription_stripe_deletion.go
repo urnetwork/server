@@ -171,10 +171,12 @@ func stripeDiscoverDeletionSubscriptions(
 }
 
 // Cancels every nonterminal provider object and closes mapped local renewals
-// only after an exact terminal subscription has been observed.
+// only after an exact terminal subscription has been observed. renewalEnded is
+// called for each subscription this call ended, before its renewals close.
 func stripeCancelDeletionSubscriptions(
 	ctx context.Context,
 	deletions []*stripeDeletionSubscription,
+	renewalEnded func(),
 	closeRenewal func(invoiceId string) error,
 ) error {
 	for _, deletion := range deletions {
@@ -198,6 +200,7 @@ func stripeCancelDeletionSubscriptions(
 				return errors.New("Stripe cancellation did not confirm the requested canceled subscription")
 			}
 			sub = canceled
+			renewalEnded()
 		}
 		if !stripeSubscriptionTerminal(sub.Status) {
 			return errors.New("Stripe subscription did not reach a terminal state")

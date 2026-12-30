@@ -48,7 +48,7 @@ func stripeCreditTeamProPurchasesInConn(connOwner server.PgConn, ctx context.Con
 	}
 	for _, purchase := range purchases {
 		if purchase.Market == model.SubscriptionMarketGoogle {
-			if err := playCancelDeletionSubscriptions(ctx, []string{purchase.PurchaseToken}); err != nil {
+			if err := playCancelDeletionSubscriptions(ctx, []string{purchase.PurchaseToken}, func() {}); err != nil {
 				return err
 			}
 		}

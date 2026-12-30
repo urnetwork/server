@@ -482,6 +482,7 @@ func TestDohObservationsDoNotManufactureTimeouts(t *testing.T) {
 		"[family]dial tag=doh observable=v1 path=private.example attempted_family=6 result=timeout resolver_owner=tun resolver_scope=address resolver_outcome=answer",
 		"[family]dial tag=doh observable=v1 path=tun attempted_family=6 result=timeout resolver_owner=tun resolver_scope=address resolver_outcome=answer query=private.example",
 		"[family]dial tag=doh observable=v1 path=tun attempted_family=6 result=timeout resolver_owner=tun resolver_scope=address resolver_outcome=arbitrary",
+		"[family]dial tag=doh observable=v1 path=tun attempted_family=6 result=capped resolver_owner=tun resolver_scope=address resolver_outcome=capped",
 		"[family]dial tag=doh observable=v2 path=tun attempted_family=6 result=timeout resolver_owner=tun resolver_scope=address resolver_outcome=answer",
 		"[doh]resolver observable=v1 owner_path=tun scope=address answer=99999999999999999999 authoritative_empty=2 stale=3 failed=4 canceled=5 timeout=6",
 		"[family]dial tag=doh observable=v1 path=tun attempted_family=6 result=success resolver_owner=tun resolver_scope=address resolver_outcome=answer err=i/o timeout",
@@ -498,6 +499,59 @@ func TestDohObservationsDoNotManufactureTimeouts(t *testing.T) {
 		if finding.healthy || finding.tier != tierWarn || strings.Contains(finding.evidence, "private.example") {
 			t.Fatal("malformed provenance lost its private visibility warning")
 		}
+	}
+}
+
+// A resolver snapshot can end at timeout or include one final capped counter.
+func TestDohResolverSnapshotCappedCounter(t *testing.T) {
+	const prefix = "[doh]resolver observable=v1 owner_path=tun scope=address answer=100 authoritative_empty=2 stale=3 failed=4 canceled=5 "
+	for _, tail := range []string{
+		"timeout=6",
+		"timeout=6 capped=0",
+		"timeout=6 capped=7",
+		"timeout=6 capped=18446744073709551615",
+	} {
+		tailer := newLogTailer("proxy", nil)
+		tailer.classify(prefix + tail)
+		if tailer.classCounts["doh-resolver-observation"] != 1 {
+			t.Errorf("resolver snapshot ending in %q missed its metric class", tail)
+		}
+	}
+	for _, tail := range []string{
+		"timeout=6 capped=",
+		"timeout=6 capped=-1",
+		"timeout=6 capped=000000000000000000001",
+		"timeout=6 capped=18446744073709551616",
+		"timeout=18446744073709551616 capped=1",
+		"capped=1",
+		"capped=1 timeout=6",
+		"timeout=6 capped=1 capped=2",
+		"timeout=6 capped=1 query=private.example",
+	} {
+		tailer := newLogTailer("proxy", nil)
+		tailer.classify(prefix + tail)
+		finding := findingByClass(t, tailer.drainWindow(), "doh-observation-schema")
+		if finding.healthy || finding.tier != tierWarn || strings.Contains(finding.evidence, "private.example") {
+			t.Errorf("malformed resolver snapshot ending in %q lost its redacted schema warning", tail)
+		}
+	}
+}
+
+// A detached dial still reports its socket result after its resolver hit the cap.
+func TestDohCappedResolverOutcomeKeepsDialResult(t *testing.T) {
+	const prefix = "[family]dial tag=doh observable=v1 path=tun attempted_family=4 result="
+	const suffix = " resolver_owner=tun resolver_scope=address resolver_outcome=capped"
+	tailer := newLogTailer("taskworker", nil)
+	tailer.classify(prefix + "success" + suffix)
+	if tailer.classCounts["doh-dial-observation"] != 1 {
+		t.Error("successful dial with capped resolver outcome missed its metric class")
+	}
+	for range 10 {
+		tailer.classify(prefix + "timeout" + suffix + " err=i/o timeout")
+	}
+	finding := findingByClass(t, tailer.drainWindow(), "doh-dial-timeout")
+	if finding.healthy || finding.tier != tierPage || !strings.Contains(finding.evidence, "resolver_outcome=capped") {
+		t.Error("timed-out dial with capped resolver outcome lost its page or bounded evidence")
 	}
 }
 
@@ -1745,7 +1799,7 @@ func TestLogErrorsSignalExplainsNegativeNetEscrowAftermath(t *testing.T) {
 		"clamped_to=0",
 		"unsettled-partial pages below 1 second",
 		"non-current balance with outcome-NULL escrow",
-		"below 120 seconds",
+		"within nine minutes",
 		"below 256GiB",
 		"next balance-expiry and close interval",
 		"taskworker, API, and Connect",

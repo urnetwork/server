@@ -755,8 +755,12 @@ func writeDbConnectionLost(w http.ResponseWriter) {
 // Postgres connection are the two failures a retry gets past, and are
 // answered 503 with a retry hint. Every answer declares its length
 // (WriteResponse).
+//
+// An authentication or session store that did not answer is a 503 with a
+// retry hint: it says nothing about the presented credential.
 func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
-	if errors.Is(err, session.ErrAuthUnavailable) {
+	if sessionStoreUnavailable(err) {
+		setRetryAfter(w, currentRouterSettings().AuthUnavailableRetryAfter)
 		// Only a separately declared safe unavailable body can override the
 		// fixed dependency response. Arbitrary error causes remain private.
 		var unavailableBody interface{ HttpUnavailableResultBody() any }
@@ -764,7 +768,6 @@ func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
 			if body, marshalErr := json.Marshal(unavailableBody.HttpUnavailableResultBody()); marshalErr == nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
-				setRetryAfter(w, currentRouterSettings().AuthUnavailableRetryAfter)
 				WriteResponse(w, http.StatusServiceUnavailable, append(body, '\n'))
 				return true
 			}
@@ -845,7 +848,13 @@ var errUndeclaredImpl = fmt.Errorf("%d Service temporarily unavailable.", http.S
 // Reports whether RaiseHttpError answers err with a status err chose, by the
 // "<code> message" convention or as an authentication outage.
 func DeclaresHttpStatus(err error) bool {
-	return errors.Is(err, session.ErrAuthUnavailable) || httpErrorCodeRegex.MatchString(err.Error())
+	return sessionStoreUnavailable(err) || httpErrorCodeRegex.MatchString(err.Error())
+}
+
+// Either name of an outage of what authentication reads. Most returns join the
+// two, some carry only the store's.
+func sessionStoreUnavailable(err error) bool {
+	return errors.Is(err, session.ErrAuthUnavailable) || errors.Is(err, session.ErrSessionStoreUnavailable)
 }
 
 // Reports whether err leaves PrivateErrors as it is: a declared status, or a

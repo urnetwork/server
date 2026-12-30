@@ -17,7 +17,7 @@ func TestNativeReaderSettingsDefaultAndActivation(t *testing.T) {
 		enabled      bool
 	}{
 		{name: "missing"},
-		{name: "unrelated", config: "enable_egress_test: true\n"},
+		{name: "unrelated", config: "unrelated: true\n"},
 		{name: "disabled", config: "egress_index:\n  native_reader_enabled: false\n"},
 		{name: "enabled", config: "egress_index:\n  native_reader_enabled: true\n", enabled: true},
 		{name: "invalid_scalar", config: "egress_index:\n  native_reader_enabled: invalid\n"},

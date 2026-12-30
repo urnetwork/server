@@ -38,17 +38,6 @@ func Testing_UseLoopbackBrevo(origin string, apiKey string) (func(), error) {
 	}, nil
 }
 
-// Opens the admin results endpoints to one synthetic bearer in place of the
-// vault's, until the returned function restores them.
-func Testing_UseOnboardingAdminBearer(bearer string) (func(), error) {
-	if !strings.HasPrefix(bearer, "synthetic-") {
-		return nil, errors.New("the admin fixture requires a synthetic bearer")
-	}
-	previous := onboardingAdminBearers
-	onboardingAdminBearers = func() []string { return []string{bearer} }
-	return func() { onboardingAdminBearers = previous }, nil
-}
-
 // The nightly scan, at now.
 func Testing_ReengagementScanAt(args *ReengagementScanArgs, clientSession *session.ClientSession, now time.Time) (*ReengagementScanResult, error) {
 	return reengagementScanAt(args, clientSession, now)

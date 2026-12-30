@@ -10,12 +10,6 @@ contracts remain
 [`connect/NODELAY.md`](../../../connect/NODELAY.md), and
 [`PERFVAR.md`](./PERFVAR.md).
 
-`sim-latency` is deliberately outside this harness. Its separate continuous
-test suite owns its instruments, A/A variance studies, comparisons, and
-baseline. A PERFVAR campaign may cite a completed compatible sim-latency result
-as supporting evidence, but must not run, wait for, or promote sim-latency as
-part of this protocol.
-
 ## Execution model assignment
 
 Use separate model roles for reproducibility and review quality:
@@ -250,8 +244,7 @@ Run the `connect/NODELAY.md` audit at the start of every PERFVAR campaign and
 again at least daily while a campaign or standing harness continues. Also run
 it after any change to DNS, dial, carrier, Transfer, provider-window, TUN,
 proxy, or route lifecycle code. This is a source-and-evidence check alongside
-PERFVAR's measurements, not a substitute for them or a reason to run the
-separate sim-latency harness.
+PERFVAR's measurements, not a substitute for them.
 
 For each changed or newly observed wait between DNS first usable answer,
 first dial attempt, carrier and contract readiness, cipher readiness,

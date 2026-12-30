@@ -315,7 +315,7 @@ func computeNetworkHasAccount(ctx context.Context, networkId server.Id) (bool, e
 
 // The closure step of network removal (see the file header), handed the store subscriptions the store steps checked: an
 // error refuses the removal, so the person retries.
-func networkRemoveCloseCompute(clientSession *session.ClientSession, computeStores *sidecarcontroller.ComputeStoreSubscriptions) error {
+func networkRemoveCloseCompute(clientSession *session.ClientSession, computeStores *sidecarcontroller.ComputeStoreSubscriptions, renewalEnded func()) error {
 	if !server.SidecarMgC1Linked() {
 		return nil
 	}
@@ -327,9 +327,12 @@ func networkRemoveCloseCompute(clientSession *session.ClientSession, computeStor
 	InstallComputeRefunds()
 	InstallComputeAutoRenew()
 	InstallComputeNotices()
-	_, err = sidecarcontroller.ComputeCloseNetwork(networkRemoveComputeEnv(), clientSession.Ctx, sidecarmodel.DefaultComputeLedgerSettings(), networkId, computeStores)
+	answer, err := sidecarcontroller.ComputeCloseNetwork(networkRemoveComputeEnv(), clientSession.Ctx, sidecarmodel.DefaultComputeLedgerSettings(), networkId, computeStores)
 	if errors.Is(err, sidecarcontroller.ErrComputeStripeRefundUnavailable) || errors.Is(err, sidecarcontroller.ErrComputeStripeRenewUnavailable) {
 		return fmt.Errorf("compute's Stripe is not on this host: %w", err)
+	}
+	if err == nil && answer != nil && answer.ClosedNow {
+		renewalEnded()
 	}
 	return err
 }

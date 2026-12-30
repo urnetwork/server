@@ -87,6 +87,11 @@ type UrlProbeEvidence struct {
 	// never changes the outcome. A server that predates it refuses the
 	// document, so the operator client drops it there (WithoutFullTest).
 	FullTest *UrlProbeFullTestEvidence `json:"full_test,omitempty"`
+	// The country check (url_country_check.go): one load of a country site that
+	// is not scored yet, made after this one, which is the turn's outcome
+	// whatever that one did. A server that predates it refuses the document, so
+	// the operator client drops it there (WithoutCountryCheck).
+	CountryCheck *UrlProbeCountryCheckEvidence `json:"country_check,omitempty"`
 }
 
 // The bits of FailedLaterLegs: each is a later leg of a failed outcome that
@@ -434,6 +439,9 @@ func (self *UrlProbeEvidence) Validate() error {
 	if err := self.FullTest.validate(); err != nil {
 		return err
 	}
+	if err := self.CountryCheck.validate(self); err != nil {
+		return err
+	}
 	return self.Dns.validate("URL")
 }
 
@@ -594,6 +602,10 @@ func (self *UrlProbeEvidence) ValidateOutcome(ok, total int, tlsFailure bool) er
 	// the full test is made only over a path that just carried a page
 	if self.FullTest != nil && (total != 1 || !self.HttpsOk(ok)) {
 		return fmt.Errorf("URL full test evidence follows an IPv4 HTTPS leg that did not pass")
+	}
+	// the country check is compared with this outcome, so it needs one
+	if self.CountryCheck != nil && total != 1 {
+		return fmt.Errorf("URL country check follows a load that was not measured")
 	}
 	https := func(failureStage string) urlProbeLegEvidence {
 		return urlProbeLegEvidence{

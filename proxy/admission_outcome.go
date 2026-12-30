@@ -134,9 +134,10 @@ func proxyCallerCheckReason(err error) string {
 	}
 }
 
-// The stage a device open's failure names.
+// The stage a device open's failure names. A proxy found gone while its device
+// opened is unknown, as one the caller check does not find.
 func proxyDeviceOpenReason(err error) string {
-	if errors.Is(err, errProxyDeviceNotFound) {
+	if proxyDeviceGone(err) {
 		return proxyDialReasonUnknownProxy
 	}
 	var unusedReopen *proxyDeviceUnusedReopenRefusal

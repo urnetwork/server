@@ -410,10 +410,12 @@ func TestAuthNetworkClientResidentialLockWithoutUniqueExit(t *testing.T) {
 		var mutex sync.Mutex
 		supplied := false
 		suppliedClasses := []string{}
-		defer Testing_SetExitClassSupplySource(func(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string) (bool, error) {
+		suppliedStrict := []bool{}
+		defer Testing_SetExitClassSupplySource(func(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string, strict bool) (bool, error) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			suppliedClasses = append(suppliedClasses, exitClass)
+			suppliedStrict = append(suppliedStrict, strict)
 			return supplied, nil
 		})()
 
@@ -452,6 +454,13 @@ func TestAuthNetworkClientResidentialLockWithoutUniqueExit(t *testing.T) {
 		connect.AssertEqual(t, plain.Error == nil, true)
 		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, plain.ProxyConfigResult.ProxyId).ExitClass, "")
 		connect.AssertEqual(t, len(suppliedClasses), 2)
+
+		// a proxy kept to its location checks the supply its device will find
+		kept := testBestAvailableState()
+		kept.StrictLocation = true
+		strict := testAuthConfiguredProxy(t, userSession, &ProxyConfig{ExitClass: ExitClassResidential, InitialDeviceState: kept})
+		connect.AssertEqual(t, strict.Error == nil, true)
+		connect.AssertEqual(t, suppliedStrict, []bool{false, false, true})
 	})
 }
 

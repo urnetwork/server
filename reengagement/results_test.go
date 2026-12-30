@@ -174,31 +174,10 @@ func TestFirstStepStream(t *testing.T) {
 	}
 }
 
-func TestResultsCursorRoundTrip(t *testing.T) {
+func TestResultsRowOrder(t *testing.T) {
 	key := ResultsKey{CohortDay: "2026-10-01", Experiment: "reengage_lapsed_1", Variant: "holdout", Stream: StreamLapsed, Platform: "android", Tier: "standard"}
-	got, err := DecodeResultsCursor(EncodeResultsCursor(key))
-	if err != nil || got != key {
-		t.Fatalf("round trip = %+v, %v", got, err)
-	}
 	// the episodes no experiment covered have an empty experiment and variant
 	empty := ResultsKey{CohortDay: "2026-10-01", Stream: StreamWinback, Platform: "web", Tier: "unknown"}
-	if got, err := DecodeResultsCursor(EncodeResultsCursor(empty)); err != nil || got != empty {
-		t.Fatalf("round trip without an experiment = %+v, %v", got, err)
-	}
-	if k, err := DecodeResultsCursor(""); err != nil || k != (ResultsKey{}) {
-		t.Fatalf("empty cursor = %+v, %v", k, err)
-	}
-	for _, bad := range []string{
-		"!!!",
-		"e30",         // {}
-		"bm90IGpzb24", // not json
-		EncodeResultsCursor(ResultsKey{CohortDay: "2026-13-01"}),
-		EncodeResultsCursor(ResultsKey{CohortDay: "yesterday", Experiment: "x"}),
-	} {
-		if _, err := DecodeResultsCursor(bad); err == nil {
-			t.Fatalf("accepted cursor %q", bad)
-		}
-	}
 	// ordering follows the tuple, the empty experiment first
 	if !key.Less(ResultsKey{CohortDay: "2026-10-02"}) || key.Less(key) {
 		t.Fatalf("Less is not the tuple order")

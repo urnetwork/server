@@ -115,12 +115,12 @@ const operatorBlockPointsLockKey = "operator-block-points/v1"
 const OperatorBlockPointsSettleTime = 2 * time.Hour
 
 // An award run's claim bound (controller.AwardOperatorBlockPoints). A block's
-// reads take about an hour on Main, and a run that catches up several blocks
-// takes longer, so a run can still be reading this long after it started.
+// reads take hours, and a run that catches up several blocks takes longer, so a
+// run can still be reading this long after it started.
 const OperatorBlockPointsMaxTime = 12 * time.Hour
 
-// The traffic of a block is read in statements of this much sweep time: about
-// 300k sweeps and 6 s on Main (2026-10-20).
+// The traffic of a block is read in statements of this much sweep time, each
+// far shorter than its timeouts.
 var operatorBlockPointsSweepReadDuration = 30 * time.Minute
 
 // Ends one of the award's statements that would otherwise run without end. An
@@ -427,14 +427,18 @@ func (self *operatorBlockTraffic) add(row *operatorBlockSweepRow) {
 // provider network. Neither the funding balance, whether it was paid, nor the
 // sweep's revenue is read: the bytes alone weigh the points.
 //
-// Each sweep's contract is looked up by its id. OFFSET 0 keeps the lookup a
-// subquery, which PostgreSQL runs once per sweep and reads in the one day
-// partition that holds the id. As a plain join the planner chooses between
-// that and a read of every contract of every partition, and it prices a lookup
-// over all partitions: one old day whose contracts are nearly all deleted,
-// with its index still at full size, then makes the read of every contract
-// look cheaper. A contract id is the table's primary key, so a sweep finds at
-// most one contract.
+// Each sweep's contract is looked up by its id, in the one day partition that
+// holds it, and by every parallel worker for the sweeps it reads. The id in an
+// array of one is what keeps both: an array comparison can be a lookup in the
+// contracts' key but no hash or merge join, so the planner has no other way to
+// join. With `=` it chooses between the lookups and a read of every contract
+// of every partition, and it prices a lookup over all partitions: one old day
+// whose contracts are nearly all deleted, with its index still at full size,
+// then makes the read of every contract look cheaper. A lookup in a subquery
+// of its own (LATERAL with OFFSET 0) can't move the plan either, but the
+// workers then hand every sweep to the session's own process, which looks up
+// all the contracts alone. A contract id is the table's primary key, so a
+// sweep finds at most one contract.
 var operatorBlockPointsSweepSql = `
 	SELECT
 		sweep.network_id,
@@ -442,20 +446,15 @@ var operatorBlockPointsSweepSql = `
 		MIN(sweep.sweep_time),
 		COUNT(*)
 	FROM transfer_escrow_sweep AS sweep
-	CROSS JOIN LATERAL (
-		SELECT contract.contract_id
-		FROM transfer_contract AS contract
-		WHERE
-			contract.contract_id = sweep.contract_id AND
-			$3 <= contract.close_time AND
-			contract.outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination')
-		OFFSET 0
-	) AS settled_contract
+	INNER JOIN transfer_contract AS contract ON
+		contract.contract_id = ANY(ARRAY[sweep.contract_id])
 	WHERE
 		$1 <= sweep.sweep_time AND
 		sweep.sweep_time < $2 AND
 		sweep.payment_id IS NULL AND
-		` + pointsPaidSweepSql("sweep") + `
+		` + pointsPaidSweepSql("sweep") + ` AND
+		$3 <= contract.close_time AND
+		contract.outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination')
 	GROUP BY sweep.network_id
 `
 

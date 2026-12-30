@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -69,4 +71,46 @@ func TestSnTopCompletedTempo(t *testing.T) {
 	connect.AssertEqual(t, clock.EndTime.After(anchorTime), false)
 	connect.AssertEqual(t, anchorTime.Sub(clock.EndTime) < SnTopTempoDuration, true)
 	connect.AssertEqual(t, SnTopTempoAt(nil, anchorTime).Index, clock.Index+1)
+}
+
+// A settlement epoch's start is counted from the anchor in both directions. A
+// time.Duration ends after 292 years, and a JSON time with the year 9999.
+func TestSnTopTempoAnchorEpochStartTime(t *testing.T) {
+	at := time.Date(2026, 12, 25, 18, 40, 0, 0, time.UTC)
+	anchor := &SnTopTempoAnchor{Block: 1_001_900, TimeMs: at.UnixMilli(), Epoch: 7, EpochStartBlock: 1_000_000, EpochBlocks: 50_400}
+	start := at.Add(-1_900 * SnTopBlockTime)
+	for _, c := range []struct {
+		epoch uint64
+		want  time.Time
+	}{
+		{epoch: 0, want: start.AddDate(0, 0, -7*7)},
+		{epoch: 6, want: start.AddDate(0, 0, -7)},
+		{epoch: 7, want: start},
+		{epoch: 8, want: start.AddDate(0, 0, 7)},
+		{epoch: 27_007, want: start.AddDate(0, 0, 7*27_000)},
+		{epoch: 1_000_000},
+		{epoch: math.MaxUint32},
+		{epoch: math.MaxUint32 + 1},
+		{epoch: math.MaxUint64},
+	} {
+		got := anchor.EpochStartTime(c.epoch)
+		if c.want.IsZero() {
+			if got != nil {
+				t.Errorf("epoch %d starts %v, want no time", c.epoch, got)
+			}
+			continue
+		}
+		if got == nil || !got.Equal(c.want) {
+			t.Errorf("epoch %d starts %v, want %v", c.epoch, got, c.want)
+			continue
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Errorf("epoch %d: %v", c.epoch, err)
+		}
+	}
+	// an anchor without the epoch's length counts the default
+	anchor.EpochBlocks = 0
+	if got := anchor.EpochStartTime(8); got == nil || !got.Equal(start.Add(snTopDefaultEpochBlocks*SnTopBlockTime)) {
+		t.Errorf("epoch 8 starts %v by the default length", got)
+	}
 }

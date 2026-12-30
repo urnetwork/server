@@ -46,9 +46,21 @@ const (
 	VerifyPurchaseStatusWrongNetwork    = "wrong_network"
 )
 
+// VerifyPurchaseReasonAccountUsedLately is why a restore was refused when the purchase
+// is on a guest account with no sign-in that was used in the last 30 days
+// (model.UnreachableGuestIdleTime). If the person no longer has its device, a restore
+// from VerifyStorePurchaseResult.RetryDay on moves the purchase to them.
+const VerifyPurchaseReasonAccountUsedLately = "account_used_lately"
+
 type VerifyStorePurchaseResult struct {
 	Status     string     `json:"status"`
 	ExpiryTime *time.Time `json:"expiry_time,omitempty"`
+	// Why a wrong_network answer may change by itself
+	// (VerifyPurchaseReasonAccountUsedLately), and the first day on which a new
+	// report can move the purchase, YYYY-MM-DD: a calendar day that counts from its
+	// first hour in every time zone. Both are empty on every other answer.
+	Reason   string `json:"reason,omitempty"`
+	RetryDay string `json:"retry_day,omitempty"`
 	// Why the purchase will never credit, beside status invalid, when the app
 	// has something to say about it: a Stripe trial whose card failed its
 	// check when it was attached (PurchaseErrorCodeIncorrectCvc; the buyer

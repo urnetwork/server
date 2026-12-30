@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/task"
 )
 
 // A legacy reservation of 100 bytes closed with two 11-byte finals. The second
@@ -101,37 +100,6 @@ func requireLegacySettlementTestState(t testing.TB, ctx context.Context, f netEs
 	}
 }
 
-// Account totals are now projected separately from the financial commit. Tests
-// that inspect the applied account explicitly run the real task target first;
-// this helper leaves each applied pending row for the worker lifecycle controls.
-func projectLegacyProviderTotalsForTest(t testing.TB, ctx context.Context) {
-	t.Helper()
-	target := task.NewTaskTarget(ApplyLegacyProviderTotals)
-	taskIds := []server.Id{}
-	server.Db(ctx, func(conn server.PgConn) {
-		rows, err := conn.Query(ctx, `SELECT task_id FROM pending_task
-            WHERE function_name=$1 AND NOT COALESCE((args_json::jsonb->>'applied')::boolean,false)
-            ORDER BY task_id`, target.TargetFunctionName())
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				var taskId server.Id
-				server.Raise(rows.Scan(&taskId))
-				taskIds = append(taskIds, taskId)
-			}
-		})
-	})
-	pending := task.GetTasks(ctx, taskIds...)
-	for _, taskId := range taskIds {
-		owner := pending[taskId]
-		if owner == nil {
-			t.Fatal("legacy provider projection lost its pending owner")
-		}
-		if _, _, err := target.RunSpecific(ctx, owner); err != nil {
-			t.Fatalf("legacy provider total projection failed: %v", err)
-		}
-	}
-}
-
 // The bytes one contract swept to the destination network.
 func requireLegacyProviderSwept(t testing.TB, ctx context.Context, f netEscrowOrderingTestFixture, id server.Id, bytes int64) {
 	t.Helper()
@@ -175,7 +143,7 @@ func requireLegacyProviderCohortDurability(t testing.TB, ctx context.Context, f 
             COALESCE((SELECT provided_net_revenue_nano_cents FROM account_balance WHERE network_id=$2),0),
             COALESCE((SELECT sum((allocation->>'bytes')::bigint) FROM unapplied),0),
             COALESCE((SELECT sum((allocation->>'revenue')::bigint) FROM unapplied),0)`,
-			ids, f.destinationNetworkId, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()).Scan(
+			ids, f.destinationNetworkId, removedProviderTotalsFunctionName).Scan(
 			&swept, &provided, &sweptRevenue, &providedRevenue, &pendingBytes, &pendingRevenue))
 		revenue := int64(0)
 		if len(expectedRevenue) > 0 {

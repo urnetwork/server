@@ -324,7 +324,7 @@ func TestByJwtPairMissingRefusesToSign(t *testing.T) {
 }
 
 // A pair the vault gains while a verifier runs verifies on a reread, and
-// signs only once settled; pairs are kept out of DerivedKeys' single keys.
+// signs only once settled; a pair derives no key (derived_key.go).
 func TestByJwtPairRotation(t *testing.T) {
 	vault := newByJwtPairTestVault(t)
 	clock := newByJwtTestClock()
@@ -336,8 +336,10 @@ func TestByJwtPairRotation(t *testing.T) {
 	}
 	verifier := newByJwtPairTestKeyring(t, vault, clock)
 	verifier.heldKeys()
-	if n := len(verifier.heldKeys().privateKeysSigningFirst(nil)); n != 1 {
-		t.Fatalf("%d single private keys, want 1", n)
+	for _, purpose := range derivedKeyPurposes() {
+		if n := len(verifier.heldKeys().derivedKeys(purpose, verifier.settings)); n != 1 {
+			t.Fatalf("%s: %d derived keys, want the single key's", purpose.name, n)
+		}
 	}
 
 	second := writeByJwtPairTestPair(t, vault, "pair-2.key", 1)

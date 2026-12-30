@@ -521,29 +521,28 @@ func SweepOrphanContractDataPost(
 //
 // The redis net escrow counter is an approximate, expiring mirror. Dropped
 // mirror posts can still create drift within its lifetime, so this periodically
-// compares each active balance with PostgreSQL and applies an additive
-// correction. Page-local source snapshots and additive corrections are
-// required; see model.ReconcileNetEscrow and SIGNALS.md §5.11.
-//
-// Each run hands the next the horizon of the last full pass, so a run tests
-// only the balances that ended since for an open contract, and a full pass
-// runs at least daily (model.ReconcileCachedNetEscrowWithHorizon). A run
-// without a horizon, the first or one scheduled by a build that keeps none,
-// is a full pass.
+// compares each current balance with PostgreSQL and publishes the exact amount
+// at its revision; see model.ReconcileCachedNetEscrow and SIGNALS.md §5.11.
+// Balances that ended are left to the operator's command
+// (model.ReconcileNetEscrow), so a round's work follows the current balances. A
+// run that has used its time hands its position to the next, which goes on
+// from there (model.ReconcileCachedNetEscrowAfter).
 //
 // A run starts no sooner than RunStartInterval after the previous run
 // started, 15 minutes (owner, 2026-12-04), so the shorter runs do not run
 // more often. Scheduling at startup asks for no sooner than that from now,
 // which never moves a pending run earlier.
 
+// A pending run of a build that handed on a "horizon" is read without it and
+// starts a round; that build reads a run of this one as its first.
 type ReconcileNetEscrowArgs struct {
-	// the last full pass's horizon; nil for a full pass
-	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
+	// the last balance the round has checked; nil starts a round
+	After *server.Id `json:"after,omitempty"`
 }
 
 type ReconcileNetEscrowResult struct {
-	// handed by Post to the next run
-	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
+	// handed by Post to the next run; nil when the round is complete
+	After *server.Id `json:"after,omitempty"`
 	// when this run started, which the next run's start follows
 	StartTime time.Time `json:"start_time"`
 }
@@ -552,19 +551,19 @@ func ScheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.
 	scheduleReconcileNetEscrow(clientSession, tx, nil, server.NowUtc().Add(model.DefaultNetEscrowReconcileSettings().RunStartInterval))
 }
 
-// A pending run keeps its own arguments and the earlier of the two run
-// times, so scheduling it again at startup keeps its horizon and its time.
-func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx, horizon *model.NetEscrowReconcileHorizon, runAt time.Time) {
+// A pending run keeps its own arguments and the earlier of the two run times,
+// so scheduling it again at startup keeps its position and its time.
+func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx, after *server.Id, runAt time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
 		ReconcileNetEscrow,
 		&ReconcileNetEscrowArgs{
-			Horizon: horizon,
+			After: after,
 		},
 		clientSession,
 		task.RunOnce("reconcile_net_escrow"),
 		task.RunAt(runAt),
-		task.MaxTime(30*time.Minute),
+		task.MaxTime(model.DefaultNetEscrowReconcileSettings().RunMaxTime),
 	)
 }
 
@@ -584,9 +583,9 @@ func ReconcileNetEscrow(
 	clientSession *session.ClientSession,
 ) (*ReconcileNetEscrowResult, error) {
 	startTime := server.NowUtc()
-	driftByNetworkId, balanceCount, horizon, full := model.ReconcileCachedNetEscrowWithHorizon(
+	driftByNetworkId, balanceCount, nextAfter := model.ReconcileCachedNetEscrowAfter(
 		clientSession.Ctx,
-		reconcileNetEscrow.Horizon,
+		reconcileNetEscrow.After,
 		model.DefaultNetEscrowReconcileSettings(),
 	)
 
@@ -607,14 +606,12 @@ func ReconcileNetEscrow(
 		model.ByteCountHumanReadable(overReserved),
 		model.ByteCountHumanReadable(underReserved),
 	)
-	// worded so that it is not read as the line above
-	if full {
-		glog.Infof("[sm]net escrow horizon: a full pass; until the next, passes test the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
-	} else {
-		glog.Infof("[sm]net escrow horizon: a partial pass tested the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
+	if nextAfter != nil {
+		// worded so that it is not read as the line above
+		glog.Infof("[sm]net escrow round: the run's time ended after %d balances, the next run goes on from there\n", balanceCount)
 	}
 	return &ReconcileNetEscrowResult{
-		Horizon:   horizon,
+		After:     nextAfter,
 		StartTime: startTime,
 	}, nil
 }
@@ -628,7 +625,7 @@ func ReconcileNetEscrowPost(
 	scheduleReconcileNetEscrow(
 		clientSession,
 		tx,
-		reconcileNetEscrowResult.Horizon,
+		reconcileNetEscrowResult.After,
 		reconcileNetEscrowNextRunAt(reconcileNetEscrowResult, server.NowUtc(), model.DefaultNetEscrowReconcileSettings()),
 	)
 	return nil

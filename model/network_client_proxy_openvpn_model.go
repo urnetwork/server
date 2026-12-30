@@ -39,6 +39,7 @@ import (
 	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // The proxy.yml service name of a block's OpenVPN port, which serves udp and
@@ -75,8 +76,10 @@ func DefaultProxyOpenVpnSettings() *ProxyOpenVpnSettings {
 // fields; the answer that makes a profile shows every field, the only time
 // the file and its keys are shown.
 type OpenVpnProfile struct {
-	ProfileId  server.Id  `json:"profile_id"`
-	ServerName string     `json:"server_name"`
+	ProfileId  server.Id `json:"profile_id"`
+	ServerName string    `json:"server_name"`
+	// 0 in the list when proxy.yml doesn't tell the port of the proxy's host
+	// (serverProxyConfigOfHost)
 	Port       int        `json:"port"`
 	Transport  string     `json:"transport"`
 	CreateTime time.Time  `json:"create_time"`
@@ -192,7 +195,7 @@ func LoadOpenVpnVaultConfig() (*OpenVpnVaultConfig, error) {
 	// cannot seem to choose what is locked (the key exchange, for one)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&config); err != nil {
-		return nil, fmt.Errorf("openvpn.yml does not parse: %w", err)
+		return nil, yamlerror.Decode("openvpn.yml", configBytes, &config, err)
 	}
 	if config.CaCert == "" || len(config.TlsCryptV2ServerKeys) == 0 {
 		return nil, errors.New("openvpn.yml has no ca_cert or no tls_crypt_v2_server_keys")
@@ -595,10 +598,9 @@ func CreateProxyOpenVpnProfileWithRecord(
 		glog.Errorf("[ovpn]no issuer: %s\n", err)
 		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultUnavailable, unavailable), nil
 	}
-	servicePorts, hostKnown := LoadServerProxyConfig().Hosts[proxyHost][block]
-	if !hostKnown {
-		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultUnavailable, unavailable), nil
-	}
+	// the proxy stays on its host, also when the host takes no new proxies; the
+	// host's word says whether it serves OpenVPN
+	_, servicePorts := serverProxyConfigOfHost(proxyHost, block)
 	capableHosts := proxyOpenVpnCapableHosts(ctx, map[string]map[string]map[string]int{
 		proxyHost: {block: servicePorts},
 	}, issuer.Fingerprints())
@@ -1030,10 +1032,10 @@ func addProxyOpenVpnProfilesToClientList(ctx context.Context, result *NetworkCli
 		proxyIdProfiles = loadProxyOpenVpnProfilesInConn(ctx, conn, slices.Collect(maps.Keys(proxyClients)))
 	})
 	now := proxyOpenVpnNow()
-	hosts := LoadServerProxyConfig().Hosts
 	for proxyId, profiles := range proxyIdProfiles {
 		proxyClient := proxyClients[proxyId]
-		port := hosts[proxyClient.ProxyHost][proxyClient.Block][ProxyOpenVpnService]
+		_, servicePorts := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
+		port := servicePorts[ProxyOpenVpnService]
 		for _, profile := range profiles {
 			if !profile.live(now) {
 				continue

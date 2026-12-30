@@ -1672,7 +1672,7 @@ func TestNetworkPeerListenerNoConnectionGrowth(t *testing.T) {
 		defer cancel()
 
 		// INFO clients counters are server-wide: they count every process
-		// sharing this redis (concurrent test runs, the sim-latency fleet),
+		// sharing this redis (concurrent test runs),
 		// so asserting on them false-fails whenever anything else is
 		// connected. Parse CLIENT LIST instead and count only connections
 		// SELECTed onto this env's leased db — the invariants stay

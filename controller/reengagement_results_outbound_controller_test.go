@@ -13,7 +13,6 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/reengagement"
-	"github.com/urnetwork/server/session"
 )
 
 // The outbound campaigns' rows, per experiment and arm: a holdout's virtual
@@ -192,9 +191,8 @@ func (self *outboundResultsSeed) turnedMailOn(days float64) func(networkId serve
 	}
 }
 
-// The nightly rollup and GET /admin/reengagement/results over both outbound
-// campaigns. Mailed and virtual exposures count per arm above the volume
-// floor. Team measures are available once the Team schema is applied. Burner
+// The nightly rollup over both outbound campaigns, and the rows a readout reads
+// from its table. Mailed and virtual exposures count per arm. Team measures are available once the Team schema is applied. Burner
 // creation is unavailable even when networks enabled mail during the window.
 func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 	env := server.DefaultTestEnv()
@@ -205,9 +203,6 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 		const holdout = model.ExperimentVariantHoldout
 		teamLinked := server.SidecarMg1Linked() && server.SidecarMg6Linked()
 
-		previousBearers := onboardingAdminBearers
-		onboardingAdminBearers = func() []string { return []string{"synthetic-outbound-admin"} }
-		defer func() { onboardingAdminBearers = previousBearers }()
 		// a hundred days ago, so every window has closed, Bot's release included
 		day := server.NowUtc().Truncate(24 * time.Hour).Add(-100 * 24 * time.Hour)
 		defer model.Testing_SetReengagementConfig(&model.ReengagementConfig{Outbound: model.ReengagementOutboundConfig{
@@ -246,7 +241,7 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 		for range 5 {
 			seed.episode(relaunch, holdout, "android", seed.connected(89))
 		}
-		// an arm of three exposures, under the floor
+		// an arm of three exposures
 		for range 3 {
 			seed.episode(team, "tiny", "macos", seed.answered(reengagement.AnswerSecurity), seed.madeTeam(1, 1))
 		}
@@ -275,17 +270,7 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 			t.Errorf("the rollup leaves out %v, want %v", got, wantNotMeasured)
 		}
 
-		clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-		defer clientSession.Cancel()
-		clientSession.Header["Authorization"] = []string{"Bearer synthetic-outbound-admin"}
-		window := day.Format(time.DateOnly)
-		page, err := AdminReengagementResults(&AdminReengagementResultsArgs{From: window, To: window, Stream: reengagement.StreamOutbound}, clientSession)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := names(page.NotMeasured); !slices.Equal(got, wantNotMeasured) {
-			t.Errorf("the readout leaves out %v, want %v", got, wantNotMeasured)
-		}
+		rows := model.Testing_ReadReengagementResults(ctx, day, day)
 
 		// Each arm's sums over its rows.
 		type arm struct {
@@ -295,7 +280,10 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 			sawTeams, sawBot, sawAnswers              bool
 		}
 		arms := map[string]*arm{}
-		for _, r := range page.Rows {
+		for _, r := range rows {
+			if r.Stream != reengagement.StreamOutbound {
+				t.Fatalf("a row of stream %q", r.Stream)
+			}
 			a := arms[r.Experiment+"/"+r.Variant]
 			if a == nil {
 				a = &arm{}
@@ -324,9 +312,8 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 			}
 			a.sawBot = add(&a.bot, r.BotReleased) || a.sawBot
 		}
-		// the floor is on an arm's total, so the arm of three is left out whole
-		if len(arms) != 4 || arms["outbound_team_test/tiny"] != nil {
-			t.Fatalf("arms %v, want the four over the floor of %d", arms, page.MinExposures)
+		if len(arms) != 5 {
+			t.Fatalf("arms %v, want five", arms)
 		}
 		want := map[string]arm{
 			"outbound_team_test/control": {exposures: 12, virtual: 0, reactivation7d: 1, reactivation90d: 2,
@@ -337,6 +324,7 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 				bot: 5, sawBot: true},
 			"outbound_relaunch_test/holdout": {exposures: 10, virtual: 10, reactivation7d: 0, reactivation90d: 5,
 				bot: 5, sawBot: true},
+			"outbound_team_test/tiny": {exposures: 3, teams: 3, invited: 3, answers: 3, sawTeams: true, sawAnswers: true},
 		}
 		for key, w := range want {
 			// what a table that is not there leaves out
@@ -349,7 +337,7 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 		}
 
 		// left out is null in the answer, never 0
-		body, err := json.Marshal(page)
+		body, err := json.Marshal(rows)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -358,16 +346,6 @@ func TestReengagementResultsOutboundRollupAndReadout(t *testing.T) {
 		}
 		if !strings.Contains(string(body), `"burner_address_14d":null`) {
 			t.Error("an unavailable Burner count must read as null")
-		}
-		// every page that holds outbound rows says so, and a page with none
-		// says nothing
-		other, err := AdminReengagementResults(&AdminReengagementResultsArgs{From: window, To: window, Stream: reengagement.StreamLapsed}, clientSession)
-		if err != nil || len(other.Rows) != 0 || other.NotMeasured == nil || len(other.NotMeasured) != 0 {
-			t.Errorf("a page with no outbound rows %+v, %v", other, err)
-		}
-		first, err := AdminReengagementResults(&AdminReengagementResultsArgs{From: window, To: window, Stream: reengagement.StreamOutbound, Limit: 1}, clientSession)
-		if err != nil || len(first.Rows) != 1 || first.NextCursor == nil || !slices.Contains(names(first.NotMeasured), "local_model_runs:never_per_arm") {
-			t.Errorf("a page of one relaunch row %+v, %v", first, err)
 		}
 	})
 }

@@ -271,7 +271,11 @@ func TestPgGroupedCompletionProjectionAndBoundaries(t *testing.T) {
 	for _, closeTask := range []bool{true, false} {
 		signal := NewNetEscrowSignal()
 		class := "netescrow-reconcile-overrun"
-		base := Row{"completed", "119", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}
+		below, limit := "539", "540"
+		if closeTask {
+			below, limit = "119", "120"
+		}
+		base := Row{"completed", below, "0", "00000000-0000-0000-0000-000000000001", "1788000000"}
 		phaseColumn, durationColumn, ageColumn, taskColumn := 0, 1, 2, 3
 		if closeTask {
 			signal = NewCloseDurationSignal()
@@ -280,12 +284,12 @@ func TestPgGroupedCompletionProjectionAndBoundaries(t *testing.T) {
 			phaseColumn, durationColumn, ageColumn, taskColumn = 1, 2, 3, 0
 		}
 		for _, age := range []string{"0", "2700"} {
-			for _, duration := range []string{"0", "119", "120", "2147483647"} {
+			for _, duration := range []string{"0", below, limit, "2147483647"} {
 				row := append(Row(nil), base...)
 				row[durationColumn] = duration
 				row[ageColumn] = age
 				alerts := pgGroupedRun(t, signal, []Row{row}, nil, "", "")
-				if duration == "120" || duration == "2147483647" {
+				if duration == limit || duration == "2147483647" {
 					pgGroupedRequireClasses(t, alerts, class)
 				} else {
 					pgGroupedRequireClasses(t, alerts)
@@ -309,7 +313,7 @@ func TestPgGroupedCompletionProjectionAndBoundaries(t *testing.T) {
 			pgGroupedRequireClasses(t, pgGroupedRun(t, signal, []Row{row}, nil, "", ""), "cannot-observe")
 		}
 		good := append(Row(nil), base...)
-		good[durationColumn] = "120"
+		good[durationColumn] = limit
 		bad := append(Row(nil), base...)
 		bad[taskColumn] = "00000000-0000-0000-0000-000000000002"
 		bad[durationColumn] = "private-grouped-sentinel"
@@ -331,16 +335,16 @@ func TestPgGroupedCompletionAmbiguityDoesNotResurfaceActiveHeartbeat(t *testing.
 		{signal: NewCloseDurationSignal(), function: "CloseExpiredContracts", row: Row{"00000000-0000-0000-0000-000000000001", "completed", "private-grouped-sentinel", "0", "1788000000"}},
 		{signal: NewNetEscrowSignal(), function: "ReconcileNetEscrow", row: Row{"completed", "private-grouped-sentinel", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}},
 	} {
-		log := "[00000000-0000-0000-0000-000000000001]eval active(130.0s) synthetic/work." + test.function + "({})"
+		log := "[00000000-0000-0000-0000-000000000001]eval active(600.0s) synthetic/work." + test.function + "({})"
 		pgGroupedRequireClasses(t, pgGroupedRun(t, test.signal, []Row{test.row}, nil, log, ""), "cannot-observe")
 	}
 }
 
 // A valid reservation row remains independent of rejected completion siblings.
 func TestPgGroupedReservationProjectionAndBoundaries(t *testing.T) {
-	for _, age := range []string{"120", "1800", "1801", "2147483647"} {
+	for _, age := range []string{"120", "600", "601", "2147483647"} {
 		class := "netescrow-reservation-overrun"
-		if age == "1801" || age == "2147483647" {
+		if age == "601" || age == "2147483647" {
 			class = "netescrow-reservation-detached"
 		}
 		good := Row{"reservation-page", "1", age, "", "0"}
@@ -351,7 +355,7 @@ func TestPgGroupedReservationProjectionAndBoundaries(t *testing.T) {
 		}
 	}
 	duplicate := Row{"reservation-page", "1", "120", "", "0"}
-	completed := Row{"completed", "120", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}
+	completed := Row{"completed", "540", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}
 	pgGroupedRequireClasses(t, pgGroupedRun(t, NewNetEscrowSignal(), []Row{duplicate, completed, duplicate}, nil, "", ""), "netescrow-reconcile-overrun", "cannot-observe")
 	for _, row := range []Row{
 		{"reservation-page", "1", "private-grouped-sentinel", "", "0"},
@@ -367,7 +371,7 @@ func TestPgGroupedReservationProjectionAndBoundaries(t *testing.T) {
 // Every optional PGSS field is checked without erasing the independently
 // completed task incident. Endpoint counters remain interval-unqualified.
 func TestPgGroupedNetEscrowProfileRejectsMalformedNumbers(t *testing.T) {
-	completed := []Row{{"completed", "120", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}}
+	completed := []Row{{"completed", "540", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}}
 	base := Row{"1", "1000", "1000", "1", "10", "10", "1", "0", "0"}
 	for column := range base {
 		for _, value := range []string{"", "NaN", "Inf", "-1", "1e309", "1e-9999", "private-grouped-sentinel"} {

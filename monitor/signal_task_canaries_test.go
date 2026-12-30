@@ -702,7 +702,7 @@ func TestTaskCanariesSignalDiagnosesReliabilityRollingIndexRegression(t *testing
 				diagnosticQuery = query
 				return []Row{{
 					"rolling-leave", "1515", "", "", "192.0.2.44/32",
-					"2", "1", "4", "4", "4", "55", "true", "true", "3", "1900", "1000", "true",
+					"2", "1", "3", "3", "3", "55", "true", "true", "3", "1900", "2", "true",
 				}}, nil
 			case strings.Contains(query, "WITH failures AS"):
 				return nil, nil
@@ -744,7 +744,7 @@ func TestTaskCanariesSignalDiagnosesReliabilityRollingIndexRegression(t *testing
 		"current_windows=true",
 		"old_index_present=true covering_index_ready=true",
 		"directly falsifies the old repeated-full-anchor diagnosis",
-		"All 4 running windows",
+		"All 3 running windows",
 		"legacy child for a 30-block rolling-leave slice estimated at 2,142,377 rows",
 		"PostgreSQL retained that transaction",
 		"Server commit fcb4de54",
@@ -800,7 +800,7 @@ func TestTaskCanariesSignalDiagnosesIntentionalReliabilityAnchor(t *testing.T) {
 			case strings.Contains(query, "monitor_reliability_task_diagnostic"):
 				return []Row{{
 					"full-anchor-insert", "1515", "IO", "DataFileRead", "2001:db8::3/128",
-					"1", "0", "4", "4", "4", "245", "false", "true", "-1", "12", "1000", "true",
+					"1", "0", "3", "3", "3", "245", "false", "true", "-1", "12", "2", "true",
 				}}, nil
 			case strings.Contains(query, "WITH failures AS"):
 				return nil, nil
@@ -836,10 +836,11 @@ func TestTaskCanariesSignalDiagnosesIntentionalReliabilityAnchor(t *testing.T) {
 		"sql_source=edge-3",
 		"classification_guard_present=true",
 		"max_reanchor_distance_blocks=245",
-		"max_reanchor_lookback_index=1000",
+		"max_reanchor_lookback_index=2",
 		"directly confirming a full reliability re-anchor",
-		"Lookback index 1000 is 245 target blocks beyond its last recompute",
-		"past the four-hour (240-block) boundary",
+		"Client lookback index 2 is 245 target blocks beyond its last recompute",
+		"past the 240-block re-anchor interval of the client windows",
+		"check which task the active statement belongs to",
 		"deploy Taskworker from Server commit fcb4de54 or later",
 		"transaction-local two-hour PostgreSQL checkpoint timeout",
 		"next ordinary half-hour cycle uses the rolling path",
@@ -1531,7 +1532,7 @@ func TestTaskCanariesSignalAttributesReliabilityRetryWithCurrentRollingDiagnosti
 		case strings.Contains(query, "monitor_reliability_task_diagnostic"):
 			return []Row{{
 				"rolling-leave", "120", "", "", "", "1", "0",
-				"4", "4", "4", "55", "true", "true", "42", "11086", "1000", "true",
+				"3", "3", "3", "55", "true", "true", "42", "11086", "2", "true",
 			}}, nil
 		default:
 			return nil, nil

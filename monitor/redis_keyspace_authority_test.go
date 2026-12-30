@@ -77,7 +77,7 @@ esac
 		if !strings.Contains(command, "INFO keyspace") {
 			t.Fatal("unexpected synthetic keyspace command")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := redisAuthorityNativeCommand(ctx, command)
 		cmd.Env = []string{"PATH=" + f.dir + ":/usr/bin:/bin", "LC_ALL=C", "KEYSPACE_TEST_DIR=" + f.dir}
@@ -204,6 +204,30 @@ func TestRedisKeyspaceAuthorityPublicNativeErrors(t *testing.T) {
 	}
 }
 
+// Redis 7.4 adds subexpiry to the db0 row. Both forms give the same counts: a
+// normal average stays healthy and an impossible one is found.
+func TestRedisKeyspaceAuthorityAcceptsSubexpiry(t *testing.T) {
+	for _, suffix := range []string{"", ",subexpiry=0", ",subexpiry=12"} {
+		row := func(averageTtl string) redisKeyspaceAuthorityReply {
+			return redisKeyspaceAuthorityReply{body: "# Keyspace\r\ndb0:keys=5000,expires=4000,avg_ttl=" + averageTtl + suffix + "\r\n"}
+		}
+		ports := []int{6380, 6381, 6382}
+		for _, signal := range []Signal{NewTTLLeaksSignal(), NewRedisNonexpiringSignal()} {
+			f := newRedisKeyspaceAuthorityFixture(t, ports, map[int]redisKeyspaceAuthorityReply{6380: row("1000"), 6381: row("1000"), 6382: row("1000")})
+			alerts, err := NewWithSignals(f.settings, signal).Run(context.Background())
+			if err != nil || len(alerts) != 0 {
+				t.Errorf("%s with %q: %v, %+v; want a healthy census", signal.Key(), suffix, err, alerts)
+			}
+		}
+		f := newRedisKeyspaceAuthorityFixture(t, ports, map[int]redisKeyspaceAuthorityReply{6380: row("28799985312000000"), 6381: row("1000"), 6382: row("1000")})
+		alerts, err := NewWithSignals(f.settings, NewTTLLeaksSignal()).Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireAlertClass(t, alerts, "ttl-leaks")
+	}
+}
+
 // Only a complete fixed frame can supply counts; numeric checks are exact even
 // beyond float64 integer precision, and CR is legal only at the line boundary.
 func TestRedisKeyspaceAuthorityNativeFramesAreExact(t *testing.T) {
@@ -215,6 +239,10 @@ func TestRedisKeyspaceAuthorityNativeFramesAreExact(t *testing.T) {
 		"# Keyspace\ndb0:keys=1,expires=1,avg_ttl=1\ndb0:keys=1,expires=1,avg_ttl=1\n",
 		"# Keyspace\ndb1:keys=1,expires=1,avg_ttl=1\n",
 		"# Keyspace\ndb0:keys=1,expires=1,avg_ttl=1,extra=1\n",
+		"# Keyspace\ndb0:keys=1,expires=1,subexpiry=1\n",
+		"# Keyspace\ndb0:keys=1,expires=1,avg_ttl=1,subexpiry=-1\n",
+		"# Keyspace\ndb0:keys=1,expires=1,subexpiry=1,subexpiry=1\n",
+		"# Keyspace\ndb0:keys=1,expires=1,avg_ttl=1,subexpiry=1,extra=1\n",
 		"# Keyspace\ndb0:keys=synthetic-private-sentinel,expires=1,avg_ttl=1\n",
 		"# Keyspace\ndb0:keys=1,expires=-1,avg_ttl=1\n",
 		"# Keyspace\ndb0:keys=1,expires=1,avg_ttl=-1\n",

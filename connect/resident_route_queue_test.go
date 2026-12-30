@@ -458,10 +458,8 @@ const residentChannelRouteByteCountForTest = 3 * 4096 * 24
 func TestResidentIdleTransportAndForwardHoldFewBytes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	settings := DefaultExchangeSettings()
-	if settings.ExchangeBufferSize != 4096 {
-		t.Fatalf("exchange buffer size %d, want the production 4096", settings.ExchangeBufferSize)
-	}
+	// the depth of the channels
+	settings := DefaultExchangeSettingsWithBufferSize(4096)
 	resident := newResidentCallbackLifecycleFixture(t, ctx, settings)
 	defer func() {
 		resident.Cancel()

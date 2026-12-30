@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
@@ -27,6 +28,7 @@ import (
 	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 func base32Encoder() *base32.Encoding {
@@ -76,15 +78,52 @@ type ServerProxyConfigWg struct {
 	PrivateKey string `yaml:"private_key"`
 }
 
+// BlockServicePorts gives the ports, service -> port, of a (host, block) that
+// proxy clients already have. Hosts says where new proxies go, so a host that
+// takes no more of them is not in it, though it still runs, or another host
+// serves its clients under its name (ProxyAliasHosts). A block has the same
+// ports on every host, so for a (host, block) that is not listed they are those
+// of the listed hosts with the block. A service whose port differs between
+// those hosts is left out, since nothing says which one is right. Empty when no
+// listed host has the block. It does not say that the host runs: its own word
+// does (AnnounceProxyWgSecretCapability, AnnounceProxyOpenVpnCapability).
+func (self *ServerProxyConfig) BlockServicePorts(proxyHost string, block string) map[string]int {
+	if servicePorts, ok := self.Hosts[proxyHost][block]; ok {
+		return servicePorts
+	}
+	blockServicePorts := map[string]int{}
+	differing := map[string]bool{}
+	for _, hostBlocks := range self.Hosts {
+		for service, port := range hostBlocks[block] {
+			if blockPort, ok := blockServicePorts[service]; ok && blockPort != port {
+				differing[service] = true
+			}
+			blockServicePorts[service] = port
+		}
+	}
+	for service := range differing {
+		delete(blockServicePorts, service)
+	}
+	return blockServicePorts
+}
+
 var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
-	proxyConfigBytes := server.Vault.RequireBytes("proxy.yml")
-	var proxyConfig ServerProxyConfig
-	err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig)
+	proxyConfig, err := decodeServerProxyConfig(server.Vault.RequireBytes("proxy.yml"))
 	if err != nil {
 		panic(err)
 	}
 	return proxyConfig
 })
+
+// The error names the file and the line, and nothing of the file, which holds
+// secrets.
+func decodeServerProxyConfig(proxyConfigBytes []byte) (ServerProxyConfig, error) {
+	var proxyConfig ServerProxyConfig
+	if err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig); err != nil {
+		return ServerProxyConfig{}, yamlerror.Decode("proxy.yml", proxyConfigBytes, &proxyConfig, err)
+	}
+	return proxyConfig, nil
+}
 
 // the signed proxy id is intended to use in the proxy hostname,
 // to make it hard to guess a proxy id (160 bits of entropy),
@@ -223,6 +262,11 @@ type ProxyDeviceConfig struct {
 
 type ProxyDeviceState struct {
 	Location *sdk.ConnectLocation `json:"location"`
+	// StrictLocation keeps the proxy's exits in Location: its device's local
+	// authority makes every discovery strict (FindProviders2Args.Strict), so a
+	// city or region is never answered from the level above it. Unset, as
+	// every proxy before the field, allows it.
+	StrictLocation bool `json:"strict_location,omitempty"`
 
 	PerformanceProfile *sdk.PerformanceProfile `json:"performance_profile"`
 
@@ -608,6 +652,7 @@ func GetProxyDeviceConfig(ctx context.Context, proxyId server.Id) *ProxyDeviceCo
 	// the hosted proxy device applies this config's initial state at every
 	// creation
 	proxyDeviceConfig.normalizeStoredPerformanceProfile()
+	proxyDeviceConfig.normalizeStoredLocation(ctx)
 	return &proxyDeviceConfig
 }
 
@@ -645,6 +690,7 @@ func GetProxyDeviceConfigForClient(ctx context.Context, clientId server.Id, inst
 		return nil
 	}
 	proxyDeviceConfig.normalizeStoredPerformanceProfile()
+	proxyDeviceConfig.normalizeStoredLocation(ctx)
 	return &proxyDeviceConfig
 }
 
@@ -659,17 +705,33 @@ type connectCountry struct {
 // caches are.
 func init() {
 	server.OnReset(func() {
-		countryCodeConnectCountries = sync.OnceValue(loadCountryCodeConnectCountries)
+		countryCodeConnectCountries = onceRead(loadCountryCodeConnectCountries)
 	})
 }
 
+// Keeps the value of the first read that succeeds. sync.OnceValue keeps a read
+// that panicked too, and panics again at every later call. A read runs under
+// its caller's context, so it ends when that caller's time does.
+func onceRead[T any](read func(context.Context) T) func(context.Context) T {
+	var stateLock sync.Mutex
+	var value T
+	done := false
+	return func(ctx context.Context) T {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if !done {
+			value = read(ctx)
+			done = true
+		}
+		return value
+	}
+}
+
 // county code is lower
-var countryCodeConnectCountries = sync.OnceValue(loadCountryCodeConnectCountries)
+var countryCodeConnectCountries = onceRead(loadCountryCodeConnectCountries)
 
 // Reads every country location, keyed by its lowercase country code.
-func loadCountryCodeConnectCountries() map[string]*connectCountry {
-	ctx := context.Background()
-
+func loadCountryCodeConnectCountries(ctx context.Context) map[string]*connectCountry {
 	m := map[string]*connectCountry{}
 
 	server.Db(ctx, func(conn server.PgConn) {
@@ -703,7 +765,7 @@ func loadCountryCodeConnectCountries() map[string]*connectCountry {
 
 func GetConnectLocationForCountryCode(ctx context.Context, countryCode string) *sdk.ConnectLocation {
 	normalCountryCode := strings.ToLower(countryCode)
-	c, ok := countryCodeConnectCountries()[normalCountryCode]
+	c, ok := countryCodeConnectCountries(ctx)[normalCountryCode]
 	if !ok {
 		return nil
 	}
@@ -758,16 +820,78 @@ func connectLocationOfLocation(location *Location) *sdk.ConnectLocation {
 	return connectLocation
 }
 
-// The location a proxy request names: its location, or the country its country
-// code names. nil when it names neither.
+// The location a proxy request names: the place its location names
+// (proxyLocationPlace), or the country its country code names. nil when it
+// names neither, and when its location names a place that is not found.
 func proxyConfigLocation(ctx context.Context, proxyConfig *ProxyConfig) *sdk.ConnectLocation {
 	if proxyConfig == nil || proxyConfig.InitialDeviceState == nil {
 		return nil
 	}
-	if location := proxyConfig.InitialDeviceState.Location; location != nil {
-		return location
+	if place, named := proxyLocationPlace(ctx, proxyConfig.InitialDeviceState.Location); named {
+		return place
 	}
 	return GetConnectLocationForCountryCode(ctx, proxyConfig.InitialDeviceState.CountryCode)
+}
+
+// The place a proxy's location names, as a location a device connects to: a
+// device finds providers by the connect location id alone. A location that has
+// one is returned as it is. One without it names the place of its city, region
+// or country location id, by its location type, else the country of its
+// country code. A city or region that comes without its id is not widened to
+// its country. named is whether the location names a place at all, and place is
+// nil when the place it names is not found.
+func proxyLocationPlace(ctx context.Context, location *sdk.ConnectLocation) (place *sdk.ConnectLocation, named bool) {
+	if location == nil {
+		return nil, false
+	}
+	if id := location.ConnectLocationId; id != nil &&
+		(id.ClientId != nil || id.LocationId != nil || id.LocationGroupId != nil || id.BestAvailable) {
+		return location, true
+	}
+
+	var placeId *sdk.Id
+	country := false
+	switch location.LocationType {
+	case sdk.LocationTypeCity:
+		placeId = location.CityLocationId
+	case sdk.LocationTypeRegion:
+		placeId = location.RegionLocationId
+	case sdk.LocationTypeCountry:
+		placeId = location.CountryLocationId
+		country = true
+	default:
+		placeId = cmp.Or(location.CityLocationId, location.RegionLocationId, location.CountryLocationId)
+		country = location.City == "" && location.Region == ""
+	}
+
+	if placeId != nil {
+		if stored := GetLocation(ctx, server.RequireIdFromBytes(placeId.Bytes())); stored != nil {
+			place = connectLocationOfLocation(stored)
+		}
+	} else if country {
+		if location.CountryCode == "" {
+			return nil, location.Name != "" || location.Country != ""
+		}
+		place = GetConnectLocationForCountryCode(ctx, location.CountryCode)
+	}
+	if place != nil {
+		place.Stable = location.Stable
+		place.StrongPrivacy = location.StrongPrivacy
+		place.ExcludeLocationIds = location.ExcludeLocationIds
+	}
+	return place, true
+}
+
+// Reads back a stored initial location as the place it names, so that the
+// device connects to it. A location whose place is not found reads back as it
+// is. The stored config is not rewritten.
+func (self *ProxyDeviceConfig) normalizeStoredLocation(ctx context.Context) {
+	if self.InitialDeviceState == nil {
+		return
+	}
+	if place, _ := proxyLocationPlace(ctx, self.InitialDeviceState.Location); place != nil {
+		self.InitialDeviceState.Location = place
+	}
 }
 
 type ProxyClient struct {
@@ -800,8 +924,8 @@ type ProxyClient struct {
 	// the rows of proxy_client_openvpn_profile, for a proxy host, from the
 	// same read as wgPeers; never part of any json
 	openvpnProfiles []*ProxyOpenVpnProfileKey
-	// whether the read loaded them: a read that did not (GetActiveProxyWgClients)
-	// says nothing about the proxy's profiles
+	// whether the read loaded them: a read that did not says nothing about the
+	// proxy's profiles
 	openvpnProfilesLoaded bool
 	// the profile a create made, every field, for its answer only
 	createdOpenVpnProfile *OpenVpnProfile
@@ -823,7 +947,9 @@ func (self ProxyClient) GoString() string {
 // A WireGuard config. The answer that makes it has every field; a config
 // without a secret also keeps them in the proxy's json, which the proxies list
 // shows. Of a config with a secret the list shows the public fields only.
-// Printed, it names its peer and no key that opens it.
+// The list's port is 0 when proxy.yml doesn't tell the port of the proxy's host
+// (serverProxyConfigOfHost). Printed, it names its peer and no key that opens
+// it.
 type WgConfig struct {
 	WgProxyPort      int        `json:"wg_proxy_port"`
 	ClientPrivateKey string     `json:"client_private_key"`
@@ -1028,7 +1154,7 @@ func createProxyClientInTx(
 	// set exactly for a config with a secret
 	sealedPresharedKey := ""
 	if opts.EnableWg {
-		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, proxyAliasHosts, proxyHost, block)
+		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, serverProxyConfig, proxyAliasHosts, proxyHost, block)
 		wgConfig, err := newProxyWgConfig(
 			proxyHost,
 			wgPort,
@@ -1246,24 +1372,46 @@ func GetProxyClientsSince(
 	return
 }
 
-// GetActiveProxyWgClients reads the WireGuard proxy clients of a (host,
-// block): the rows with a client ipv4 whose client is active. A host serving
-// an alias (ProxyAliasHosts) reads the alias's clients with it. An alias takes
-// no new clients, so its whole set is read instead of its change rows, which
-// also hold every client without WireGuard. The read uses the
-// (proxy_host, block, client_ipv4) unique index.
-func GetActiveProxyWgClients(
+// GetActiveProxyTunnelClients reads the WireGuard and OpenVPN proxy clients of a
+// (host, block): the rows with a client ipv4 or a profile whose client is
+// active. A host serving an alias (ProxyAliasHosts) reads the alias's clients
+// with it, instead of its change rows, which also hold every client without
+// either. The read uses the (proxy_host, block, client_ipv4) unique index and
+// the profiles' (proxy_host, block) index. maxChangeId is the (host, block)'s
+// newest change from before the clients were read, 0 without one:
+// GetProxyClientsSince from there has the changes the read may have missed. As
+// in a host's reads of its own changes, one is left out: a change with a smaller
+// id whose transaction was still open. The next read of all clients has it.
+func GetActiveProxyTunnelClients(
 	ctx context.Context,
 	proxyHost string,
 	block string,
 ) (
 	proxyClients map[server.Id]*ProxyClient,
+	maxChangeId int64,
 	returnErr error,
 ) {
 	proxyClients = map[server.Id]*ProxyClient{}
 	server.Db(ctx, func(conn server.PgConn) {
-		readTime := server.NowUtc()
+		// the end of the primary key's (proxy_host, block) range
 		result, err := conn.Query(
+			ctx,
+			`
+			SELECT COALESCE(MAX(change_id), 0)
+			FROM proxy_client_change
+			WHERE proxy_host = $1 AND block = $2
+			`,
+			proxyHost,
+			block,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&maxChangeId))
+			}
+		})
+
+		readTime := server.NowUtc()
+		result, err = conn.Query(
 			ctx,
 			`
 			SELECT
@@ -1277,6 +1425,22 @@ func GetActiveProxyWgClients(
 				proxy_client.proxy_host = $1 AND
 				proxy_client.block = $2 AND
 				proxy_client.client_ipv4 IS NOT NULL
+			UNION ALL
+			SELECT
+				proxy_client.proxy_id,
+				proxy_client.proxy_client_json
+			FROM proxy_client
+			INNER JOIN network_client ON
+				network_client.client_id = proxy_client.client_id AND
+				network_client.active
+			WHERE
+				proxy_client.proxy_id IN (
+					SELECT proxy_client_openvpn_profile.proxy_id
+					FROM proxy_client_openvpn_profile
+					WHERE
+						proxy_client_openvpn_profile.proxy_host = $1 AND
+						proxy_client_openvpn_profile.block = $2
+				)
 			`,
 			proxyHost,
 			block,
@@ -1297,6 +1461,7 @@ func GetActiveProxyWgClients(
 			}
 		})
 		setProxyClientWgPeers(proxyClients, loadBlockProxyWgPeersInConn(ctx, conn, proxyHost, block), readTime)
+		setProxyClientOpenVpnProfiles(proxyClients, loadBlockProxyOpenVpnProfilesInConn(ctx, conn, proxyHost, block))
 	})
 	return
 }

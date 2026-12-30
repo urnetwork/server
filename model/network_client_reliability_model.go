@@ -600,11 +600,11 @@ func upsertClientReliabilityStatsBlock(
 		return strings.Compare(a.clientIdStr, b.clientIdStr)
 	})
 
-	// the latency split's stored shares (subnet_latency_split_ab.go), for the
-	// block's valid rows of the subnets it applies to; every other row keeps
-	// 1/k. The block is final, so its valid rows are all here.
+	// the latency split's stored shares (subnet_latency_split_drain.go), for
+	// the block's valid rows of the subnets it applies to; every other row
+	// keeps 1/k. The block is final, so its valid rows are all here.
 	keySharePpbs := map[rowKey]int64{}
-	settings := DefaultSubnetLatencySplitAbSettings()
+	settings := DefaultSubnetLatencySplitDrainSettings()
 	func() {
 		drainRows := []subnetLatencyDrainRow{}
 		drainKeys := []rowKey{}
@@ -631,9 +631,8 @@ func upsertClientReliabilityStatsBlock(
 			})
 			drainKeys = append(drainKeys, key)
 		}
-		blockTime := reliabilityBlockTime(blockNumber)
 		snapshot := subnetLatencySplitSnapshots.current(ctx, server.NowUtc(), settings)
-		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, blockTime, snapshot, settings.Split)
+		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, snapshot, settings.Split)
 		for i, ppb := range sharePpbs {
 			keySharePpbs[drainKeys[i]] = ppb
 		}
@@ -1111,6 +1110,10 @@ func ClientReliabilityRollupSynced(ctx context.Context, now time.Time) (synced b
 // of another classification forward.
 const reliabilityDegradedClassificationVersion = 2
 
+// What the monitor reads (SIGNALS.md §5.7): a window whose marker carries
+// another classification is rebuilt, whatever its age.
+const ReliabilityDegradedClassificationVersion = reliabilityDegradedClassificationVersion
+
 // A maintenance operation that has already run this long is established work,
 // not a momentary catalog sample. Starting the optional multi-partition
 // reliability re-anchor beside it creates avoidable I/O contention and an old
@@ -1205,7 +1208,13 @@ type reliabilityRunningWindow struct {
 	exists                                  bool
 }
 
-const reliabilityObservationVersion = 1
+// How the client windows count. A window another version wrote is recomputed
+// from its blocks, never rolled, whichever way the version differs, so a
+// writer never subtracts minutes it counts otherwise than the writer that
+// added them.
+//   - 1: a client's valid rows
+//   - 2: a client's valid blocks, once however many addresses it held in one
+const reliabilityObservationVersion = 2
 
 func reliabilityRunningObservationCurrent(window reliabilityRunningWindow) bool {
 	return window.observationVersion == reliabilityObservationVersion &&
@@ -1381,7 +1390,7 @@ func writeReliabilityRunningWindow(
 // reliability aggregate over the block range [$1, $2) excluding degraded blocks
 // $3: ind = COUNT of the client's valid rows, rel = SUM of each row's share of
 // its subnet's block: the latency share the drain stored for it
-// (latency_share_ppb, subnet_latency_split_ab.go), else 1/valid_client_count,
+// (latency_share_ppb, subnet_latency_split_drain.go), else 1/valid_client_count,
 // where valid_client_count is the number of valid clients sharing the row's
 // (block_number, client_address_hash). A stored share is written once, so it is
 // as immutable as the block's counts. This is the SAME inner aggregation #1/#3
@@ -1425,6 +1434,13 @@ const reliabilityRunningAggSql = `
 	GROUP BY network_id, client_id
 `
 
+// The client windows' aggregate. A block has a row per address of a client,
+// so a client connected over IPv4 and IPv6 has two and one that changed its
+// address within the block may have two. ind is the client's share of the
+// window's time, which the reliability floors read: it counts a block once,
+// valid when any of the client's rows in it is. rel stays a sum over the rows,
+// as in reliabilityRunningAggSql, and observed_row_count counts them.
+//
 // Keep both validity ranges indexable on (valid,block_number,address_hash).
 // Valid rows retain the existing shared-IP numerator; invalid observations
 // contribute only presence. All-invalid history is observed zero, while a
@@ -1434,8 +1450,17 @@ const reliabilityRunningObservedAggSql = `
 	SELECT network_id,client_id,SUM(ind)::float8 AS ind,SUM(rel)::float8 AS rel,
 		SUM(observed_row_count)::bigint AS observed_row_count
 	FROM (
-		SELECT valid_counts.*,valid_counts.ind::bigint AS observed_row_count
-		FROM (` + reliabilityRunningAggSql + `) AS valid_counts
+		SELECT network_id,client_id,COUNT(DISTINCT block_number)::float8 AS ind,
+			SUM(COALESCE(latency_share_ppb / 1000000000.0, 1.0/valid_client_count))::float8 AS rel,
+			COUNT(*)::bigint AS observed_row_count
+		FROM (
+			SELECT network_id,client_id,block_number,latency_share_ppb,
+				COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
+			FROM client_reliability
+			WHERE valid=true AND $1<=block_number AND block_number<$2
+			AND NOT (block_number=ANY($3::bigint[]))
+		) valid_counts
+		GROUP BY network_id,client_id
 		UNION ALL
 		SELECT network_id,client_id,0::float8 AS ind,0::float8 AS rel,COUNT(*)::bigint AS observed_row_count
 		FROM client_reliability
@@ -1456,9 +1481,9 @@ type reliabilityRunningStep struct {
 	reliabilityRunningShape
 }
 
-// What a lookback aggregates. Client windows count invalid observations and
-// keep a client until its last observation leaves; the network window counts
-// valid rows and keeps a client until its last valid row leaves.
+// What a lookback aggregates. Client windows count valid blocks and invalid
+// observations and keep a client until its last observation leaves; the network
+// window counts valid rows and keeps a client until its last valid row leaves.
 type reliabilityRunningShape struct {
 	observed       bool
 	aggregateSql   string
@@ -1758,7 +1783,7 @@ func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, compl
 			// write scores from the running per-client sums joined to the
 			// query-time location, then remove rows not refreshed in this round
 			// (identified by a stale max_block_number). The running sums already
-			// hold SUM(1.0) (independent_sum) and SUM(1.0/valid_client_count)
+			// hold the valid blocks (independent_sum) and SUM(1.0/valid_client_count)
 			// (reliability_sum) over the window, so this reads the small running
 			// table instead of re-scanning the full client_reliability window.
 			// A row identical to its recomputation, window included, is not

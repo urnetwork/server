@@ -50,7 +50,8 @@ func DefaultReusableNetworkProxySettings() *ReusableNetworkProxySettings {
 // whose device was created with `deviceSpec` and whose initial location is
 // `location`, or nil. Proxies are matched on their location's id only (a
 // device, location, location group, or best available); its display fields do
-// not take part.
+// not take part. A proxy kept to its location (ProxyDeviceState.StrictLocation)
+// is not found, since a caller here asks for none.
 func FindReusableNetworkProxy(
 	ctx context.Context,
 	networkId server.Id,
@@ -125,7 +126,7 @@ func FindReusableNetworkProxy(
 
 // reusableProxyLocationMatches reports whether a proxy device config's initial
 // location has the location id encoded in `locationIdJson`. A config that does
-// not parse, or has no initial location, never matches.
+// not parse, has no initial location, or keeps the proxy to it, never matches.
 func reusableProxyLocationMatches(configJson string, locationIdJson []byte) bool {
 	var proxyDeviceConfig ProxyDeviceConfig
 	if err := json.Unmarshal([]byte(configJson), &proxyDeviceConfig); err != nil {
@@ -133,6 +134,9 @@ func reusableProxyLocationMatches(configJson string, locationIdJson []byte) bool
 	}
 	initialDeviceState := proxyDeviceConfig.InitialDeviceState
 	if initialDeviceState == nil || initialDeviceState.Location == nil || initialDeviceState.Location.ConnectLocationId == nil {
+		return false
+	}
+	if initialDeviceState.StrictLocation {
 		return false
 	}
 	candidateLocationIdJson, err := json.Marshal(initialDeviceState.Location.ConnectLocationId)

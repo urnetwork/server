@@ -159,6 +159,19 @@ func NetworkOfOwnSignInSql(userSql string) string {
 	))`
 }
 
+// The SQL condition that the user userSql names has a network to sign in to: one
+// it administers, or a Team it has a membership of, suspended or waiting ones
+// included. Team-create leaves the person no network of its own
+// (network_team_model.go), and a member may have deleted its own. userSql is a SQL
+// expression of the user's id.
+func userHasNetworkSql(userSql string) string {
+	owned := `EXISTS (SELECT 1 FROM network owned_network WHERE owned_network.admin_user_id = ` + userSql + `)`
+	if !server.SidecarMg6Linked() {
+		return owned
+	}
+	return `(` + owned + ` OR EXISTS (SELECT 1 FROM network_member own_membership WHERE own_membership.user_id = ` + userSql + `))`
+}
+
 // Every network the user may sign in to at now: its own personal network and
 // each team it holds a live membership of, in network id order.
 func GetNetworkSignInsOfUser(ctx context.Context, userId server.Id, now time.Time) []*NetworkSignIn {

@@ -89,12 +89,6 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"computehost/host.go": {
 		"hostPersonalNetworkOwner": {count: 1, class: adminUserIdOwner, why: "the account a personal network's compute charges count to (D-CACL-9); a team answers no owner, never its owner of record"},
 	},
-	"connect/sim-latency/fleet.go": {
-		"Fleet.newSimProvider": {count: 2, class: adminUserIdOwner, why: "a simulation's provider networks"},
-	},
-	"connect/sim-latency/provision.go": {
-		"provisionIdentityBatch": {count: 1, class: adminUserIdOwner, why: "a simulation creates its networks"},
-	},
 	"controller/auth_controller.go": {
 		"NetworkRefreshTokenAs": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id; a token minted before its network converted into a team reaches here adopted as the first Owner's membership (session's convertedOwnerMemberSql), so it takes the member branch and is re-minted naming the member"},
 	},
@@ -173,6 +167,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/email_unsubscribe_model.go": {
 		"GetNetworkAdminUserIdAndUserAuth": {count: 3, class: adminUserIdOwner, why: "the network account that receives mail and its login address"},
 	},
+	"model/guest_use_day_model.go": {
+		"<decl>": {count: 1, class: adminUserIdOwner, why: "the account of a guest with a store plan and no sign-in; a team's owner of record is no guest"},
+	},
 	"model/hosted_proxy_plan.go": {
 		"<decl>": {count: 3, class: adminUserIdOwner, why: "when the network's account got its first address, for the time a free network keeps its hosted proxies; a team's owner of record has none, and a team pays for its proxies"},
 	},
@@ -205,6 +202,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"GetNetworkSignInsOfUser": {count: 1, class: adminUserIdNetwork, why: "the user's own network beside its memberships; a network converted into a team is among the memberships"},
 		"NetworkOfOwnSignInSql":   {count: 1, class: adminUserIdNetwork, why: "the network a sign-in lands in, for the password, code, SSO, wallet and seed phrase sign-ins and the account read: the user's own personal network, else the team it converted in place, by the membership whose member_id is the user's id (owner decision 854), whose credential the state check takes as that membership"},
 		"ResolveNetworkSignIn":    {count: 1, class: adminUserIdMember, why: "a personal network's owner, else a team's live membership, a converted network's first Owner's among them"},
+		"userHasNetworkSql":       {count: 1, class: adminUserIdNetwork, why: "whether the user has a network to sign in to: its own, or a membership beside it"},
 	},
 	"model/network_member_leave_model.go": {
 		"networkMemberLeave.keepInTx": {count: 1, class: adminUserIdOwner, why: "the owner of the new personal network a person left with none is given (QD-1722): the person, never an owner of record"},

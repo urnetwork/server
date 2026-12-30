@@ -396,7 +396,7 @@ func TestHostedProxyOwnRevokeEndsItForGood(t *testing.T) {
 		}
 		after, err := session.LoadByJwtFromClientId(ctx, proxy)
 		server.Raise(err)
-		if signed, err := session.MintHostedSession(ctx, after); signed != "" || !errors.Is(err, session.ErrByJwtInactive) {
+		if signed, err := session.MintHostedSession(ctx, after); signed != "" || !errors.Is(err, session.ErrClientInactive) || !errors.Is(err, session.ErrByJwtInactive) {
 			t.Fatal("a removed proxy bootstrapped another session, or was refused without the inactive credential error", err)
 		}
 		if got := len(sessionCapMembers(t, ctx, network.networkId, "z")); got != live-1 {

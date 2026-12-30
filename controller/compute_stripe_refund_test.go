@@ -257,7 +257,7 @@ func testComputeCloseAccount(t testing.TB, env operator.Env, networkId server.Id
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := networkRemoveCloseCompute(removing, stores); err != nil {
+	if err := networkRemoveCloseCompute(removing, stores, func() {}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -341,7 +341,7 @@ func TestNetworkRemoveClosesTheComputeAccount(t *testing.T) {
 		if err != nil || len(stores.AppStoreTransactionIds) != 0 || len(stores.GooglePlayPurchaseTokens) != 0 || stores.Truncated {
 			tb.Fatalf("the store read: %+v %v", stores, err)
 		}
-		if err := networkRemoveCloseCompute(removing, stores); err != nil {
+		if err := networkRemoveCloseCompute(removing, stores, func() {}); err != nil {
 			tb.Fatal(err)
 		}
 		state, err := sidecarcontroller.ComputeAccountStateOf(env, ctx, networkId)
@@ -353,7 +353,7 @@ func TestNetworkRemoveClosesTheComputeAccount(t *testing.T) {
 		if stores, err := networkRemoveComputeStores(elsewhere); err != nil || len(stores.AppStoreTransactionIds) != 0 || len(stores.GooglePlayPurchaseTokens) != 0 {
 			tb.Fatalf("the store read of a network with no compute state: %+v %v", stores, err)
 		}
-		if err := networkRemoveCloseCompute(elsewhere, nil); err != nil {
+		if err := networkRemoveCloseCompute(elsewhere, nil, func() {}); err != nil {
 			tb.Fatal(err)
 		}
 	})

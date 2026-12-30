@@ -63,6 +63,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"gopkg.in/yaml.v3"
 
+	"github.com/urnetwork/server/yamlerror"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -1701,7 +1702,7 @@ func (self *FileClusterSuiteDockerHost) Start(ctx context.Context) error {
 func ParseFileClusterConfigs(data []byte) ([]*FileClusterConfig, error) {
 	y := &fileClustersYaml{}
 	if err := yaml.Unmarshal(data, y); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, err)
+		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, yamlerror.Decode("the clusters file", data, y, err))
 	}
 	return parseFileClusterConfigs(y)
 }
@@ -1731,7 +1732,7 @@ type FileClusterSuiteHostsEntry struct {
 func ParseFileClusterSuiteHostsFile(data []byte) (*FileClusterSuiteHostsFile, error) {
 	hostsFile := &FileClusterSuiteHostsFile{}
 	if err := yaml.Unmarshal(data, hostsFile); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, err)
+		return nil, fmt.Errorf("%w: %w", ErrFileClusterConfig, yamlerror.Decode("the hosts file", data, hostsFile, err))
 	}
 	return hostsFile, nil
 }

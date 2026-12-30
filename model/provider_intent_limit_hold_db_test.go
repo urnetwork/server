@@ -55,9 +55,9 @@ const providerIntentLoopPresenceTimeout = 2 * time.Hour
 // Runs a provider through the loop up to the start of attempt B's grace, in a
 // network of its own whose one normal slot an ordinary client holds. The
 // provider is an established public provider, created two days before. Attempt
-// A's probe fails, so A fails with no normal slot free. The provider then
+// A's probes fail, so A fails with no normal slot free. The provider then
 // dials every 20 minutes and the limit turns it away each time, until the
-// allowance passes and attempt B starts. B's probe passes when `probePasses`.
+// allowance passes and attempt B starts. B's probes pass when `probePasses`.
 // The caller writes the provider's reliability blocks.
 func testingProviderIntentLoopProvider(
 	ctx context.Context,
@@ -83,6 +83,7 @@ func testingProviderIntentLoopProvider(
 
 	connectProviderIntentAt(ctx, networkId, clientId, providerIntentLoopPresenceTimeout, timeline.attemptA)
 	testingProviderIntentUrlProbe(ctx, clientId, timeline.attemptA.Add(10*time.Minute), false)
+	testingProviderIntentUrlProbe(ctx, clientId, timeline.attemptA.Add(40*time.Minute), false)
 	checkProviderIntentAt(ctx, networkId, clientId, timeline.graceEndA)
 	connect.AssertEqual(t, getProviderIntentStateAt(ctx, networkId, clientId, timeline.graceEndA).Status, ProviderIntentStatusOverLimit)
 
@@ -98,6 +99,7 @@ func testingProviderIntentLoopProvider(
 	connect.AssertEqual(t, result.AttemptStarted, true)
 	connect.AssertEqual(t, result.State.Status, ProviderIntentStatusPending)
 	testingProviderIntentUrlProbe(ctx, clientId, timeline.attemptB.Add(10*time.Minute), probePasses)
+	testingProviderIntentUrlProbe(ctx, clientId, timeline.attemptB.Add(40*time.Minute), probePasses)
 
 	return &providerIntentLoopProvider{
 		networkId:         networkId,
@@ -197,8 +199,8 @@ func TestProviderIntentLimitHoldDoesNotFailAGoodProvider(t *testing.T) {
 }
 
 // The limit itself is unchanged for providers that really are untested or
-// unreliable. After the same hold, a provider whose probe fails in its next
-// grace, and one valid for only half of the time the limit let it in (absent on
+// unreliable. After the same hold, a provider whose probes fail in its
+// next grace, and one valid for only half of the time the limit let it in (absent on
 // its own, then reconnecting more than once a block), are turned away again.
 func TestProviderIntentLimitStillHoldsUntestedAndUnreliableProviders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

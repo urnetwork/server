@@ -112,7 +112,7 @@ func (lokiTailersProbe) check(ctx context.Context, env *probeEnv) ([]finding, er
 		}
 		if !result.sample.sourceIncomplete {
 			findings = append(findings, healthyFinding(
-				"observability/loki-tailers", tierWarn, "loki-tail-child-missing", target,
+				"observability/loki-tailers", tierPage, "loki-tail-child-missing", target,
 			))
 		}
 
@@ -168,10 +168,10 @@ func formatLokiGauge(value float64) string {
 
 func lokiTailChildMissingFinding(host string) finding {
 	return finding{
-		probeId: "observability/loki-tailers", tier: tierWarn,
+		probeId: "observability/loki-tailers", tier: tierPage,
 		class: "loki-tail-child-missing", target: host, sustain: 2,
 		symptom:   fmt.Sprintf("%s has no locally observable Loki live-tail metrics", host),
-		mechanism: "The Grafana bundle parent can remain alive while its Loki child is absent, starting, or no longer exposes the metrics needed to validate live-tail accounting. The probe enumerated loopback listeners and found no Prometheus endpoint carrying Loki's active-tail gauges.",
+		mechanism: "The Grafana bundle parent can remain alive while its Loki child is absent, starting, or no longer exposes the metrics needed to validate live-tail accounting. The probe enumerated loopback listeners and found no endpoint that answers with Loki's build info.",
 		baseline:  "Every active services host has at least one locally reachable Loki child throughout steady state; a rollout may temporarily expose two generations.",
 		observed:  "loki_instances=0",
 		context:   "This is observation loss for the host's Loki child, not proof that every replicated Loki process is down. The Grafana ingress and standing-tailer signals independently test the parent route and external streams.",
@@ -304,14 +304,18 @@ fi
 for port in $ports; do
   metrics=$(curl -fsS --max-time 10 "http://127.0.0.1:${port}/metrics" 2>/dev/null)
   metrics_status=$?
+  # The bundle's gRPC and gossip ports listen here too and never answer HTTP.
+  # A failed read is a gap only when its bytes are the child's; a host where no
+  # port identifies itself has no child to observe. The build info comes early in
+  # the answer, the tail gauges late: a cut answer still shows whose it is.
+  case "$metrics" in
+    *'loki_build_info{'*) ;;
+    *) continue ;;
+  esac
   if [ "$metrics_status" -ne 0 ]; then
     source_incomplete=1
     continue
   fi
-  case "$metrics" in
-    *'loki_querier_tail_active'*) ;;
-    *) continue ;;
-  esac
 
   projection=$(printf '%s\n' "$metrics" | awk '
     function gauge(value) {

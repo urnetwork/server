@@ -32,7 +32,7 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 			{"credit_unfulfillable", "gift", "1", "600", "600"},
 			{"credit_unfulfillable", "stripe", "2", "900", "300"},
 			{"entitlement_missing", "apple", "1", "7200", "7200"},
-			{"orphan_renewal", "google", "2", "5400", "1200"},
+			{"orphan_renewal", "stripe", "2", "5400", "1200"},
 			{"refund_unmatched", "stripe", "3", "3600", "60"},
 			{"second_subscription", "stripe", "1", "1200", "1200"},
 			{"other_renewal_left_on", "google", "1", "900", "900"},

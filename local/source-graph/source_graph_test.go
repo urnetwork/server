@@ -188,7 +188,7 @@ func TestReleaseSourceGraphPinsReviewedSctpFork(t *testing.T) {
 	requireReviewedSibling(t, "github.com/pion/sctp", "connect", "urnetwork/connect", "sctp")
 }
 
-func TestReleaseSourceGraphPinsNativeFeeOwner(t *testing.T) {
+func TestReleaseSourceGraphPinsSn(t *testing.T) {
 	requireReviewedSibling(t, "github.com/urfoundation/sn", "sn", "urfoundation/sn", "")
 	requireReviewedSibling(t, "github.com/centrifuge/go-substrate-rpc-client/v4", "sn", "urfoundation/sn", "third_party/go-substrate-rpc-client")
 }

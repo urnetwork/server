@@ -43,8 +43,8 @@ const operatorBlockPointsHourUtc = 12
 // missed run promptly.
 const operatorBlockPointsStartupDelay = 15 * time.Minute
 
-// A block's reads take about an hour on Main; a run that catches up several
-// blocks takes longer. The contract horizon reaper keeps a block's sweeps for
+// A block's reads take hours; a run that catches up several blocks takes
+// longer. The contract horizon reaper keeps a block's sweeps for
 // as long as a run started this long ago can read them.
 const operatorBlockPointsMaxTime = model.OperatorBlockPointsMaxTime
 

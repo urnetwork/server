@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/server"
 
 	"github.com/urnetwork/server/model"
@@ -27,8 +29,12 @@ type networkRemoveStepsFake struct {
 	storeSnapshot *model.RemoveNetworkStoreSnapshot
 	appleRenewing bool
 	appleErr      error
+	storeErr      error
 	stripeErr     error
 	playErr       error
+	// the renewals each cancellation reports ended
+	stripeEnds int
+	playEnds   int
 	// the removal's outcome; empty means removed
 	removeOutcome model.RemoveNetworkOutcome
 	// the team the removal names with RemoveNetworkLastTeamOwner
@@ -60,12 +66,22 @@ func (self *networkRemoveStepsFake) steps() *networkRemoveSteps {
 			self.appleTransactionIds = originalTransactionIds
 			return self.appleRenewing, self.appleErr
 		},
-		unsubscribeStripe: func(clientSession *session.ClientSession) error {
+		checkSessionStore: func(clientSession *session.ClientSession) error {
+			self.calls = append(self.calls, "store")
+			return self.storeErr
+		},
+		unsubscribeStripe: func(clientSession *session.ClientSession, renewalEnded func()) error {
 			self.calls = append(self.calls, "stripe")
+			for range self.stripeEnds {
+				renewalEnded()
+			}
 			return self.stripeErr
 		},
-		cancelPlay: func(clientSession *session.ClientSession, purchaseTokens []string) error {
+		cancelPlay: func(clientSession *session.ClientSession, purchaseTokens []string, renewalEnded func()) error {
 			self.calls = append(self.calls, "play")
+			for range self.playEnds {
+				renewalEnded()
+			}
 			self.playPurchaseTokens = purchaseTokens
 			return self.playErr
 		},
@@ -103,7 +119,7 @@ func TestNetworkRemoveCancelsPlayBeforeRemoval(t *testing.T) {
 	if err != nil || result == nil || result.Error != nil {
 		t.Fatalf("remove result=%+v err=%v, want success", result, err)
 	}
-	want := []string{"last-owner", "snapshot", "apple", "stripe", "play", "remove"}
+	want := []string{"last-owner", "snapshot", "apple", "store", "stripe", "play", "remove"}
 	if !reflect.DeepEqual(fake.calls, want) {
 		t.Fatalf("steps = %v, want %v", fake.calls, want)
 	}
@@ -147,7 +163,7 @@ func TestNetworkRemoveStoreRenewalChangedAsksForRetry(t *testing.T) {
 	if result == nil || result.Error == nil || result.Error.Message != networkRemoveStoreRenewalChangedMessage {
 		t.Fatalf("remove result = %+v, want the retry message", result)
 	}
-	if want := []string{"last-owner", "snapshot", "apple", "stripe", "play", "remove"}; !reflect.DeepEqual(fake.calls, want) {
+	if want := []string{"last-owner", "snapshot", "apple", "store", "stripe", "play", "remove"}; !reflect.DeepEqual(fake.calls, want) {
 		t.Fatalf("steps = %v, want %v (no product-update removal)", fake.calls, want)
 	}
 }
@@ -193,14 +209,39 @@ func TestNetworkRemoveAppleRenewingBlocksRemoval(t *testing.T) {
 	}
 }
 
+// A deletion that keeps the account after a renewal ended is counted once;
+// one that ended nothing, or that removed the account, is not.
+func TestNetworkRemoveCountsAStopAfterARenewalEnded(t *testing.T) {
+	failure := errors.New("synthetic failure")
+	for name, c := range map[string]struct {
+		fake networkRemoveStepsFake
+		want float64
+	}{
+		"removed":                        {fake: networkRemoveStepsFake{stripeEnds: 1, playEnds: 1}},
+		"a deletion beside it was first": {fake: networkRemoveStepsFake{stripeEnds: 1, removeOutcome: model.RemoveNetworkNotFound}},
+		"nothing ended":                  {fake: networkRemoveStepsFake{stripeErr: failure}},
+		"Stripe stopped part way":        {fake: networkRemoveStepsFake{stripeEnds: 1, stripeErr: failure}, want: 1},
+		"Play failed after Stripe":       {fake: networkRemoveStepsFake{stripeEnds: 2, playErr: failure}, want: 1},
+		"a renewal was credited":         {fake: networkRemoveStepsFake{playEnds: 1, removeOutcome: model.RemoveNetworkStoreRenewalUnchecked}, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := testutil.ToFloat64(networkRemoveStoppedAfterRenewalEndCounter)
+			networkRemoveWithSteps(networkRemoveStepsTestSession(), c.fake.steps())
+			if got := testutil.ToFloat64(networkRemoveStoppedAfterRenewalEndCounter) - before; got != c.want {
+				t.Fatalf("counted %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestNetworkRemoveStripeFailureBlocksRemoval(t *testing.T) {
 	fake := &networkRemoveStepsFake{stripeErr: errors.New("synthetic stripe failure")}
 	result, err := networkRemoveWithSteps(networkRemoveStepsTestSession(), fake.steps())
 	if err != nil || result == nil || result.Error == nil || result.Error.Message != networkRemoveStripeFailedMessage {
 		t.Fatalf("remove result=%+v err=%v, want the Stripe failure message", result, err)
 	}
-	if !reflect.DeepEqual(fake.calls, []string{"last-owner", "snapshot", "apple", "stripe"}) {
-		t.Fatalf("steps = %v, want the last Owner check, the snapshot, the App Store check and Stripe only", fake.calls)
+	if !reflect.DeepEqual(fake.calls, []string{"last-owner", "snapshot", "apple", "store", "stripe"}) {
+		t.Fatalf("steps = %v, want the checks, the snapshot and Stripe only", fake.calls)
 	}
 }
 
@@ -261,7 +302,7 @@ func TestNetworkRemoveRefusesALastOwnerFoundUnderTheLock(t *testing.T) {
 	if fake.removed {
 		t.Fatal("the last Owner's network was removed")
 	}
-	if want := []string{"last-owner", "snapshot", "apple", "stripe", "play", "remove"}; !reflect.DeepEqual(fake.calls, want) {
+	if want := []string{"last-owner", "snapshot", "apple", "store", "stripe", "play", "remove"}; !reflect.DeepEqual(fake.calls, want) {
 		t.Fatalf("steps = %v, want %v (no product-update removal)", fake.calls, want)
 	}
 
@@ -417,6 +458,10 @@ func newPlayCancelFake(t testing.TB) *playCancelFake {
 			return
 		}
 		fake.cancelled = append(fake.cancelled, token)
+		// as Play answers from then on
+		if sub := fake.subs[token]; sub != nil {
+			sub.SubscriptionState = "SUBSCRIPTION_STATE_CANCELED"
+		}
 		response.WriteHeader(http.StatusOK)
 	})
 	testServer := httptest.NewServer(mux)
@@ -461,14 +506,15 @@ func TestPlayCancelDeletionSubscriptionsCancelsOnlyRenewing(t *testing.T) {
 	fake.subs["prepaid"] = playCancelTestSubscription("SUBSCRIPTION_STATE_ACTIVE", nil)
 	fake.gone["gone"] = true
 
+	ended := 0
 	err := playCancelDeletionSubscriptions(context.Background(), []string{
 		"renewing", "renewing", "grace", "user-cancelled", "canceled", "expired", "prepaid", "gone",
-	})
+	}, func() { ended += 1 })
 	if err != nil {
 		t.Fatalf("cancel err = %v", err)
 	}
-	if want := []string{"renewing", "grace"}; !reflect.DeepEqual(fake.cancelled, want) {
-		t.Fatalf("cancelled %v, want %v", fake.cancelled, want)
+	if want := []string{"renewing", "grace"}; !reflect.DeepEqual(fake.cancelled, want) || ended != len(want) {
+		t.Fatalf("cancelled %v and reported %d ended, want %v", fake.cancelled, ended, want)
 	}
 	for _, body := range fake.cancelBody {
 		cancellationContext, _ := body["cancellationContext"].(map[string]any)
@@ -484,13 +530,13 @@ func TestPlayCancelDeletionSubscriptionsFailsClosed(t *testing.T) {
 	fake.subs["renewing"] = playCancelTestSubscription("SUBSCRIPTION_STATE_ACTIVE", &yes)
 	fake.cancelFail["renewing"] = true
 
-	if err := playCancelDeletionSubscriptions(context.Background(), []string{"renewing"}); err == nil {
+	if err := playCancelDeletionSubscriptions(context.Background(), []string{"renewing"}, func() { t.Error("reported a renewal ended") }); err == nil {
 		t.Fatalf("cancel failure was not reported")
 	}
-	if err := playCancelDeletionSubscriptions(context.Background(), []string{"missing"}); err == nil {
+	if err := playCancelDeletionSubscriptions(context.Background(), []string{"missing"}, func() { t.Error("reported a renewal ended") }); err == nil {
 		t.Fatalf("lookup failure was not reported")
 	}
-	if err := playCancelDeletionSubscriptions(context.Background(), []string{""}); err == nil {
+	if err := playCancelDeletionSubscriptions(context.Background(), []string{""}, func() { t.Error("reported a renewal ended") }); err == nil {
 		t.Fatalf("empty purchase token was not reported")
 	}
 }

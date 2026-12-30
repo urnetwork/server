@@ -802,7 +802,11 @@ func stParseValidatorHotkeys(values []string) ([][32]byte, error) {
 
 func stParsePrivateKey(value string) (*ecdsa.PrivateKey, error) {
 	cleaned := strings.TrimPrefix(strings.TrimSpace(value), "0x")
-	return crypto.HexToECDSA(cleaned)
+	key, err := crypto.HexToECDSA(cleaned)
+	if err != nil {
+		return nil, errors.New("not a private key in hex")
+	}
+	return key, nil
 }
 
 // ---------------------------------------------------------------------------

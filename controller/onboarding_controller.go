@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -306,11 +304,6 @@ func OnboardingOfferIssue(
 	// other reader gets the same offer through its own store's handle (the
 	// Play offer tag, the Stripe coupon) and no App Store code
 	appStore := appStoreReader(clientSession)
-	appleOfferCode := ""
-	if appStore {
-		ensureAppleOfferCodePoolLoaded(clientSession)
-		appleOfferCode = cfg.Offer.AppleCustomOfferCode
-	}
 
 	offer, created, err := model.IssueOnboardingOffer(clientSession.Ctx, &model.IssueOnboardingOfferArgs{
 		NetworkId:          networkId,
@@ -322,7 +315,6 @@ func OnboardingOfferIssue(
 		Validity:           cfg.OfferValidity(),
 		StripeCouponId:     cfg.Offer.StripeCouponId,
 		PlayOfferTag:       cfg.Offer.PlayOfferTag,
-		AppleOfferCode:     appleOfferCode,
 		AppleOfferCodePool: appStore,
 	})
 	if err != nil {
@@ -334,7 +326,7 @@ func OnboardingOfferIssue(
 		// a concurrent call issued it: an App Store reader takes its code now
 		offer = ensureOnboardingOfferAppleCode(clientSession, offer, now)
 	case appStore:
-		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer, appleOfferCode)).Inc()
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer)).Inc()
 	default:
 		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResultNotAppStore).Inc()
 	}
@@ -409,48 +401,6 @@ func EligibleOnboardingOffer(clientSession *session.ClientSession, networkId ser
 		return offer
 	}
 	return nil
-}
-
-var appleOfferCodePoolLoad sync.Once
-
-// ensureAppleOfferCodePoolLoaded loads the configured App Store one-time code
-// batch (onboarding.yml offer.apple_offer_codes_path) into the pool table once per
-// process. Idempotent against the table, so every server can do it. SEAM: App
-// Store Connect batch generation (S2) inserts into the same pool through
-// model.LoadAppleOfferCodePool.
-func ensureAppleOfferCodePoolLoaded(clientSession *session.ClientSession) {
-	appleOfferCodePoolLoad.Do(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				glog.Errorf("[onboarding]apple offer code pool load failed: %v\n", r)
-			}
-		}()
-		path := strings.TrimSpace(model.Onboarding().Offer.AppleOfferCodesPath)
-		if path == "" {
-			return
-		}
-		paths, err := server.Config.ResourcePaths(path)
-		if err != nil || len(paths) == 0 {
-			glog.Errorf("[onboarding]apple offer codes %q not found: %v\n", path, err)
-			return
-		}
-		data, err := os.ReadFile(paths[0])
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer codes %q could not be read: %s\n", path, err)
-			return
-		}
-		codes, err := model.ParseAppleOfferCodeCsv(string(data))
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer codes %q could not be parsed: %s\n", path, err)
-			return
-		}
-		added, err := model.LoadAppleOfferCodePool(clientSession.Ctx, codes)
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer code pool load failed: %s\n", err)
-			return
-		}
-		glog.Infof("[onboarding]apple offer code pool: %d codes in batch, %d new\n", len(codes), added)
-	})
 }
 
 // ----- the plan response -----
@@ -900,13 +850,18 @@ func writeServerEventOnce(clientSession *session.ClientSession, networkId server
 			tier = model.Pro().PriceTierForCountry(code).Name
 		}
 	}
-	return writeServerEvent(ctx, networkId, eventId, name, props, platform, tier)
+	return writeServerEvent(ctx, networkId, eventId, name, props, platform, tier, server.NowUtc())
 }
 
 // WriteServerEventWithContext is WriteServerEvent for callers that have no
 // client session (store notification handlers, the nightly rollup). The tier is
 // the one the network's onboarding row kept when there is one.
 func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string) bool {
+	return writeServerEventWithContextAt(ctx, networkId, name, props, platform, server.NowUtc())
+}
+
+// WriteServerEventWithContext for an event that happened at `at`.
+func writeServerEventWithContextAt(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string, at time.Time) bool {
 	tier := ""
 	if row := model.GetNetworkOnboarding(ctx, networkId); row != nil && row.PriceTier != "" {
 		tier = row.PriceTier
@@ -914,10 +869,10 @@ func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name 
 			platform = row.Platform
 		}
 	}
-	return writeServerEvent(ctx, networkId, server.Id{}, name, props, platform, tier)
+	return writeServerEvent(ctx, networkId, server.Id{}, name, props, platform, tier, at)
 }
 
-func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.Id, name string, props map[string]any, platform string, tier string) bool {
+func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.Id, name string, props map[string]any, platform string, tier string, at time.Time) bool {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]could not write %s for network %s: %v\n", name, networkId, r)
@@ -928,20 +883,19 @@ func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.I
 		glog.Errorf("[onboarding]refusing server event: %s\n", err)
 		return false
 	}
-	now := server.NowUtc()
 	event := &model.OnboardingEvent{
 		EventId:    eventId,
 		NetworkId:  networkId,
 		Name:       name,
-		At:         now,
-		ReceivedAt: now,
+		At:         at,
+		ReceivedAt: server.NowUtc(),
 		Platform:   platform,
 		Tier:       tier,
 		Path:       model.OnboardingPathForNetwork(model.GetOnboardingOffer(ctx, networkId)),
 		Props:      validated,
 	}
 	if step, ok := validated["step"].(string); ok && step != "" {
-		if a := model.Onboarding().AssignmentForSurface(networkId, "email."+step, now); a != nil {
+		if a := model.Onboarding().AssignmentForSurface(networkId, "email."+step, at); a != nil {
 			event.Experiment = a.ExperimentId
 			event.Variant = a.Variant
 		}

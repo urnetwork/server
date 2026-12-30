@@ -29,7 +29,7 @@ import (
 // A trial that failed at another step than DNS: probes were attempted and none
 // passed, and their failures were not all at the DNS step.
 func testingProviderIntentOtherFailureEvidence() *providerIntentEvidence {
-	return &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true}
+	return &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}
 }
 
 // One trial of a client as the stores run it: the intent connection at
@@ -127,7 +127,7 @@ func TestProviderIntentPassEndsDnsBackoff(t *testing.T) {
 	}
 
 	// a pass seen at the look starts the next trial at once
-	passed := &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true}
+	passed := &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: true}
 	restarted, event, _ := providerIntentCheckState(failed, passed, look)
 	connect.AssertEqual(t, event, providerIntentEventStarted)
 	connect.AssertEqual(t, restarted.Status, ProviderIntentStatusPending)

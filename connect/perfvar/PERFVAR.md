@@ -80,9 +80,9 @@ PERFVAR complements the existing test systems.
 - `connect_multiclient_tcp_directional_perf_test.go` measures directional TCP
   traffic through the Connect TUN and provider path.
 - Connect's WebRTC tests already use Pion `vnet` for focused carrier behavior.
-- `server/connect/sim-latency` remains the large-fleet provider-selection and
-  egress simulator. PERFVAR uses only a few clients so it can retain real
-  packet-level protocols and full application paths.
+
+PERFVAR uses only a few clients so it can retain real packet-level protocols and
+full application paths.
 
 ## Interpretation boundary
 
