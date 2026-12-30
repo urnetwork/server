@@ -877,6 +877,9 @@ that pings nobody stays as it is.
   counts, with the reason `country`. It is no hard exclusion: a request that names the
   provider is still answered, so who has it keeps it. Where the connection is listed
   stays, and so do the points.
+- **What an operator sees.** The provider status says `country_unconfirmed` for a
+  dropped provider (code `location_invalid`), and in the country line of one that is
+  listed in its real country, why it is there.
 - **Never below three by drops.** The score export (`model/provider_country_verdict.go`)
   decides anew each time which providers are dropped. A country keeps three
   providers on offer whatever the pings say. The country reserve fills it first,

@@ -26,6 +26,18 @@ func countryVerdictTestCity(ctx context.Context, countryCode string) *Location {
 	return city
 }
 
+// The status that the provider's own network reads.
+func countryVerdictTestStatus(ctx context.Context, t testing.TB, clientId server.Id) *ProviderStatus {
+	t.Helper()
+	var networkId server.Id
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, clientId).Scan(&networkId))
+	})
+	statuses := GetProviderStatuses(ctx, networkId, []server.Id{clientId})
+	connect.AssertEqual(t, len(statuses), 1)
+	return statuses[0]
+}
+
 // Checks what a place serves: exactly the wanted providers in every mode, and as many in
 // its published count.
 func countryVerdictTestServes(ctx context.Context, t testing.TB, locationId server.Id, want ...server.Id) {
@@ -76,6 +88,17 @@ func TestCountryVerdictMovesAndDropsAProvider(t *testing.T) {
 		countryVerdictTestServes(ctx, t, measured.LocationId, local)
 		countryReserveTestRedials(ctx, t, append(slices.Clone(all), local), nil)
 		connect.AssertEqual(t, CountProviderEgress(ctx).ReasonCounts[ProviderExcludedCountry], int64(1))
+		// their operators are told: the dropped one why it isn't offered, the moved
+		// one, which nothing holds back, why it is listed there
+		status := countryVerdictTestStatus(ctx, t, dropped)
+		connect.AssertEqual(t, status.Reason, ProviderStatusReasonCountryUnconfirmed)
+		connect.AssertEqual(t, status.ReasonCode, ProviderStatusCodeLocationInvalid)
+		connect.AssertEqual(t, status.ReasonText, providerStatusReasonTexts[ProviderStatusReasonCountryUnconfirmed])
+		status = countryVerdictTestStatus(ctx, t, moved)
+		connect.AssertNotEqual(t, status.Reason, ProviderStatusReasonCountryUnconfirmed)
+		connect.AssertEqual(t, status.Country.CountryCode, "qn")
+		connect.AssertEqual(t, status.Country.Explanation, "Clients who choose Verdict Country qn can be offered this device: its network measurements fit that country rather than Verdict Country qm, where its internet address is listed.")
+		connect.AssertEqual(t, countryVerdictTestStatus(ctx, t, staying[0]).Country.Explanation, "Clients who choose Verdict Country qm can be offered this device.")
 		// without a publication the redial reads the rules through
 		hardExclusionTestClear(ctx, t)
 		readThrough, err := readProviderHardExclusions(ctx, []server.Id{moved, dropped, local})

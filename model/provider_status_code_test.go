@@ -37,17 +37,17 @@ var testingProviderStatusToldCauses = map[string]providerStatusOutcome{
 	// a zero-carry verdict holds only a provider every network check failed
 	// through, so it is told as the URL-success rule's reason
 	ProviderExcludedZeroCarry: {ProviderStatusReasonEgressNoSuccess, "egress_failing"},
+	// a country the device's pings rule out says where it is, no more
+	ProviderExcludedCountry: {ProviderStatusReasonCountryUnconfirmed, "location_invalid"},
 }
 
 // The anti-abuse signals among the selection's exclusion reasons: ARIN risk,
-// the URL security quarantine, ARIN non-quality, and the legacy dark verdict
-// and country labels.
+// the URL security quarantine, ARIN non-quality, and the legacy dark verdict.
 var testingProviderStatusWithheldCauses = []string{
 	ProviderExcludedArinRisk,
 	ProviderExcludedTls,
 	ProviderExcludedArinNonQuality,
 	ProviderExcludedBlackhole,
-	ProviderExcludedCountry,
 }
 
 // The table enters every internal cause, the status's own rules and every
