@@ -18,7 +18,10 @@ package model
 //	               invitations keep it past the queue, until one is accepted, expires, or the IdP
 //	               ends the person (EndNetworkScimUserInvitesInTx). Somebody whose membership was
 //	               there first has an id of its own, and the membership keeps the IdP's beside it
-//	               (keepNetworkMemberScimUserIdInTx)
+//	               (keepNetworkMemberScimUserIdInTx). The person is whoever joins as one of the
+//	               addresses, signs in with one, verified, or is vouched for as one by the team's
+//	               IdP at a sign-in: they may well have joined by an invitation to another address
+//	               of theirs, which the IdP doesn't list
 //	group          the IdP created, changed, replaced or deleted a group: what it is now is
 //	               network_directory_group's (network_directory_group_model.go), and only the team's signed
 //	               policy and log let a role follow it. detail holds the operation, the group's id, its displayName and the members it adds,
@@ -382,15 +385,89 @@ func networkScimUserIdOfEmailInTx(ctx context.Context, tx server.PgTx, networkId
 	return networkInviteScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
 }
 
-// The id the team's IdP was answered for the person whose join of networkId as email this transaction makes, taken once:
-// the join's member_id, nil for a person no IdP provisioned. An IdP keeps the id its POST /Users was answered and names
+// The verified addresses that userId signs in with, lowercase, in tx: those whose invitations they may accept
+// (networkInviteEmailOfUserInTx).
+func networkSignInEmailsOfUserInTx(ctx context.Context, tx server.PgTx, userId server.Id) (emails []string) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT lower(user_auth) AS email
+			FROM network_user_auth_password
+			WHERE user_id = $1 AND auth_type = $2 AND verified
+			UNION
+			SELECT lower(user_auth) AS email
+			FROM network_user_auth_sso
+			WHERE user_id = $1
+			ORDER BY email
+		`,
+		userId,
+		string(UserAuthTypeEmail),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var email string
+			server.Raise(result.Scan(&email))
+			emails = append(emails, email)
+		}
+	})
+	return
+}
+
+// Who signs in with one of emails, verified, in tx, each once.
+func networkUserIdsOfSignInEmailsInTx(ctx context.Context, tx server.PgTx, emails []string) (userIds []server.Id) {
+	for _, email := range emails {
+		result, err := tx.Query(
+			ctx,
+			`
+				SELECT user_id
+				FROM network_user_auth_password
+				WHERE user_auth = lower($1) AND auth_type = $2 AND verified
+				UNION
+				SELECT user_id
+				FROM network_user_auth_sso
+				WHERE user_auth = lower($1)
+				ORDER BY user_id
+			`,
+			email,
+			string(UserAuthTypeEmail),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var userId server.Id
+				server.Raise(result.Scan(&userId))
+				if !slices.Contains(userIds, userId) {
+					userIds = append(userIds, userId)
+				}
+			}
+		})
+	}
+	return
+}
+
+// The id the team's IdP knows userId by, whose address here is email, nil for a person it has not provisioned, in tx: that
+// address's, or else the one of another address they sign in with. An acceptance ends the invitations to all of these as
+// one person's, so the id that one of those keeps would be lost with it.
+func networkScimUserIdOfUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email string, now time.Time) *server.Id {
+	if scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, email, now); scimUserId != nil {
+		return scimUserId
+	}
+	for _, signInEmail := range networkSignInEmailsOfUserInTx(ctx, tx, userId) {
+		if scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, signInEmail, now); scimUserId != nil {
+			return scimUserId
+		}
+	}
+	return nil
+}
+
+// The id the team's IdP was answered for userId, whose join of networkId as email this transaction makes, taken once: the
+// join's member_id, nil for a person no IdP provisioned. An IdP keeps the id its POST /Users was answered and names
 // nobody by another (RFC 7643 §3.1), so a member under a new one would be out of the reach of its active=false (§7.6).
 //
-// A provisioning the queue holds no longer is read from any unexpired invitation to the address, whichever of them the
-// join accepts and also where it accepts none, a first IdP sign-in. A member_id is one join's alone: the id leaves the
-// queue and every invitation here, so a removed person who joins again has another.
-func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, email string, now time.Time) *server.Id {
-	scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+// A provisioning the queue holds no longer is read from any unexpired invitation to an address of theirs, whichever of
+// them the join accepts and also where it accepts none, a first IdP sign-in. A member_id is one join's alone: the id
+// leaves the queue and every invitation here, so a removed person who joins again has another.
+func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email string, now time.Time) *server.Id {
+	scimUserId := networkScimUserIdOfUserInTx(ctx, tx, networkId, userId, email, now)
 	if scimUserId == nil {
 		return nil
 	}
@@ -406,14 +483,15 @@ func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId se
 	return scimUserId
 }
 
-// Keeps on a membership that was there before its person's invitation the id the IdP was answered for the person of email,
-// in the join's transaction: the member_id stays, the queue forgets the provisioning after its 7 days, and the join ends
+// Keeps on userId's membership memberId, which was there first, the id the IdP was answered for the person of email, in the
+// transaction that tells they are that person: an invitation they accept, or a sign-in through the team's IdP, which
+// vouches for the address. The member_id stays, the queue forgets the provisioning after its 7 days, and an acceptance ends
 // the invitations that kept the id, so nothing else would tell whom the IdP's active=false names.
-func keepNetworkMemberScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, email string, now time.Time) {
+func keepNetworkMemberScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, userId server.Id, email string, now time.Time) {
 	if !server.SidecarInviteScimUserLinked() {
 		return
 	}
-	scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+	scimUserId := networkScimUserIdOfUserInTx(ctx, tx, networkId, userId, email, now)
 	if scimUserId == nil || *scimUserId == memberId {
 		return
 	}
@@ -457,8 +535,9 @@ func GetNetworkMemberOfScimUserInTx(ctx context.Context, tx server.PgTx, network
 	return
 }
 
-// Keeps on the network's invitations to emails, each lowercase, the id the IdP was answered for their person, in the
-// transaction that queued the provisioning: an invitation outlives the queue's 7 days.
+// Keeps on the network's invitations to emails, each lowercase, and on the membership of whoever signs in with one of them,
+// the id the IdP was answered for their person, in the transaction that queued the provisioning: both outlive the queue's
+// 7 days.
 func RememberNetworkScimUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id, emails []string) {
 	if !server.SidecarInviteScimUserLinked() {
 		return
@@ -470,6 +549,45 @@ func RememberNetworkScimUserInTx(ctx context.Context, tx server.PgTx, networkId 
 		scimUserId,
 		emails,
 	))
+	for _, userId := range networkUserIdsOfSignInEmailsInTx(ctx, tx, emails) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE network_member SET scim_user_id = $3 WHERE network_id = $1 AND user_id = $2`,
+			networkId,
+			userId,
+			scimUserId,
+		))
+	}
+}
+
+// The network's members who are the person the IdP knows by scimUserId and provisioned as emails, each once, in tx: whoever
+// the id is kept of, who joined as one of the addresses, and who signs in with one, by whichever address they joined.
+func GetNetworkMembersOfScimPersonInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id, emails []string) []*NetworkMember {
+	members := []*NetworkMember{}
+	add := func(member *NetworkMember) {
+		if member != nil && !slices.ContainsFunc(members, func(other *NetworkMember) bool { return other.MemberId == member.MemberId }) {
+			members = append(members, member)
+		}
+	}
+	add(GetNetworkMemberOfScimUserInTx(ctx, tx, networkId, scimUserId))
+	for _, email := range emails {
+		for _, member := range GetNetworkMembersByEmailInTx(ctx, tx, networkId, email) {
+			add(member)
+		}
+	}
+	for _, userId := range networkUserIdsOfSignInEmailsInTx(ctx, tx, emails) {
+		add(GetNetworkMemberOfUserInTx(ctx, tx, networkId, userId))
+	}
+	return members
+}
+
+// Ends the network's invitations that whoever signs in with one of emails could accept, by any address of theirs, and
+// answers them, in tx: the other half of EndNetworkScimUserInvitesInTx, whose invitations are those to emails alone.
+func EndNetworkInvitesOfScimPersonInTx(ctx context.Context, tx server.PgTx, networkId server.Id, emails []string) (invites []*NetworkScimUserInvite) {
+	for _, userId := range networkUserIdsOfSignInEmailsInTx(ctx, tx, emails) {
+		invites = append(invites, EndNetworkInvitesOfUserInTx(ctx, tx, networkId, userId, nil)...)
+	}
+	return
 }
 
 // The id the network's unexpired invitations to email keep of the person the IdP provisioned, the newest where they keep

@@ -24,7 +24,11 @@
 //	          active=false or a DELETE withdraws the queued create, ends the invitations that keep its id, and
 //	          denies a member who came in under its address otherwise: a first IdP sign-in made theirs before the
 //	          IdP provisioned them. The invitations answer for the person's id once the queue has forgotten the
-//	          create; lists and their filters read members and the queue alone
+//	          create; lists and their filters read members and the queue alone. A person is whoever joined as an
+//	          address the IdP provisioned, signs in with one, verified, or signed in through the team's IdP as one, by
+//	          whichever address they were invited: the server ties them to the IdP's id as they join, as they sign in
+//	          there and as they are provisioned. Whom nothing ties so is another person here, whom the IdP ends by the
+//	          member_id that its list shows
 //	waits     the end of an Owner or Admin whose signature a change of the team's admins still needs, of the last
 //	          Owner, and of one whose team's log did not read, waits (model.NetworkAdminsLeft.Waits; owner decision
 //	          1446). Their access ends at once all the same, as a suspension (model/network_member_suspend_model.go),
@@ -666,8 +670,8 @@ type scimAdminSignatures struct {
 	err        error
 }
 
-// Reads them where switching the user id off ends an Owner or Admin: the member it names, or one who came in under the
-// address of a person who has not joined.
+// Reads them where switching the user id off ends an Owner or Admin: the member it names, or one who is the person of a
+// provisioning that no join took.
 func (self *scimRequest) readAdminSignatures(ctx context.Context, id server.Id) *scimAdminSignatures {
 	signs := false
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -679,10 +683,8 @@ func (self *scimRequest) readAdminSignatures(ctx context.Context, id server.Id) 
 			signs = target.member.Role.SignsForAdmins()
 		default:
 			invites := model.GetNetworkScimUserInvitesInTx(ctx, tx, self.networkId, id, self.service.now())
-			for _, email := range target.provisionedEmails(invites) {
-				for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
-					signs = signs || member.Role.SignsForAdmins()
-				}
+			for _, member := range model.GetNetworkMembersOfScimPersonInTx(ctx, tx, self.networkId, id, target.provisionedEmails(invites)) {
+				signs = signs || member.Role.SignsForAdmins()
 			}
 		}
 	})
@@ -743,26 +745,15 @@ func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, tar
 }
 
 // Ends what the provisioning of a person who has not joined under its id left, in tx: the queued create, where the queue
-// holds it still, the invitations that keep its id, which would let the person in after the IdP ended them, and the
-// access of whoever is a member under one of its addresses, as deactivateInTx ends it: the IdP names each by the
-// provisioning's id, and by no other. A join that knew the address as it was made took the id, and is its member. false,
-// with nothing ended, where one of them is the last Owner and this binary has no suspension.
+// holds it still, the invitations that keep its id and those to the person's other addresses, which would let them in after
+// the IdP ended them, and the access of whoever is a member and that person, as deactivateInTx ends it: the IdP names each
+// by the provisioning's id, and by no other. A join that knew the person as it was made took the id, and is its member.
+// false, with nothing ended, where one of them is the last Owner and this binary has no suspension.
 func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, target *scimUserTarget, signatures *scimAdminSignatures) bool {
-	membersOf := func(emails []string) []*model.NetworkMember {
-		members := []*model.NetworkMember{}
-		for _, email := range emails {
-			for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
-				if !slices.ContainsFunc(members, func(other *model.NetworkMember) bool { return other.MemberId == member.MemberId }) {
-					members = append(members, member)
-				}
-			}
-		}
-		return members
-	}
 	canWait := server.SidecarMemberSuspensionLinked()
 	if !canWait {
 		invites := model.GetNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id, self.service.now())
-		for _, member := range membersOf(target.provisionedEmails(invites)) {
+		for _, member := range model.GetNetworkMembersOfScimPersonInTx(ctx, tx, self.networkId, target.id, target.provisionedEmails(invites)) {
 			if self.endWaitsInTx(ctx, tx, member, signatures) != "" {
 				return false
 			}
@@ -773,10 +764,11 @@ func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, targe
 		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetScimChange, &changeId))
 	}
 	invites := model.EndNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id)
-	for _, invite := range invites {
+	emails := target.provisionedEmails(invites)
+	for _, invite := range append(invites, model.EndNetworkInvitesOfScimPersonInTx(ctx, tx, self.networkId, emails)...) {
 		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetMemberInvite, &invite.InviteId))
 	}
-	for _, member := range membersOf(target.provisionedEmails(invites)) {
+	for _, member := range model.GetNetworkMembersOfScimPersonInTx(ctx, tx, self.networkId, target.id, emails) {
 		// each by the team as the ends before it left it
 		code := self.endWaitsInTx(ctx, tx, member, signatures)
 		if code != "" && !canWait {

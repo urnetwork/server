@@ -736,7 +736,7 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 	if GetNetworkMemberOfUserInTx(ctx, tx, invite.networkId, userId) == nil {
 		// the person's id at the team's IdP, so that its active=false finds them
 		// (§7.6); nil for a new one
-		scimUserId = takeNetworkScimUserIdInTx(ctx, tx, invite.networkId, email, now)
+		scimUserId = takeNetworkScimUserIdInTx(ctx, tx, invite.networkId, userId, email, now)
 	}
 	member, waiting, err := addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 		MemberId:  scimUserId,
@@ -754,7 +754,7 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 		if member == nil {
 			return server.Id{}, false, false
 		}
-		keepNetworkMemberScimUserIdInTx(ctx, tx, invite.networkId, member.MemberId, email, now)
+		keepNetworkMemberScimUserIdInTx(ctx, tx, invite.networkId, member.MemberId, userId, email, now)
 	} else {
 		server.Raise(err)
 	}
