@@ -869,13 +869,14 @@ that pings nobody stays as it is.
 - **Capture the flag** follows the real country: its samples
   (`model/ctf_presence_model.go`) and its end boundary (`model/ctf_boundary_model.go`)
   both take the country a provider is listed in. A provider whose country changes in
-  the middle of an epoch can have too few samples for either one.
+  the middle of an epoch can have too few samples for either one. A dropped provider is
+  in no sample, as one that any other rule keeps out of the search.
 - **No floor for the real country.** A country whose last provider has another real
   country leaves the list, and is back with the first provider on offer in it.
 - **Dropped** is out of every search, `force_minimum` included, and out of the
   counts, with the reason `country`. It is no hard exclusion: a request that names the
-  provider is still answered, so who has it keeps it. Nothing else follows a drop: not
-  where the connection is listed, nor a payout.
+  provider is still answered, so who has it keeps it. Where the connection is listed
+  stays, and so do the points.
 - **Never below three by drops.** The score export (`model/provider_country_verdict.go`)
   decides anew each time which providers are dropped. A country keeps three
   providers on offer whatever the pings say. The country reserve fills it first,
