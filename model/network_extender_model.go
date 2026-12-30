@@ -1844,9 +1844,9 @@ func GetRandomActiveNetworkExtendersUnderNetworkQuota(
 // SKIP LOCKED is what lets a second replica run at all: it takes the next
 // rows rather than blocking on the first replica's, so two services drain the
 // queue together instead of one waiting behind the other. The lock lasts only
-// as long as this transaction, so a caller that crashes before stamping leaves
-// the rows to be claimed again -- publishing twice is harmless, since gossip
-// is idempotent per message, while losing a record is not.
+// as long as this transaction, so what a claim returns is a list of candidates:
+// another replica may have claimed them too, and PublishExtenderPublish decides
+// which of them publishes a row.
 func ClaimUnpublishedExtenderPublishes(ctx context.Context, limit int) []*NetworkExtenderPublish {
 	publishes := []*NetworkExtenderPublish{}
 
@@ -1888,22 +1888,63 @@ func ClaimUnpublishedExtenderPublishes(ctx context.Context, limit int) []*Networ
 	return publishes
 }
 
-// MarkExtenderPublishPublished stamps one queue row as delivered. A row that
-// is already stamped is left alone, so a redelivery after a crash does not
-// move the time forward.
-func MarkExtenderPublishPublished(ctx context.Context, publishId server.Id) {
+// PublishExtenderPublish publishes one queue row and stamps it as delivered,
+// unless another replica did or is doing so. `publish` runs with the row locked:
+// a second replica that claimed the same row skips it while the lock is held, and
+// finds it stamped afterwards. Reports whether `publish` ran, and its error. A row
+// whose publish failed is not stamped.
+//
+// The stamp comes after the publish, so a replica that dies between the two, or
+// whose transaction does not commit, leaves the row to the next claim of any
+// replica, which publishes it again. Publishing twice is harmless, since gossip
+// is idempotent, while losing a record is not. The transaction is as long as the
+// publish, which hands the message to the node's own queue.
+func PublishExtenderPublish(
+	ctx context.Context,
+	publishId server.Id,
+	publish func() error,
+) (ran bool, publishErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
+		unpublished := false
+		result, err := tx.Query(
+			ctx,
+			`
+			SELECT publish_id
+			FROM network_extender_publish
+			WHERE publish_id = $1 AND published_time IS NULL
+			FOR UPDATE SKIP LOCKED
+			`,
+			publishId,
+		)
+		server.WithPgResult(result, err, func() {
+			unpublished = result.Next()
+		})
+		if !unpublished {
+			return
+		}
+
+		// the transaction may run again when its commit failed, and what was
+		// published by then only needs its stamp
+		if !ran {
+			publishErr = publish()
+			ran = true
+		}
+		if publishErr != nil {
+			return
+		}
+
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 			UPDATE network_extender_publish
 			SET published_time = $2
-			WHERE publish_id = $1 AND published_time IS NULL
+			WHERE publish_id = $1
 			`,
 			publishId,
 			server.NowUtc(),
 		))
-	})
+	}, server.TxReadCommitted)
+	return
 }
 
 // Testing_CreateNetworkExtender writes one extender and its addresses exactly

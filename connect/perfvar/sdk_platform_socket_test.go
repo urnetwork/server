@@ -27,6 +27,12 @@ func (self *platformSocketListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A client that has given up by now has no address any more.
+		local, remote := client.LocalAddr(), client.RemoteAddr()
+		if local == nil || remote == nil {
+			client.Close()
+			continue
+		}
 		socket, platformSocket, err := newSdkDeviceDialSockets(self.ctx)
 		if err != nil {
 			client.Close()
@@ -35,16 +41,16 @@ func (self *platformSocketListener) Accept() (net.Conn, error) {
 			}
 			continue
 		}
-		sent := self.sockets.sent(client.LocalAddr().String(), client.RemoteAddr().String())
+		sent := self.sockets.sent(local.String(), remote.String())
 		if sent == nil {
 			client.Close()
 			socket.Close()
 			platformSocket.Close()
-			self.t.Errorf("the network did not see the platform take the connection of %s", client.RemoteAddr())
+			self.t.Errorf("the network did not see the platform take the connection of %s", remote)
 			continue
 		}
 		go self.carry(client, socket, sent)
-		return &platformSocketConn{Conn: platformSocket, client: client}, nil
+		return &platformSocketConn{Conn: platformSocket, local: local, remote: remote}, nil
 	}
 }
 
@@ -66,7 +72,8 @@ func (self *platformSocketListener) carry(client net.Conn, socket net.Conn, sent
 // The platform's end, with the addresses that the client's connection has in the network.
 type platformSocketConn struct {
 	net.Conn
-	client net.Conn
+	local  net.Addr
+	remote net.Addr
 }
 
 func (self *platformSocketConn) NetConn() net.Conn {
@@ -74,9 +81,9 @@ func (self *platformSocketConn) NetConn() net.Conn {
 }
 
 func (self *platformSocketConn) LocalAddr() net.Addr {
-	return self.client.LocalAddr()
+	return self.local
 }
 
 func (self *platformSocketConn) RemoteAddr() net.Addr {
-	return self.client.RemoteAddr()
+	return self.remote
 }
