@@ -148,7 +148,7 @@ func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
 				WHERE client_id IN (SELECT client_id FROM sidecar_identity_binding WHERE sidecar_id = $1)
 			`,
 		} {
-			networkId, root := newAdminRefusedClaimNetwork(t, ctx, "prompted-device", session.ByJwt{})
+			networkId, root := newAdminRefusedClaimNetwork(t, ctx, strings.ReplaceAll(name, " ", "-"), session.ByJwt{})
 			if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
 				t.Fatal(err)
 			}
@@ -182,13 +182,45 @@ func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
 				continue
 			}
 
-			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic"})
+			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true})
 			if _, err := SidecarBind(&SidecarBindArgs{Binding: newSidecarBindTestKeys(t).bind(t, browserSession, 1)}, browserSession); err != nil {
 				t.Fatal(err)
 			}
 			if _, after := readSidecarCoreForTest(t, deviceSession); after != version {
 				t.Errorf("a browser's binding prompted %s: %d, then %d", name, version, after)
 			}
+		}
+	})
+}
+
+// A prompt reaches a bounded number of devices, and each sign-in of a browser is one: the person's phone is among them
+// however many browsers they signed in on since, and of the browsers the newest are.
+func TestAPromptReachesThePhoneBeforeTheBrowsers(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "prompted-browsers", session.ByJwt{})
+		phoneKeys, _ := newBoundAppSidecarForTest(t, ctx, root, "phone")
+		newest := server.Id{}
+		for i := range 3 {
+			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true})
+			keys := newSidecarBindTestKeys(t)
+			if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, browserSession, 1)}, browserSession); err != nil {
+				t.Fatal(err)
+			}
+			newest = keys.sidecarId
+			// each was set up after the one before it, and all after the phone
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE sidecar_identity SET create_time = create_time + make_interval(mins => $2) WHERE sidecar_id = $1`, keys.sidecarId, i+1))
+			})
+		}
+		settings := model.DefaultSidecarMemberDevicesSettings()
+		settings.ReadDeviceCount = 2
+		devices, err := model.GetSidecarMemberDevices(ctx, settings, networkId, &model.SidecarMemberDevicesOf{MemberId: root.ByJwt.UserId, Told: true}, server.NowUtc())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(devices) != 2 || devices[0].SidecarId != phoneKeys.sidecarId || devices[1].SidecarId != newest {
+			t.Errorf("told are %d devices, not the phone %s and the newest browser %s: %+v", len(devices), phoneKeys.sidecarId, newest, devices)
 		}
 	})
 }

@@ -6,7 +6,8 @@
 //	the computer   worldIndexerRoom, in place of the seller's: the core's own guest (EnclaveGuest) and daemon
 //	               (EnclaveDaemon) on a device of the world, as a room that gives no evidence. It makes its own keys, waits
 //	               for its bundle, enrolls with it, follows the log and answers EVIDENCE over the network's own links
-//	the broker     the room's side of it alone, in memory: B, one nonce, and the bundle that the Owner's device sealed
+//	the broker     the room's side of it, in memory: B, one nonce, and the bundle that the Owner's device sealed; and its
+//	               word on whose computer the room is, which Cleo's device asks for (worldRoomBroker)
 //	the Owner      lets the answered key in and seals the bundle by the core's EnclaveAdmitter, and names the enclave
 //	               as the network's indexer by DesignateIndexerSidecar
 //
@@ -18,6 +19,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -103,6 +106,37 @@ type worldIndexerRoom struct {
 	ready  chan struct{}
 	device *sidecart3.T3Device
 	ended  chan error
+}
+
+// Our broker as every device of the Team asks it: which seller's computer a room runs on. It sells and starts nothing.
+type worldRoomBroker struct {
+	view atomic.Pointer[protocol.EnclaveView]
+}
+
+// Has the broker name room's computer.
+func (self *worldRoomBroker) runs(room *worldIndexerRoom) {
+	hash := sidecar.EnclaveBootstrapSha256(room.bootstrap)
+	self.view.Store(&protocol.EnclaveView{
+		EnclaveId: room.enclaveId.Bytes(), Incarnation: 1, State: protocol.EnclaveState_ENCLAVE_STATE_RUNNING, Provider: sidecar.EnclaveProviderCathedral,
+		Label: string(sidecar.ComputeLabelNone), Role: protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, BootstrapSha256: hash[:],
+	})
+}
+
+func (self *worldRoomBroker) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body != nil {
+		request.Body.Close()
+	}
+	status, contentType, body := http.StatusNotFound, "application/json", []byte(`{"code":"not_found"}`)
+	view := self.view.Load()
+	if view != nil && request.Method == http.MethodGet && request.URL.Path == "/v1/enclaves/"+sidecar.EvsKeyId(sidecar.Id(view.GetEnclaveId())) {
+		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(view)
+		if err != nil {
+			return nil, err
+		}
+		status, contentType, body = http.StatusOK, "application/x-protobuf", encoded
+	}
+	return &http.Response{StatusCode: status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {contentType}},
+		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
 }
 
 const worldIndexerRoomBroker = "https://compute.rooms.example"
@@ -312,6 +346,9 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0
+		configureComputeLedgerWorld(worldSettings, "")
+		broker := &worldRoomBroker{}
+		worldSettings.T3.Sidecar.ComputeTransport = func(_ *sidecart3.T3Api) http.RoundTripper { return broker }
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -357,6 +394,7 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 			return room.guest.Evidence(ctx, nonce)
 		}
 		defer room.boot(ctx, t)()
+		broker.runs(room)
 		roomId := room.device.Sidecar().Identity().SidecarId
 
 		// let in, and not the network's indexer yet: there is nothing to tell and nothing to ask

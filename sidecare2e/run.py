@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict, deque
 import ctypes
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -322,6 +323,27 @@ def package_phase(go, module, package, tests, tags, minutes, log_prefix):
             "log_prefix": log_prefix, "command": args}
 
 
+def test_worlds(path=Path(__file__).resolve().parent / "container/needs.tsv"):
+    """What a test's phase shares with no test that differs in it, for each that asks for something: the host table that its
+    binary is built with, and whether its container's account can be asked for a password."""
+    worlds = defaultdict(lambda: ["", False])
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, need, value = (line.partition("#")[0].split("\t") + ["", "", ""])[:3]
+        if need == "host-table":
+            worlds[name][0] = value
+        if need == "unlock":
+            worlds[name][1] = True
+    return {name: tuple(world) for name, world in worlds.items()}
+
+
+def suite_groups(tests, worlds):
+    """The suite's own tests in the groups they run in, each of one world."""
+    by_world = {}
+    for test in tests:
+        by_world.setdefault(worlds.get(test, ("", False)), []).append(test)
+    return [group[start:start + SUITE_GROUP_TESTS] for group in by_world.values() for start in range(0, len(group), SUITE_GROUP_TESTS)]
+
+
 def package_plan(go, module, selection, seed):
     plan = []
     for (package, hooked), tests in selection.items():
@@ -333,8 +355,8 @@ def package_plan(go, module, selection, seed):
             if hooked:
                 tags = ",".join((*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
                 prefix += ".testhooks"
-            chunks = [tests[start:start + SUITE_GROUP_TESTS] for start in range(0, len(tests), SUITE_GROUP_TESTS)]
-            groups = [(f"{prefix}.{number}", SUITE_TEST_MINUTES * len(chunk), chunk) for number, chunk in enumerate(chunks, 1)]
+            groups = [(f"{prefix}.{number}", SUITE_TEST_MINUTES * len(chunk), chunk)
+                      for number, chunk in enumerate(suite_groups(tests, test_worlds()), 1)]
         for log_prefix, minutes, group in groups:
             phase = package_phase(go, module, package, group, tags, minutes, log_prefix)
             phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
@@ -400,6 +422,10 @@ def campaign_plan(options, go, module, users, selection, qualified, seed):
     planned = {name for phase in plan for name in (phase.get("case"), *phase["required"])}
     if missing := [name for name in options.test or [] if name not in planned]:
         raise ValueError(f"no phase of this selection is named {', '.join(missing)}")
+    worlds = test_worlds()
+    for phase in plan:
+        if any(worlds.get(name, ("", False))[1] for name in phase["required"]):
+            phase["unlock"] = True
     return plan
 
 
@@ -408,23 +434,41 @@ def phase_minutes(phase):
     return 0 if "unavailable" in phase else phase["minutes"]
 
 
-def shard_plan(plan, shard):
-    index, count = shard
-    apart = [phase for phase in plan if "sysctl" in phase]
-    if count > 1 and 0 < len(apart) < len(plan):
-        # Phases whose container starts with another kernel setting take the last shard.
-        return apart if index == count else shard_plan([phase for phase in plan if "sysctl" not in phase], (index, count - 1))
-    if count == 1 or not plan or index > len(plan):
-        return plan if index == 1 else []
-    loads = [0] * min(count, len(plan))
-    selected = []
+def container_kind(phase):
+    """What a phase's container starts with and the others' lack: a kernel setting, or an account with a password and who asks
+    for it. Empty for most."""
+    return phase.get("sysctl") or ("unlock" if phase.get("unlock") else "")
+
+
+def container_kinds(plan):
+    return sorted({container_kind(phase) for phase in plan})
+
+
+def shard_plans(plan, count):
+    """Every shard of a plan that is cut into so many, in their order."""
+    kinds = container_kinds(plan)
+    if 1 < len(kinds) <= count:
+        # Each kind of container takes shards of its own, one more wherever a shard would last longest.
+        by_kind = {kind: [phase for phase in plan if container_kind(phase) == kind] for kind in kinds}
+        minutes, shards = {kind: sum(map(phase_minutes, by_kind[kind])) for kind in kinds}, dict.fromkeys(kinds, 1)
+        for _ in range(count - len(kinds)):
+            shards[max(kinds, key=lambda kind: minutes[kind] / shards[kind])] += 1
+        return [shard for kind in kinds for shard in shard_plans(by_kind[kind], shards[kind])]
+    if count == 1 or not plan:
+        return [plan] + [[] for _ in range(count - 1)]
+    loads = [(0, slot) for slot in range(min(count, len(plan)))]
+    selected = [[] for _ in range(count)]
     # Distribute the longest phases first and preserve execution order within a shard.
     for position in sorted(range(len(plan)), key=lambda position: -phase_minutes(plan[position])):
-        slot = min(range(len(loads)), key=loads.__getitem__)
-        loads[slot] += phase_minutes(plan[position])
-        if slot == index - 1:
-            selected.append(position)
-    return [plan[position] for position in sorted(selected)]
+        load, slot = loads[0]
+        heapq.heapreplace(loads, (load + phase_minutes(plan[position]), slot))
+        selected[slot].append(position)
+    return [[plan[position] for position in sorted(positions)] for positions in selected]
+
+
+def shard_plan(plan, shard):
+    index, count = shard
+    return shard_plans(plan, count)[index - 1]
 
 
 def adopt_orphans():
