@@ -107,20 +107,22 @@ var (
 		label:       "urnetwork-email-unsubscribe-v1",
 		gracePeriod: 365 * 24 * time.Hour,
 	}
-	// The keys that open a case about a network's name, in every mail about it
-	// (model/network_name_case_model.go). They name no end: a case takes weeks,
-	// and people come back to its mails.
+	// The links in the mails about a case of a network name
+	// (model/network_name_case_model.go), which are the only way in for a
+	// claimant without an account. They work as long as the case is kept: 13
+	// months after it closed, and an appeal can come up to 6 months after the
+	// decision.
 	DerivedKeyNetworkNameCase = &DerivedKeyPurpose{
 		name:        "network_name_case",
 		label:       "network-name-case",
-		gracePeriod: 365 * 24 * time.Hour,
+		gracePeriod: 2 * 365 * 24 * time.Hour,
 	}
-	// The key with which a network gets a name that waits, in the one mail that
-	// says so. It is of no use once the name waits no longer.
+	// The key in the mail that says a name waits for its claimant, for 30 days.
+	// The 15 days more are for a key made that long before it is delivered.
 	DerivedKeyNetworkNameTake = &DerivedKeyPurpose{
 		name:        "network_name_take",
 		label:       "network-name-take",
-		gracePeriod: 365 * 24 * time.Hour,
+		gracePeriod: 45 * 24 * time.Hour,
 	}
 	// Hashes who calls the name forms, for their rate limit
 	// (controller/network_name_controller.go). Nothing verifies with it.
