@@ -243,6 +243,31 @@ func TestCountryVerdictLeavesACountryThree(t *testing.T) {
 	}
 }
 
+// A provider that stays in its country doesn't come to the other one. A country that
+// would have three with it, and one that drops out, keeps its own then.
+func TestCountryVerdictLooksAtEveryCountryAgain(t *testing.T) {
+	moving, dropping := server.NewId(), server.NewId()
+	providers := map[server.Id]countryReserveTestProvider{moving: countryVerdictTestPassing("qm"), dropping: countryVerdictTestPassing("qn")}
+	for range 2 {
+		providers[server.NewId()] = countryVerdictTestPassing("qm")
+		providers[server.NewId()] = countryVerdictTestPassing("qn")
+	}
+	export := newCountryVerdictTestExport(providers)
+	export.verdict(moving, "qm", "qn", 0)
+	export.verdict(dropping, "qn", "", 0)
+	verdicts, _ := export.decide()
+	connect.AssertEqual(t, len(verdicts.inForce), 0)
+	connect.AssertEqual(t, verdicts.heldByFloor, 2)
+
+	// with one more in the first country it moves, and the other can drop out
+	providers[server.NewId()] = countryVerdictTestPassing("qm")
+	export = newCountryVerdictTestExport(providers)
+	export.verdict(moving, "qm", "qn", 0)
+	export.verdict(dropping, "qn", "", 0)
+	verdicts, _ = export.decide()
+	connect.AssertEqual(t, verdicts.inForce, map[server.Id]string{moving: "qn", dropping: ""})
+}
+
 // The country reserve goes first. A country with one passing provider and one the
 // reliability rule alone holds keeps one contradicted provider, not two, and the reserve
 // still offers the held one. A provider the pings contradict is no reserve of the

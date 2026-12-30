@@ -70,8 +70,13 @@ func ProviderCountryVerdictsPerRound() int {
 	return egressIndexSettings().CountryVerdictsPerRound
 }
 
-// The verdicts that act, by provider, those past their expire time left out.
+// The verdicts that act, by provider, those past their expire time included: the
+// derivation ends them, and counts them.
 func GetProviderCountryVerdicts(ctx context.Context) map[server.Id]*ProviderCountryVerdict {
+	return getProviderCountryVerdictsExpiringAfter(ctx, time.Time{})
+}
+
+func getProviderCountryVerdictsExpiringAfter(ctx context.Context, expireTime time.Time) map[server.Id]*ProviderCountryVerdict {
 	verdicts := map[server.Id]*ProviderCountryVerdict{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -81,7 +86,7 @@ func GetProviderCountryVerdicts(ctx context.Context) map[server.Id]*ProviderCoun
 			FROM provider_country_verdict
 			WHERE expire_time > $1
 			`,
-			server.NowUtc(),
+			expireTime.UTC(),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -305,21 +310,21 @@ func newClientScoreCountryVerdicts(
 	}
 	countFilter.countryVerdicts = nil
 	countFilter.countryReserve = nil
-	reserveOf := func() *clientScoreCountryReserve {
+	reserveOf := func(targetRows []clientScoreSourceRow) *clientScoreCountryReserve {
 		countFilter.countryVerdicts = self.inForce
-		return newClientScoreCountryReserve(self.targetRows(rows), countFilter, egressSettings)
+		return newClientScoreCountryReserve(targetRows, countFilter, egressSettings)
 	}
 
 	if egressSettings.CountryVerdictsPerRound <= 0 {
 		for _, verdict := range verdicts {
 			self.decided = append(self.decided, verdict)
 		}
-		return self, reserveOf()
+		return self, reserveOf(rows)
 	}
 
 	// the listed countries, with the verdicts that would act there, each of a provider
 	// that the country offers without it, from its reserve included
-	offeredFromReserve := reserveOf().servingClientIds
+	offeredFromReserve := reserveOf(rows).servingClientIds
 	listedSupplies := map[string][]*ProviderCountryVerdict{}
 	seenClientIds := map[server.Id]bool{}
 	for _, row := range rows {
@@ -356,8 +361,9 @@ func newClientScoreCountryVerdicts(
 	// A provider that stays leaves the country it would have moved to, so each round
 	// looks at every country again. Each takes at least one verdict out of force.
 	for {
-		reserve := reserveOf()
-		counts := self.offeredCounts(rows, listedSupplies, reserve, countFilter, egressSettings)
+		targetRows := self.targetRows(rows)
+		reserve := reserveOf(targetRows)
+		counts := self.offeredCounts(targetRows, listedSupplies, reserve, countFilter, egressSettings)
 		held := 0
 		for country, supplies := range listedSupplies {
 			missing := providerCountryVerdictMinProviders - counts[country]
@@ -376,10 +382,10 @@ func newClientScoreCountryVerdicts(
 	}
 }
 
-// What the countries offer with the verdicts in force and the reserve, counted no
-// further than the number they keep.
+// What the countries offer by targetRows, with the verdicts in force and the reserve,
+// counted no further than the number they keep.
 func (self *clientScoreCountryVerdicts) offeredCounts(
-	rows []clientScoreSourceRow,
+	targetRows []clientScoreSourceRow,
 	countries map[string][]*ProviderCountryVerdict,
 	reserve *clientScoreCountryReserve,
 	countFilter providerCountFilter,
@@ -394,7 +400,7 @@ func (self *clientScoreCountryVerdicts) offeredCounts(
 		return counts
 	}
 	seenClientIds := map[server.Id]bool{}
-	for _, row := range self.targetRows(rows) {
+	for _, row := range targetRows {
 		if row.locationGroup || row.score.NetworkOnly {
 			continue
 		}

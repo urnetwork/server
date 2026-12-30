@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -700,8 +702,9 @@ func TestCountryCheckCountsAreBounded(t *testing.T) {
 // their 1 ms, and the graph's provider that stands across the border from its
 // lookup, are recorded as dropped, stored with their first time, and
 // confirmed by the next run 8 h later, which makes the verdicts act and not before
-// (derive_location_country_action.go). Their listings stay what they were, and a
-// failed run leaves what acts.
+// (derive_location_country_action.go). A verdict that no run has found for days ends
+// there and is counted. The listings stay what they were, and a failed run leaves what
+// acts.
 func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -756,6 +759,14 @@ func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 		jobSettings.CountryCheck.FiberKmPerMs = settings.KmPerMs
 		for i, confirmed := range []bool{false, true} {
 			runTime := now.Add(time.Duration(i) * 8 * time.Hour)
+			lapsed := testutil.ToFloat64(deriveCountryVerdictChanges.WithLabelValues(deriveCountryActionLapsed))
+			if confirmed {
+				lastTime := now.Add(-model.ProviderCountryVerdictMaxAge - time.Hour)
+				model.SetProviderCountryVerdicts(ctx, []*model.ProviderCountryVerdict{
+					{ClientId: server.NewId(), ListedCountryCode: "jp", MeasuredCountryCode: "de", ActTime: lastTime, LastTime: lastTime},
+				})
+				lapsed += 1
+			}
 			if _, err := deriveLocations(ctx, places, settings, jobSettings, runTime); err != nil {
 				t.Fatal(err)
 			}
@@ -793,6 +804,7 @@ func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 				connect.AssertEqual(t, verdict.Runs, i+1)
 				connect.AssertEqual(t, verdict.Confirmed, confirmed)
 			}
+			connect.AssertEqual(t, testutil.ToFloat64(deriveCountryVerdictChanges.WithLabelValues(deriveCountryActionLapsed)), lapsed)
 			acting := model.GetProviderCountryVerdicts(ctx)
 			connect.AssertEqual(t, len(acting), confirmedCount)
 			for _, verdict := range verdicts {

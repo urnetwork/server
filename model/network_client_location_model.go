@@ -6114,7 +6114,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	// publish does.
 	countryVerdicts, countryReserve := newClientScoreCountryVerdicts(
 		pendingScores,
-		GetProviderCountryVerdicts(ctx),
+		getProviderCountryVerdictsExpiringAfter(ctx, server.NowUtc()),
 		countFilter,
 		egressSettings,
 		countryCodeLocationIds(),
