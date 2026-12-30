@@ -684,6 +684,10 @@ func TestAclEdgeEndpointGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a network whose log our servers hold, whose hosts are its rules'
+	previous := edgeLoginNetworkLogLocal
+	edgeLoginNetworkLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return false, false, nil }
+	t.Cleanup(func() { edgeLoginNetworkLogLocal = previous })
 	source := NewProjectionEdgeLoginSource(&testExchangeGate{
 		status:   sidecar.AclGateLoaded,
 		snapshot: &sidecar.AclGateSnapshot{Config: &sidecar.ConfigState{}, Acl: state},

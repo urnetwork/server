@@ -65,6 +65,7 @@ const testLauncherAttestedAddrs = "192.0.2.10:15432,192.0.2.10:16379"
 // that environment would have chosen. Returns the vault and the lock directory.
 func writeTestLauncherVault(t *testing.T) (string, string) {
 	t.Helper()
+	locateSyntheticTestResources(t)
 	t.Setenv("WARP_ENV", "local")
 	t.Setenv("WARP_TEST_ENV_PORTABLE_ROOT", "")
 	t.Setenv(TestRealVaultEnv, "")
