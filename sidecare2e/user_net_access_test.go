@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -51,6 +52,29 @@ type net3AccessPage struct {
 	*sdk.SidecarBridgeViewController
 	person *casePerson
 	target sidecar.Id
+}
+
+// Gives the case's computers a network of their own until the test ends, as each has that reaches anything: an interface
+// with an address. The worker has none. A laptop that claimed no address in the network's block has none on its `ur tun`
+// either (DESIGN 17.4), so what a program sends into it goes out under the laptop's own address, and Linux sends it as
+// 0.0.0.0, which nothing answers, where the laptop has no address at all.
+func giveNet3Uplink(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const uplink = "net3-uplink"
+	ip := func(arguments ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, "ip", arguments...).CombinedOutput(); err != nil {
+			t.Fatalf("ip %s: %v %s", strings.Join(arguments, " "), err, output)
+		}
+	}
+	ip("tuntap", "add", "dev", uplink, "mode", "tun")
+	t.Cleanup(func() {
+		if output, err := exec.Command("ip", "link", "del", uplink).CombinedOutput(); err != nil {
+			t.Errorf("ip link del %s: %v %s", uplink, err, output)
+		}
+	})
+	ip("addr", "add", "192.0.2.10/24", "dev", uplink)
+	ip("link", "set", uplink, "up")
 }
 
 // Opens Bridge in app on what is blocked, as the person signed in to api.
@@ -198,6 +222,7 @@ func TestE2eUserNet3Access(t *testing.T) {
 		desktop := openNet3Desktop(ctx, t, closing, dana, laptop)
 		// A port is blocked only for a computer that is on the network. One without `ur tun` reaches no port of another
 		// device whatever the rules say, and the page shows each as "not from here" (DESIGN-COMPUTE 26.7).
+		giveNet3Uplink(ctx, t)
 		if words, err := laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, "carries network ") {
 			t.Fatalf("ur tun: %v %q\n%s", err, words, laptop.recentLogs())
 		}
