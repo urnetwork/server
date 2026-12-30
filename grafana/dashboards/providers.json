@@ -2495,7 +2495,7 @@
           "legendFormat": "country"
         }
       ],
-      "description": "A legacy reason that stays 0: the egress rules no longer report country (model/egress_index.go, ProviderExcludedReasons), and the collector still publishes the label as 0. It once counted providers a fresh probe observed exiting in a country other than the one they are listed in, out of every bucket and the counts as a minimum. Anything above 0 means the rule came back."
+      "description": "Providers whose pings rule out the country they are listed in and place them in no other for certain (model/provider_country_verdict.go, owner decision 2026-12-30): out of every bucket and the counts until a derivation finds their pings to agree again. Few at a time, since a derivation changes at most country_verdicts_per_round (25) providers and a country always keeps three; one the pings place in another country is listed there and not counted here."
     },
     {
       "id": 64,

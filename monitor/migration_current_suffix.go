@@ -1313,6 +1313,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{providerCountryReserveMigrationContract()},
 		// the last destination catalog that loaded, versioned by its position
 		[]snMainnetMigrationContract{providerEgressCatalogMigrationContract()},
+		// the providers whose pings contradict their listed country, versioned by
+		// its position
+		[]snMainnetMigrationContract{providerCountryVerdictMigrationContract()},
 	))
 })
 

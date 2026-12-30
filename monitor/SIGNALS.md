@@ -12713,6 +12713,10 @@ probe. Since the country reserve (FP2FIX.md, 2026-12-29) it also includes the
 providers a country with fewer than three offers although the reliability rule holds
 them: `urnetwork_client_score_country_reserve_providers` (`country`), and the number
 of such countries, `urnetwork_client_score_country_reserve_countries`.
+Since the country verdicts (FP2FIX.md, 2026-12-30) a provider whose pings
+confirm another country counts there, and one they place nowhere for certain
+counts nowhere; no country goes below three by them.
+`urnetwork_client_score_country_verdicts` has them by `state`.
 That is about 100 countries times three families, with no client, network,
 provider or location identity. A measurement is published for an hour after
 the export that made it, and only by the taskworker holding the newest one

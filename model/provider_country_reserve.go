@@ -9,7 +9,8 @@
 // those the reliability rule alone holds, until the country has that many.
 //
 // Only the reliability rule is waived. An ARIN risk, a TLS finding ruled the provider's
-// own and a zero-carry verdict exclude as everywhere, and so does the URL bar: the
+// own, a zero-carry verdict and a country its pings rule out
+// (provider_country_verdict.go) exclude as everywhere, and so does the URL bar: the
 // decision must be Online were the provider's reliability to pass, and at least one of
 // its website checks passed in the evidence window. A provider without a capability it
 // advertises is left out too, as the country floor leaves it out of today's facets. So is
@@ -194,6 +195,33 @@ type clientScoreCountryReserve struct {
 	countryCounts map[string]int
 }
 
+// Whether the provider of an export's row is supply of its country by the rules alone:
+// online, or below the URL bar, which the country floor admits a provider from after the
+// reserve is chosen. One that carries a website is supply there, one that carries none
+// is not.
+func (self providerCountFilter) isCountrySupply(row clientScoreSourceRow, egressSettings *EgressIndexSettings) bool {
+	clientId := row.score.ClientId
+	facts := self.egressFacts(
+		clientId,
+		row.egress.publishedCountryCode,
+		row.egress.egressIndex,
+		row.egress.egressQuality,
+		egressSettings,
+	)
+	if facts.reliabilityFailed {
+		return false
+	}
+	decision := decideProviderEgress(facts)
+	if decision.online {
+		return true
+	}
+	counts := self.healthCounts[clientId]
+	return 0 < egressSettings.CountryFloorProviders &&
+		0 < counts.onlineCounts().OKCount &&
+		providerEgressBarredFromOnline(facts, decision) &&
+		!classifyProviderCapabilityOfFamilies(counts, row.score.IpFamilies, self.now, egressSettings).downgraded()
+}
+
 // Chooses the reserve from the export's rows before any provider leaves them. The filter
 // has its evidence and its URL-success guard; what it holds of an earlier reserve is not
 // read. Rows of location groups repeat the providers of the location rows.
@@ -246,12 +274,7 @@ func newClientScoreCountryReserve(
 		counts := countFilter.healthCounts[clientId]
 		checked := 0 < counts.onlineCounts().OKCount
 		if !facts.reliabilityFailed {
-			decision := decideProviderEgress(facts)
-			// the country floor admits a provider below the URL bar after this; one
-			// that carries a website is supply, one that carries none is not
-			floored := 0 < egressSettings.CountryFloorProviders && checked && providerEgressBarredFromOnline(facts, decision) &&
-				!classifyProviderCapabilityOfFamilies(counts, row.score.IpFamilies, countFilter.now, egressSettings).downgraded()
-			if decision.online || floored {
+			if countFilter.isCountrySupply(row, egressSettings) {
 				countrySupply[country] += 1
 			}
 			continue

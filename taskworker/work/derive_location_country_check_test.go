@@ -695,11 +695,13 @@ func TestCountryCheckCountsAreBounded(t *testing.T) {
 	connect.AssertEqual(t, len(countCountryVerdicts(nil, 20)), 0)
 }
 
-// The job counts the check and moves nothing. A provider listed in a country
+// The job counts the check and changes no listing. A provider listed in a country
 // whose every city is farther from three extenders than fiber reaches in
 // their 1 ms, and the graph's provider that stands across the border from its
 // lookup, are recorded as dropped, stored with their first time, and
-// confirmed by the next run 8 h later. Their listings stay what they were.
+// confirmed by the next run 8 h later, which makes the verdicts act and not before
+// (derive_location_country_action.go). Their listings stay what they were, and a
+// failed run leaves what acts.
 func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -791,6 +793,13 @@ func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 				connect.AssertEqual(t, verdict.Runs, i+1)
 				connect.AssertEqual(t, verdict.Confirmed, confirmed)
 			}
+			acting := model.GetProviderCountryVerdicts(ctx)
+			connect.AssertEqual(t, len(acting), confirmedCount)
+			for _, verdict := range verdicts {
+				if action := acting[verdict.ClientId]; confirmed && (action == nil || action.ListedCountryCode != verdict.Listed || action.MeasuredCountryCode != "") {
+					t.Fatalf("run %d: %+v acts for %+v, want the provider dropped", i, action, verdict)
+				}
+			}
 		}
 		connect.AssertEqual(t, model.GetLiveConnectionListings(ctx, disagreeingIds), listings)
 
@@ -816,6 +825,7 @@ func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 			connect.AssertEqual(t, run.Nodes, result.Nodes)
 			connect.AssertEqual(t, run.CountryCheckTested, 0)
 			connect.AssertEqual(t, redisRecord(), before)
+			connect.AssertEqual(t, len(model.GetProviderCountryVerdicts(ctx)), 2)
 		}
 		minExtenders := jobSettings.CountryCheck.MinExtenders
 		jobSettings.CountryCheck.MinExtenders = 0

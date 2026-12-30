@@ -4107,6 +4107,9 @@ type providerCountFilter struct {
 	// The providers the last score export offers from their country's reserve
 	// (provider_country_reserve.go), which the reliability gate does not hold.
 	countryReserve map[server.Id]bool
+	// The providers with a country verdict in force (provider_country_verdict.go):
+	// the country their pings place them in, "" for one that is dropped.
+	countryVerdicts map[server.Id]string
 	// The URL-success rule's country guard with the kill switch and floor it
 	// was decided under, set by each consumer after the filter loads: a fleet
 	// pass counts its own population under its own settings, a scoped reader
@@ -4173,6 +4176,7 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 		tlsAuthenticationFailed: GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx),
 		zeroCarry:               getProviderZeroCarryClientIds(ctx, nil, now),
 		countryReserve:          getProviderCountryReserveClientIds(ctx, nil, now),
+		countryVerdicts:         getProviderCountryVerdictsInForce(ctx, nil, now),
 		countryCodes:            GetAllProviderEgressCountryCodes(ctx),
 		modernEvidence:          getProviderModernEvidenceRecords(ctx, nil),
 	}
@@ -4205,15 +4209,15 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 }
 
 // A hard exclusion: absent from every result and count, force_minimum and
-// an explicit client id included. The common gates, a zero-carry verdict,
-// and a connected provider without a completed reliability check. For a
-// provider on offer from its country's reserve the reliability gate is waived
-// and every other one holds.
+// an explicit client id included. The common gates, a zero-carry verdict, a
+// country verdict that drops the provider, and a connected provider without a
+// completed reliability check. For a provider on offer from its country's
+// reserve the reliability gate is waived and every other one holds.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
 	if self.countryReserve[clientId] {
-		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId]
+		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId] || self.droppedByCountry(clientId)
 	}
-	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
+	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.droppedByCountry(clientId) || self.reliabilityUnchecked[clientId]
 }
 
 // Fails the reliability gate: under a floor, or connected without a
@@ -4404,6 +4408,13 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	// the URL-success rule's country guard over this same population, its
 	// margin held against the export's last published guard
 	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(providerCountRows), providerCountRowNetworkIds(providerCountRows), egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the location counts"))
+	// a provider its pings moved counts where the last score export lists it
+	if 0 < len(countFilter.countryVerdicts) {
+		countryLocationIds := countryCodeLocationIds()
+		for i, row := range providerCountRows {
+			providerCountRows[i] = countFilter.verdictCountRow(row, countryLocationIds)
+		}
+	}
 	// The providers the last score export's country floor admitted
 	// (network_client_score_country_floor.go), counted as that export serves
 	// them, so a floored country stays listed. Without a readable set the
@@ -6036,9 +6047,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
-	// this export decides its own reserve below, and none of what it decides
-	// before reads the last one's
+	// this export decides its own reserve and country verdicts below, and none of
+	// what it decides before reads the last one's
 	countFilter.countryReserve = nil
+	countFilter.countryVerdicts = nil
 	glog.Infof(
 		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
 		len(countFilter.reliabilityUnchecked),
@@ -6096,10 +6108,21 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		return fmt.Errorf("publish arindb canary decision: %w", err)
 	}
 
-	// The country reserve (provider_country_reserve.go), before the reliability
-	// gate takes its providers out of the maps: from here on the filter decides
-	// them as every reader of the published reserve does.
-	countryReserve := newClientScoreCountryReserve(pendingScores, countFilter, egressSettings)
+	// The country verdicts (provider_country_verdict.go) and the country reserve
+	// (provider_country_reserve.go), before a gate takes their providers out of the
+	// maps: from here on the filter decides them as every reader of what they
+	// publish does.
+	countryVerdicts, countryReserve := newClientScoreCountryVerdicts(
+		pendingScores,
+		GetProviderCountryVerdicts(ctx),
+		countFilter,
+		egressSettings,
+		countryCodeLocationIds(),
+	)
+	countFilter.countryVerdicts = countryVerdicts.inForce
+	pendingScores = countryVerdicts.targetRows(pendingScores)
+	setProviderCountryVerdictsInForce(ctx, countryVerdicts.decided, countryVerdicts.inForce)
+	glog.Infof("[nclm]country verdicts: %s\n", countryVerdicts.logSummary())
 	countFilter.countryReserve = countryReserve.servingClientIds
 	pendingScores = countryReserve.targetRows(pendingScores)
 	setProviderCountryReserve(ctx, countryReserve, server.NowUtc().Add(ttl))
@@ -6352,6 +6375,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
 	supply.countryReserve = maps.Clone(countryReserve.countryCounts)
+	supply.countryVerdicts = countryVerdicts.stateCounts()
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
 		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),

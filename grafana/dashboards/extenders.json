@@ -3639,9 +3639,27 @@
      "expr": "max by (verdict) (urnetwork_stats_derive_country_check_providers{env=\"$env\"})",
      "refId": "A",
      "legendFormat": "{{verdict}}"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max by (state) (urnetwork_client_score_country_verdicts{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} >= time() - 3600))",
+     "refId": "B",
+     "legendFormat": "in the score export: {{state}}"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum by (change) (increase(urnetwork_derive_country_verdict_changes_total{env=\"$env\",service=\"taskworker\"}[24h]))",
+     "refId": "C",
+     "legendFormat": "changed in 24 h: {{change}}"
     }
    ],
-   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row, or three days when many came at once. unexplained: the pings fit no country, so they say nothing. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. Counted only: no provider is moved or dropped (owner, 2026-12-23)."
+   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row, or three days when many came at once. unexplained: the pings fit no country, so they say nothing. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. A confirmed verdict acts (owner, 2026-12-30), at most country_verdicts_per_round (25) new ones a derivation: in the score export, moved and dropped are the verdicts in force, held_by_floor those of a country that would keep fewer than three providers, listed_elsewhere those whose provider is listed in another country by now (model/provider_country_verdict.go). returned are providers whose pings agreed again."
   },
   {
    "id": 197,
@@ -3698,7 +3716,7 @@
      "legendFormat": "listed {{listed}}, measured {{measured}}"
     }
    ],
-   "description": "The providers of the country check that disagree, by the country they are listed in and the one their pings place them in; none when the pings only rule the listed one out. At most 20 pairs, the rest as other/other. Counted only."
+   "description": "The providers of the country check that disagree, by the country they are listed in and the one their pings place them in; none when the pings only rule the listed one out. At most 20 pairs, the rest as other/other. Only the confirmed ones act."
   },
   {
    "id": 198,

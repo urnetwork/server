@@ -25,10 +25,12 @@ func hardExclusionUnscopedSqlForTest(witnessRequired bool) string {
 		UNION SELECT client_id FROM provider_egress_url_security AS url_security
 		WHERE client_id = ANY($1) AND ` + providerUrlSecurityExcludesSql("url_security") + `
 		UNION SELECT client_id FROM provider_zero_carry
-		WHERE client_id = ANY($1) AND expire_time > (now() AT TIME ZONE 'UTC')`
+		WHERE client_id = ANY($1) AND expire_time > (now() AT TIME ZONE 'UTC')
+		UNION SELECT client_id FROM provider_country_verdict
+		WHERE client_id = ANY($1) AND in_force AND measured_country_code = '' AND expire_time > (now() AT TIME ZONE 'UTC')`
 }
 
-// The indexed keys and nullability match the six durable input relations. A
+// The indexed keys and nullability match the seven durable input relations. A
 // URL finding's verdict defaults to the provider's own, the one that excludes
 // (provider_egress_tls_verdict.go), so a fixture that names only tls_failure
 // is a judged finding.
@@ -49,6 +51,9 @@ func testingHardExclusionQueryTables(t testing.TB, tx server.PgTx, temporary boo
 		// the country reserve (provider_country_reserve.go): waives the
 		// reliability rule for a provider on offer from it, until its expiry
 		`CREATE TEMP TABLE provider_country_reserve(client_id uuid PRIMARY KEY, serving bool NOT NULL, expire_time timestamp NOT NULL) ON COMMIT DROP`,
+		// the country verdicts (provider_country_verdict.go): one in force that
+		// names no country excludes, until its expiry
+		`CREATE TEMP TABLE provider_country_verdict(client_id uuid PRIMARY KEY, measured_country_code varchar(2) NOT NULL, expire_time timestamp NOT NULL, in_force bool NOT NULL) ON COMMIT DROP`,
 	} {
 		if !temporary {
 			query = strings.ReplaceAll(query, "CREATE TEMP TABLE", "CREATE TABLE")
@@ -91,7 +96,12 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 				// offer from it or only checked
 				reserve        time.Duration
 				reserveServing bool
-				excluded       bool
+				// a country verdict in force or not, expiring this far from now,
+				// with the measured country, "" for a dropped provider
+				verdict         time.Duration
+				verdictInForce  bool
+				measuredCountry string
+				excluded        bool
 				// excluded while the fleet has a witness score: no completed
 				// reliability check
 				unchecked bool
@@ -148,6 +158,14 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 				{name: "reserve_health_tls", rollup: true, health: true, tls: true, weights: map[int]float64{1: 0.5}, reserve: time.Hour, reserveServing: true, excluded: true},
 				{name: "reserve_url_finding", rollup: true, urls: []bool{true}, weights: map[int]float64{1: 0.5}, reserve: time.Hour, reserveServing: true, excluded: true},
 				{name: "reserve_zero_carry", rollup: true, zeroCarry: time.Hour, weights: map[int]float64{1: 0.5}, reserve: time.Hour, reserveServing: true, excluded: true},
+				// a country verdict excludes while it is in force and names no
+				// country, with or without a rollup and in reserve too
+				{name: "verdict_dropped", rollup: true, verdict: time.Hour, verdictInForce: true, excluded: true},
+				{name: "no_rollup_verdict_dropped", verdict: time.Hour, verdictInForce: true, excluded: true},
+				{name: "reserve_verdict_dropped", rollup: true, weights: map[int]float64{1: 0.5}, reserve: time.Hour, reserveServing: true, verdict: time.Hour, verdictInForce: true, excluded: true},
+				{name: "verdict_moved", rollup: true, verdict: time.Hour, verdictInForce: true, measuredCountry: "qm"},
+				{name: "verdict_not_in_force", rollup: true, verdict: time.Hour},
+				{name: "verdict_expired", rollup: true, verdict: -time.Hour, verdictInForce: true},
 			}
 			ids := make([]server.Id, len(providers))
 			for i, fixture := range providers {
@@ -173,6 +191,9 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 				}
 				if fixture.reserve != 0 {
 					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_country_reserve VALUES($1,$2,$3)`, ids[i], fixture.reserveServing, server.NowUtc().Add(fixture.reserve)))
+				}
+				if fixture.verdict != 0 {
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_country_verdict VALUES($1,$2,$3,$4)`, ids[i], fixture.measuredCountry, server.NowUtc().Add(fixture.verdict), fixture.verdictInForce))
 				}
 			}
 			outside := server.NewId()
@@ -250,9 +271,11 @@ func TestProviderHardExclusionsQueryPlanIsCandidateBounded(t *testing.T) {
 				// every failing provider, half of them on offer: more than the
 				// reserve ever holds, so that a read of the whole table shows
 				`INSERT INTO provider_country_reserve SELECT lpad(to_hex(n),32,'0')::uuid,n%2=0,(now() AT TIME ZONE 'UTC') + interval '1 hour' FROM generate_series(101,125000,101) AS n`,
+				// more than a run of the job ever makes act, for the same reason
+				`INSERT INTO provider_country_verdict SELECT lpad(to_hex(n),32,'0')::uuid,CASE WHEN n%3=0 THEN 'qm' ELSE '' END,(now() AT TIME ZONE 'UTC') + interval '1 hour',n%2=0 FROM generate_series(8,125000,97) AS n`,
 				`ANALYZE network_client_location_reliability`, `ANALYZE client_connection_reliability_score`,
 				`ANALYZE provider_egress_health`, `ANALYZE provider_egress_url_security`, `ANALYZE provider_zero_carry`,
-				`ANALYZE provider_country_reserve`,
+				`ANALYZE provider_country_reserve`, `ANALYZE provider_country_verdict`,
 				`PREPARE hard_exclusion_original(uuid[]) AS ` + hardExclusionUnscopedSqlForTest(true),
 				`PREPARE hard_exclusion_bounded(uuid[]) AS ` + providerHardExclusionsSql(true),
 			} {

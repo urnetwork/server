@@ -243,15 +243,15 @@ var providerStatusOutcomes = map[string]providerStatusOutcome{
 	// that succeeds) are the operator's here too; the spec's reasons are
 	// unchanged, and the operator notice asks for the app update.
 	ProviderExcludedZeroCarry: {ProviderStatusReasonEgressNoSuccess, ProviderStatusCodeEgressFailing},
-	// the anti-abuse signals: ARIN risk, the URL security quarantine and
-	// ARIN non-quality
+	// the anti-abuse signals: ARIN risk, the URL security quarantine, ARIN
+	// non-quality and a country the provider's pings rule out
 	ProviderExcludedArinRisk:       providerStatusWithheld,
 	ProviderExcludedTls:            providerStatusWithheld,
 	ProviderExcludedArinNonQuality: providerStatusWithheld,
-	// the legacy dark verdict and country labels, which the selection no
-	// longer reports
+	// a country verdict (provider_country_verdict.go) is told the same way
+	ProviderExcludedCountry: providerStatusWithheld,
+	// the legacy dark verdict's label, which the selection no longer reports
 	ProviderExcludedBlackhole: providerStatusWithheld,
-	ProviderExcludedCountry:   providerStatusWithheld,
 }
 
 // What a provider is told of cause. A cause the table does not enter is told
@@ -552,8 +552,8 @@ func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenc
 			arinRisk: map[server.Id]bool{}, arinNonQuality: map[server.Id]bool{},
 			reliabilityFailed: map[server.Id]bool{}, reliabilityUnchecked: map[server.Id]bool{},
 			tlsAuthenticationFailed: map[server.Id]bool{}, zeroCarry: map[server.Id]bool{},
-			countryReserve: map[server.Id]bool{},
-			countryCodes:   map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
+			countryReserve: map[server.Id]bool{}, countryVerdicts: map[server.Id]string{},
+			countryCodes: map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
 			modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{},
 		}
 	}
@@ -575,6 +575,7 @@ func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenc
 		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, db, clientIds),
 		zeroCarry:               getProviderZeroCarryClientIdsIn(ctx, db, clientIds, now),
 		countryReserve:          getProviderCountryReserveClientIdsIn(ctx, db, clientIds, now),
+		countryVerdicts:         getProviderCountryVerdictsInForceIn(ctx, db, clientIds, now),
 		countryCodes:            getProviderEgressCountryCodesIn(ctx, db, clientIds),
 		modernEvidence:          getProviderModernEvidenceRecordsIn(ctx, db, clientIds),
 	}

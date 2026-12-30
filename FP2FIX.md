@@ -839,6 +839,46 @@ providers leave its maps:
   provider.yml, default 3, on with no config change. Zero is the kill switch; a
   change is a config release and a taskworker restart.
 
+### The country verdicts (2026-12-30)
+
+Decision, 2026-12-30, on the rule of 2026-12-23: **a provider whose pings confirm
+another country than the one it is listed in is moved there, or dropped where they
+place it in none for certain.** One rule for every provider: how it reaches the
+internet, whose network it is of and what its address is registered as are not
+asked. A country is not offered or withheld for lack of pings: a provider that
+pings nobody stays as it is.
+
+- **Confirmed.** The pings to at least three proven extenders of two networks
+  contradicted the listed country in two derivations in a row, seven hours apart,
+  and named the same country, or none, both times. When more than 20 providers and
+  1% of the measured newly disagree in one run, theirs wait three days
+  (`taskworker/work/derive_location_country_check.go`).
+- **At most 25 a derivation.** `country_verdicts_per_round` bounds how many
+  verdicts one run makes act, those that stand the longest first. The job runs every
+  eight hours, so a mistake of the check shows on a few providers for that long.
+- **Never below three.** The score export (`model/provider_country_verdict.go`)
+  decides anew each time which verdicts are in force. A country keeps three
+  providers on offer whatever its pings say. The country reserve fills it first,
+  and only then the providers whose verdicts are the newest stay.
+- **Dropped** is a hard exclusion with the reason `country`: out of every answer, a
+  redial that names the provider and the counts. **Moved** is listed in the measured
+  country alone, in no region, city or location group. Nothing else follows the
+  verdict: not where the connection is listed, which the next derivation starts
+  from, nor a payout.
+- **The way back.** One derivation whose pings agree with the listed country ends
+  the verdict. So do three days without a run that finds it again, and an address
+  in another country. The checks and the pings of a dropped provider go on.
+- **A network's own providers** stay where they are for the network, when they offer
+  themselves to it alone.
+- **Observability.** `urnetwork_client_score_country_verdicts` (`state`) has what
+  the export makes of them: moved, dropped, held_by_floor and listed_elsewhere;
+  `urnetwork_derive_country_verdict_changes_total` (`change`) what the derivations
+  changed; the logs say `[nclm]country verdicts:` and `[derive]country verdicts:`.
+- **Settings.** `country_verdicts_per_round` in the `egress_index` block of
+  provider.yml, default 25, on with no config change. Zero is the kill switch: the
+  next export has none in force. A change is a config release and a taskworker
+  restart.
+
 ## Metrics derived for ranking
 
 The indexer computes admission and ranking from the same eight-hour URL

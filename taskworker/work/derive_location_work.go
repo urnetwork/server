@@ -127,7 +127,7 @@ type DeriveLocationsSettings struct {
 	LightBoundSuspectShare        float64
 	LightBoundMaxLabelPairs       int
 
-	// the country check, counted only (derive_location_country_check.go)
+	// the country check (derive_location_country_check.go)
 	CountryCheck *DeriveCountryCheckSettings
 }
 
@@ -625,9 +625,10 @@ func deriveLocations(
 	}
 	logDerivation()
 
-	// The country check: counts only, nothing moved or dropped
-	// (derive_location_country_check.go). It runs once everything is published,
-	// so a slow one delays nothing, and a failure of it costs one run's counts.
+	// The country check (derive_location_country_check.go) and what its confirmed
+	// verdicts do (derive_location_country_action.go). It runs once everything is
+	// published, so a slow one delays nothing, and a failure of it costs one run's
+	// verdicts: those that act go on.
 	countryCheck := &deriveCountryCheck{}
 	countryVerdicts := []*model.DeriveCountryVerdict{}
 	countryCheckHeld := false
@@ -639,7 +640,7 @@ func deriveLocations(
 		model.SetDeriveCountryVerdicts(ctx, now, record)
 		countryCheck, countryVerdicts, countryCheckHeld = check, verdicts, held
 		glog.Infof(
-			"[derive]country check, counted only: %d providers tested, %d measured, %d agree, %d unexplained, %d disagree, held %t; %d of %d extenders proven\n",
+			"[derive]country check: %d providers tested, %d measured, %d agree, %d unexplained, %d disagree, held %t; %d of %d extenders proven\n",
 			check.tested,
 			check.measured,
 			check.agreed,
@@ -648,6 +649,28 @@ func deriveLocations(
 			countryCheckHeld,
 			check.provenExtenders,
 			check.extenders,
+		)
+
+		agreedClientIds := map[server.Id]bool{}
+		for _, nodeId := range check.agreedNodeIds {
+			if key, ok := deriveNodeKeyOf(nodeId); ok {
+				agreedClientIds[key.id] = true
+			}
+		}
+		maxNew := model.ProviderCountryVerdictsPerRound()
+		actions, changes := continueCountryActions(model.GetProviderCountryVerdicts(ctx), verdicts, agreedClientIds, now, maxNew)
+		model.SetProviderCountryVerdicts(ctx, actions)
+		changes.observe()
+		glog.Infof(
+			"[derive]country verdicts: %d act, %d of them since this run (%d moved, %d dropped, at most %d a run), %d wait; %d returned, %d lapsed\n",
+			len(actions),
+			changes.moved+changes.dropped,
+			changes.moved,
+			changes.dropped,
+			maxNew,
+			changes.waiting,
+			changes.returned,
+			changes.lapsed,
 		)
 	})
 

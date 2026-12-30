@@ -12600,6 +12600,11 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api and the taskworker that keep
 	// the catalog.
 	newSqlMigration(providerEgressCatalogSchemaSql),
+
+	// The providers whose pings contradict the country they are listed in
+	// (provider_country_verdict_schema.go): one new, empty table. A running release
+	// does not read it. Apply before deploying the taskworker, the api and connect.
+	newSqlMigration(providerCountryVerdictSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
