@@ -694,11 +694,14 @@ func handleLoginParsedAuthJwtWithStore(
 	var signed string
 	var refusal *session.SessionError
 	var refusalErr error
+	var signErr error
 	server.HandleError(func() {
 		signed = store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName)
 	}, func(err error) {
 		if !errors.As(err, &refusal) {
-			panic(err)
+			// raised again below: a rescue contains what its handler raises
+			signErr = err
+			return
 		}
 		// the session cap's, or a team's that takes its IdP alone: the answer,
 		// not a failure of the route
@@ -706,6 +709,11 @@ func handleLoginParsedAuthJwtWithStore(
 	})
 	if refusalErr != nil {
 		return nil, refusalErr
+	}
+	if signErr != nil {
+		// nobody was signed in, as while the session store does not answer:
+		// no provider is linked, and the route answers the failure
+		server.Raise(signErr)
 	}
 
 	if !matchingSso {
