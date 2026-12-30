@@ -886,15 +886,18 @@ func newTestTeamComputeInvoice(t testing.TB, env *teamStripeTestEnv, chargeId st
 	return self
 }
 
-// Requires that the seats and the credit are gone, and whether compute waits for a person's review, as it does after a
-// chargeback.
-func (self *testTeamComputeInvoice) requireEnded(t testing.TB, suspended bool) {
+// Requires that the seats and the credit are gone, so that compute is suspended until there is credit again
+// (DESIGN-COMPUTE 9.9), and whether it waits for a person's review too, as it does after a chargeback.
+func (self *testTeamComputeInvoice) requireEnded(t testing.TB, review bool) {
 	t.Helper()
 	requireTestPaidSeats(t, self.market.ctx, self.testPaidSeats, server.NowUtc(), 0, 0)
 	connect.AssertEqual(t, self.market.balance(), int64(0))
 	state, err := sidecarcontroller.ComputeAccountStateOf(self.market.instance.deps.Env(), self.market.ctx, self.networkId)
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, state == sidecarmodel.ComputeAccountStateSuspended, suspended)
+	connect.AssertEqual(t, state, sidecarmodel.ComputeAccountStateSuspended)
+	suspended, err := sidecarcontroller.ComputeChargebackSuspended(self.market.instance.deps.Env(), self.market.ctx, self.networkId)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, suspended, review)
 }
 
 // The refund of an invoice that billed seats and compute credit ends both, by refund.created alone, twice, and with the
