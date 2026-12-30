@@ -273,24 +273,37 @@ func TestNetworkThatPaysAgainKeepsItsOwnUntilItsLogIsBack(t *testing.T) {
 			t.Error("the gates are not given the log that came back")
 		}
 
+		// a Team pays again: api answers for it as for one whose log never left, but takes no entry until the log is back
 		for _, plan := range testingOwnStoragePlans(t, ctx) {
 			if plan.name != "Team" {
 				continue
 			}
-			networkId := server.NewId()
-			Testing_CreateNetwork(ctx, networkId, "again-"+networkId.String(), server.NewId())
-			if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, chain[:], false); err != nil {
-				t.Fatal(err)
-			}
-			testingLogMoved(t, ctx, networkId)
-			server.Tx(ctx, func(tx server.PgTx) { recordConfigLogHandbackInTx(ctx, tx, networkId) })
-			plan.begin(networkId, now.Add(-time.Hour))
+			networkId, _ := network(true)
+			plan.begin(networkId, now.Add(-time.Minute))
 			limits := NetworkQuotaLimits(ctx, networkId)
-			if NetworkKeepsOwnStorageFresh(ctx, networkId) || limits.StorageHosted == nil || !*limits.StorageHosted || limits.StorageRule != "" {
-				t.Errorf("a Team whose log is away keeps its own storage: %+v", limits)
+			if limits.Tier != string(NetworkTierTeam) || limits.StorageHosted == nil || !*limits.StorageHosted || limits.StorageRule != "" || limits.GraceKind != "" {
+				t.Errorf("a Team whose log is away reads %+v", limits)
+			}
+			if NetworkKeepsOwnStorageFresh(ctx, networkId) || NetworkKeepsOwnStorage(ctx, networkId) || ReadNetworkKeepsOwnStorage(ctx, networkId, nil) {
+				t.Error("a Team whose log is away keeps its own storage")
 			}
 			if !testingAclHeadListed(t, ctx, networkId) {
 				t.Error("the gates are not given a Team's head while its log is away")
+			}
+			testingRefusedAsLocalStore(t, "a Team whose log is away", ConfigLogAppendLocalCheck(ctx, networkId))
+			if NetworkPlanLeavesLogAtHomeFresh(ctx, networkId) {
+				t.Error("api would not take a Team's log back")
+			}
+			for _, at := range []time.Time{now, now.Add(20 * testGraceDay)} {
+				if step := testingGraceStep(ctx, at, networkId, deps); step.started != 0 {
+					t.Errorf("a Team's days before a deletion began at %s", at)
+				}
+				if due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, time.Time{}, at, nil); err != nil || due != nil {
+					t.Errorf("a Team is due for deletion at %s: %+v, %v", at, due, err)
+				}
+			}
+			if row := testingGraceRow(t, ctx, networkId); row.endTime != nil {
+				t.Errorf("a Team's grace stands: %+v", row)
 			}
 		}
 	})

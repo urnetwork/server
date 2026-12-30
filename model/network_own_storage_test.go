@@ -52,6 +52,8 @@ func testingOwnStoragePlans(t testing.TB, ctx context.Context) []*testingOwnStor
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, networkId))
 		})
+		// as a Team's payment does after its commit (DESIGN.md §20.5): the balance alone left pro in the caches
+		UpdateProNetwork(ctx, networkId)
 	}
 	plans := []*testingOwnStoragePlan{
 		{name: "Community", tier: NetworkTierFree, own: true, begin: func(server.Id, time.Time) {}},
