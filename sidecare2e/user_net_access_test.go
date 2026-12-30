@@ -71,10 +71,12 @@ func (self *net3AccessPage) accept(ctx context.Context, t testing.TB) {
 		t.Helper()
 		var shown *sdk.SidecarBridgeLive
 		self.person.sees(ctx, t, "laptop", what, func() (string, error) {
-			shown = self.GetSnapshot().Live
+			snapshot := self.GetSnapshot()
+			shown = snapshot.Live
 			text, err := json.Marshal(shown)
 			if err == nil && (shown == nil || !stands(shown)) {
-				err = fmt.Errorf("the page is at %s", text)
+				// a page whose device was enrolled anew reads nothing any more, which its lists' read says
+				err = fmt.Errorf("the page is at %s, its lists read as %+v", text, snapshot.Read)
 			}
 			return string(text), err
 		}, parts...)
