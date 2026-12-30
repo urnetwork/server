@@ -1168,6 +1168,13 @@ func checkUserPay6SeatRemoval(ctx context.Context, t testing.TB, world *World, s
 // Creates and accepts a signed role invitation from the Team Owner's device.
 func addUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, name string, role bridge.MemberRole, deviceCount int) *WorldTeamMember {
 	t.Helper()
+	member, _ := addUserPay6InvitedMember(ctx, t, team, name, role, deviceCount)
+	return member
+}
+
+// addUserPay6Member with the invitation, by which the first device of a person who has none yet joins later.
+func addUserPay6InvitedMember(ctx context.Context, t testing.TB, team *WorldTeam, name string, role bridge.MemberRole, deviceCount int) (*WorldTeamMember, *WorldTeamInvite) {
+	t.Helper()
 	person, err := team.world.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
@@ -1176,7 +1183,7 @@ func addUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, name 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return enrollUserPay6Member(ctx, t, team, person, invite, deviceCount)
+	return enrollUserPay6Member(ctx, t, team, person, invite, deviceCount), invite
 }
 
 // Files membership through the owner and enrolls the requested real clients.
