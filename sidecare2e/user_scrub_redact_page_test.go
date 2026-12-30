@@ -251,6 +251,8 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 		t.Fatal(err)
 	}
 	key.checkListed(t, phone.Core(), listed, string(encoded))
+	// an open list is read again by the person's own pull, not by itself
+	privacy.act(ctx, t, "refresh", map[string]any{})
 	shown, text := privacy.awaitPrivacy(ctx, t, "after the phone's Redact", func(shown *redactPagePrivacy) bool { return len(shown.View.Snapshot.Entries) == 1 })
 	if held := key.in(text); len(held) != 0 {
 		t.Errorf("ur.io's list holds the key %v: %s", held, text)
