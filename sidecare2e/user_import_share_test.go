@@ -161,7 +161,8 @@ func TestE2eImp3Share(t *testing.T) {
 		if response, page = sam.open(ctx, t, shares.page+"/graph"); response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import, signed in: status %d", response.StatusCode)
 		}
-		for _, want := range []string{program.Name, fields.Harness, irevWorker, "Import", "Download"} {
+		// where an import comes from; the harness and the model it was got with are in its review
+		for _, want := range []string{program.Name, fields.Source, fields.Commit, "Import", "Download"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import, signed in, lacks %q", want)
 			}
