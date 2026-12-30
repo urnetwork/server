@@ -89,10 +89,16 @@ func TestE2eUserBounce1(t *testing.T) {
 		create := func(shop string) (address string, domain string) {
 			t.Helper()
 			// nothing but the device may hold the site's name
-			created, err := ownerMail.CreateBurner(ctx, &sidecar.MailBurnerCreateArgs{Site: "https://" + capture.CanaryText(shop) + ".example/signup"})
+			site := "https://" + capture.CanaryText(shop) + ".example/signup"
+			created, err := ownerMail.CreateBurner(ctx, &sidecar.MailBurnerCreateArgs{Site: site})
 			if err != nil {
 				t.Fatal(err)
 			}
+			entry, err := ownerMail.VaultEntry(ctx, created.EntryId)
+			if err != nil || entry.GetTitle() != site || entry.GetAddress() != created.Address {
+				t.Fatalf("the address's entry isn't for the site it was made for: %v", err)
+			}
+			closing.Screens().Showed("the owner's device", "addresses", entry.GetTitle()+" "+entry.GetAddress())
 			_, domain, ok := strings.Cut(created.Address, "@")
 			if !ok {
 				t.Fatal("a burner's address has no domain")
