@@ -157,6 +157,23 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		}
 		// the log goes on, and the tablet counts as stolen from there: what it wrote before stays her own
 		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}))
+		// Its agent goes with it. The phone passes over both versions of the agent's card, the one that took its name and the one
+		// that names its repo, and a stolen device's alarm, once each (sidecar's agents_reader.go). A phone that had read them
+		// before it heard of the removal need not read them again.
+		state := acme.desk().Follower().Client().State()
+		acl, err := state.Acl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentsRepoId, ok := acl.AgentsRepo(state.Sidecar(tabletId).MemberId)
+		if !ok {
+			t.Fatal("Dana has no repo of her agents, and the tablet has an agent")
+		}
+		if err := closing.Surprises().Expect("the stolen tablet's agent has a card of two versions, and the phone drops both and says so if it reads them once it heard of the removal",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+
+				" repo "+agentsRepoId.String()+" peer "+tabletId.String()+"$", 0, 2); err != nil {
+			t.Fatal(err)
+		}
 		removed, err := acme.team.FileStatement(ctx, acme.desk(), bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
 			SidecarId: tabletId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE,
 			SinceN: acme.desk().Follower().Client().Pin().GetVersion(),
