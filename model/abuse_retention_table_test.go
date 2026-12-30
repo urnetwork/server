@@ -117,6 +117,7 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: "st_provider_usage_archive", how: retentionSweepOutside, detail: "no §2.8 row: provider usage"},
 	{sweep: "client_reliability", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
 	{sweep: "provider_egress_health_history", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
+	{sweep: "provider_egress_country_trial_tally", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement, a week of a provider's test loads of trial sites by day, no person's traffic"},
 	{sweep: "network_ping", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
 	{sweep: RetentionTableProviderWorkSessionHead, how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
 	{sweep: RetentionTableNetworkClientLocationReliability, how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
