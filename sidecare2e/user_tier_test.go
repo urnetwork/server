@@ -1165,18 +1165,21 @@ func TestE2eUserTier19(t *testing.T) {
 		dana.repoId = dana.createRepo(ctx, "Film archive")
 		reels := world.write(ctx, dana.laptop, dana.repoId, "reels", 1, 12)
 		papers := dana.tierWritePapers(ctx, closing)
+		// the phone's own list is stored and charged like any file, so it is there before the first count
+		dana.tierAwaitPhoneList(ctx)
 		index := dana.tierIndexNotes(ctx, dana.repoId)
 		held := world.count(ctx, networkId)
 		world.scale(held, 120)
 
-		// 1. An hour passes, then a day.
+		// 1. An hour passes, then a day. The hour's price is that of the bytes evs counted for it, to the nano-USD: on the
+		// balance and in the reserve (balance.hour), and in the app and ur.
 		balance := dana.balance()
 		balance.hour(ctx)
-		hour := world.hourPrice(held)
+		hour := balance.chargedNanoUsd
 		if got := tierFineCredits(hour); got != "0.00822" {
 			t.Fatalf("an hour of 120 GB is %s credits, want 0.00822", got)
 		}
-		if without := world.hourPrice(held - index); hour <= without {
+		if without := world.hourPrice(balance.heldByteCount - index); hour <= without {
 			t.Fatalf("the search index's %d bytes cost nothing: %d nano-USD with them, %d without", index, hour, without)
 		}
 		dana.checkBalance(ctx, balance.nanoUsd)
@@ -1185,7 +1188,7 @@ func TestE2eUserTier19(t *testing.T) {
 		for range 23 {
 			balance.hour(ctx)
 		}
-		if got := tierFineCredits(24 * hour); got != "0.19726" {
+		if got := tierFineCredits(24 * world.hourPrice(held)); got != "0.19726" {
 			t.Fatalf("a day of 120 GB is %s credits, want 0.19726", got)
 		}
 		// Every hour cost what the store held then, which the network's own upkeep may have grown by a few bytes.

@@ -53,6 +53,27 @@ func (self *userTierStorageWorld) tierTopUp(ctx context.Context, networkId serve
 	}
 }
 
+// Waits until the network's phone has made the listeners repo and written its own list there. The app of a config writer
+// does both by itself, ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), so on a fast machine they
+// would fall between two counts of the store.
+func (self *userTierStorageOwner) tierAwaitPhoneList(ctx context.Context) {
+	self.t.Helper()
+	phone, filing := self.phone.app.Core(), DefaultWorldTeamSettings()
+	waitCtx, cancel := context.WithTimeout(ctx, filing.RepoFilingTimeout)
+	defer cancel()
+	repoId, err := worldAwaitTeamRepo(waitCtx, self.world.World, phone.ConfigFollower().Client(), protocol.RepoKind_REPO_KIND_LISTENERS, filing.RepoPollInterval)
+	if err != nil {
+		self.t.Fatalf("the listeners repo that the phone makes: %v", err)
+	}
+	list := sidecar.ListenersFilePath(phone.Identity().SidecarId)
+	if err := s5Wait(waitCtx, func() error {
+		_, err := phone.EvsClient().Repo(repoId).ReadHead(waitCtx, &sidecar.EvsReadArgs{Path: list, Fresh: true}, &bytes.Buffer{})
+		return err
+	}); err != nil {
+		self.t.Fatalf("the phone's list of what it serves: %v", err)
+	}
+}
+
 // Writes two notes of one length, the second with the laptop's search index bound to its pushes, and returns how many
 // bytes of the network's count are the index alone.
 func (self *userTierStorageOwner) tierIndexNotes(ctx context.Context, repoId sidecar.Id) int64 {
