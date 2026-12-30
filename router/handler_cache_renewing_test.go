@@ -993,3 +993,72 @@ func TestRenewingHandlerCacheBudgetFenceTtl(t *testing.T) {
 		}
 	}
 }
+
+// A fill that says it could not run, or gave up at a bound of its own, has the
+// key's last good value answer, and 503 without one. A fill that could not run
+// may be tried again after the short failure fence. One that gave up counts as
+// a fill that ran its whole budget: with the key's 5-minute lifetime, as the
+// provider status counts have, no poll starts another for those 5 minutes,
+// though the fill ended long before its budget.
+func TestHandlerCacheRenewingFillWithoutAValueAnswersTheLastGood(t *testing.T) {
+	prior := handlerCacheValueTtlJitter
+	defer func() { handlerCacheValueTtlJitter = prior }()
+	handlerCacheValueTtlJitter = func(time.Duration) time.Duration { return 0 }
+	const ttl = 5 * time.Minute
+	const fillTimeout = 30 * time.Second
+	for _, test := range []struct {
+		name     string
+		err      error
+		lastGood bool
+		// how long after the failed fill the next one may start
+		fence time.Duration
+	}{
+		{"could-not-run", NewCacheFillUnavailableError(), false, handlerCacheFailureFenceTtl(ttl)},
+		{"could-not-run-last-good", NewCacheFillUnavailableError(), true, handlerCacheFailureFenceTtl(ttl)},
+		{"gave-up", NewCacheFillEndedError(), false, renewingHandlerCacheBudgetFenceTtl(ttl, fillTimeout)},
+		{"gave-up-last-good", NewCacheFillEndedError(), true, renewingHandlerCacheBudgetFenceTtl(ttl, fillTimeout)},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			store := newRenewingCacheTestStore()
+			var fills atomic.Int64
+			poll := func(fill func(context.Context) (*handlerCacheTestResult, error)) (*handlerCacheTestResult, error) {
+				return cacheJsonWithRenewingFill(context.Background(), store, test.name, ttl, fillTimeout, fill)
+			}
+			answersWithoutAFill := func(at string, value *handlerCacheTestResult, err error, wantFills int64) {
+				t.Helper()
+				var unavailable *handlerCacheUnavailableError
+				if test.lastGood && (err != nil || value == nil || value.Message != "first") {
+					t.Fatalf("%s: %s = (%v,%v), want the last good value", test.name, at, value, err)
+				}
+				if !test.lastGood && (value != nil || !errors.As(err, &unavailable)) {
+					t.Fatalf("%s: %s = (%v,%v), want 503", test.name, at, value, err)
+				}
+				if fills.Load() != wantFills {
+					t.Fatalf("%s: %s ran %d fills, want %d", test.name, at, fills.Load(), wantFills)
+				}
+			}
+			if test.lastGood {
+				if _, err := poll(renewingCacheTestFillTaking(&fills, time.Second, "first")); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(ttl + time.Second)
+			}
+			failed := fills.Load() + 1
+			failing := func(context.Context) (*handlerCacheTestResult, error) {
+				fills.Add(1)
+				time.Sleep(time.Second)
+				return nil, test.err
+			}
+			value, err := poll(failing)
+			answersWithoutAFill("the failed fill", value, err, failed)
+			time.Sleep(test.fence - time.Second)
+			value, err = poll(failing)
+			answersWithoutAFill("a poll inside the fence", value, err, failed)
+			time.Sleep(2 * time.Second)
+			value, err = poll(renewingCacheTestFillTaking(&fills, time.Second, "recovered"))
+			if err != nil || value == nil || value.Message != "recovered" || fills.Load() != failed+1 {
+				t.Fatalf("%s: a poll after the fence = (%v,%v), %d fills; want a new fill", test.name, value, err, fills.Load())
+			}
+		})
+	}
+}

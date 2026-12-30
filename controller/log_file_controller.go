@@ -37,7 +37,9 @@ import (
 //
 // What is stored is a scrubbed copy, never the body as uploaded
 // (scrubFeedbackLog): every identifier hashed and every address scrubbed as in
-// this process's own logs, and the device owner's host and account masked.
+// this process's own logs, the device owner's host and account masked, and every
+// secret that a line names masked by the scrub that the sdk's masks run
+// (connect.ScrubLogSecretsFunc).
 // Apps since the sdk's masked upload send tokens already; every earlier app
 // sends its glog files as written, and the server keeps them 7 days, so the
 // copy is made here (owner 2026-12-08: "Make no logs true - logs should not
@@ -192,7 +194,9 @@ const (
 const feedbackLogLongLineMarker = "[scrubbed: line too long]\n"
 
 // Writes the uploaded log file at sourcePath to destinationPath scrubbed, at
-// now: each line's device owner masked (connect.ScrubDeviceLogLine: the host
+// now: each line's secrets, such as a sign-in code, and each private key over its
+// lines as tokens of this upload (connect.ScrubLogSecretsFunc,
+// connect.LogPrivateKeyScrubber), its device owner masked (connect.ScrubDeviceLogLine: the host
 // in glog's header, log paths, the account folder), its identifiers and
 // addresses scrubbed as this process's own logs scrub them
 // (server.ScrubLogLine), and every domain but URnetwork's own, the sites the
@@ -309,22 +313,30 @@ func scrubFeedbackLogWithCtx(ctx context.Context, sourcePath string, destination
 		return errFeedbackLogTooManyEntries
 	}
 
-	// The key of this upload's domain tokens: random, and never stored or
-	// logged, so a token says only that two lines of one upload name the same
-	// domain. A key that cannot be made is an error, and nothing is stored.
-	domainKey := make([]byte, 32)
-	if _, err := rand.Read(domainKey); err != nil {
-		return fmt.Errorf("feedback log domain key: %w", err)
+	// The key of this upload's domain and secret tokens: random, and never
+	// stored or logged, so a token says only that two lines of one upload name
+	// the same domain or secret. A key that cannot be made is an error, and
+	// nothing is stored.
+	uploadKey := make([]byte, 32)
+	if _, err := rand.Read(uploadKey); err != nil {
+		return fmt.Errorf("feedback log token key: %w", err)
 	}
+	uploadToken := func(prefix string, value []byte) []byte {
+		mac := hmac.New(sha256.New, uploadKey)
+		mac.Write([]byte(prefix))
+		mac.Write(value)
+		return []byte(prefix + hex.EncodeToString(mac.Sum(nil))[:12] + ">")
+	}
+	domainToken := func(domain []byte) []byte { return uploadToken("<domain:", domain) }
+	secretToken := func(secret []byte) []byte { return uploadToken("<secret:", secret) }
 	hasher := server.ProcessLogIdHasher()
 	domainSettings := connect.DefaultLogDomainSettings()
-	scrubLine := func(line []byte) []byte {
+	// the secrets first, as the sdk masks them: the other scrubs could change a
+	// part of one, and its name would no longer be before it
+	scrubLine := func(privateKey *connect.LogPrivateKeyScrubber, line []byte) []byte {
+		line = connect.ScrubLogSecretsFunc(privateKey.ScrubLineBytes(line), secretToken)
 		line = server.ScrubLogLine(hasher, connect.ScrubDeviceLogLine(line), now)
-		return connect.ScrubLogDomainsFunc(line, domainSettings, func(domain []byte) []byte {
-			mac := hmac.New(sha256.New, domainKey)
-			mac.Write(domain)
-			return []byte("<domain:" + hex.EncodeToString(mac.Sum(nil))[:12] + ">")
-		})
+		return connect.ScrubLogDomainsFunc(line, domainSettings, domainToken)
 	}
 
 	destination, err := os.Create(destinationPath)
@@ -342,6 +354,7 @@ func scrubFeedbackLogWithCtx(ctx context.Context, sourcePath string, destination
 	reader := bufio.NewReaderSize(nil, settings.MaxLineByteCount)
 	scrubText := func(r io.Reader, w io.Writer) error {
 		reader.Reset(r)
+		privateKey := &connect.LogPrivateKeyScrubber{}
 		for {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -369,7 +382,7 @@ func scrubFeedbackLogWithCtx(ctx context.Context, sourcePath string, destination
 					return err
 				}
 			} else if 0 < len(line) {
-				if _, err := w.Write(scrubLine(line)); err != nil {
+				if _, err := w.Write(scrubLine(privateKey, line)); err != nil {
 					return err
 				}
 			}

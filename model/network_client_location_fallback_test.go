@@ -584,6 +584,123 @@ func TestExitClassSupplyFollowsTheProxysStrictLocation(t *testing.T) {
 	})
 }
 
+// A city that holds only providers older than the modern rule is answered from
+// its region on a lookup that requires modern ones, and from itself on one
+// that does not. Before, such a lookup was answered empty.
+func TestFindProviders2LocationFallbackClimbsPastProvidersThatAreNotModern(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		places := testing_newFallbackPlaces(ctx, t)
+		places.eDual.IpFamilies = ClientScoreIpFamilyV4
+		places.eDual.Modern = true
+		testingPublishUnionLocation(ctx, places.cityE3Id, nil, []*ClientScore{places.eV4}, time.Minute)
+		testingPublishUnionLocation(ctx, places.regionEId, []*ClientScore{places.eDual}, []*ClientScore{places.eV4}, time.Minute)
+		caused := func() float64 {
+			return selectionMetricSum(t, "urnetwork_findproviders2_location_fallback_total", map[string]string{"target_kind": LocationTypeCity, "level": LocationTypeRegion, "cause": findProviders2LocationFallbackUnusable})
+		}
+
+		args := testing_fallbackArgs(places.cityE3Id)
+		testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), "", places.eV4)
+
+		before := caused()
+		args.RequireModernProvider = true
+		testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), LocationTypeRegion, places.eDual)
+		connect.AssertEqual(t, caused(), before+1)
+
+		args.Strict = true
+		testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), "")
+		connect.AssertEqual(t, caused(), before+1)
+	})
+}
+
+// A city whose only provider serves its own network alone is answered from the
+// region for everyone else, and from itself for that network. A provider the
+// request names in the city is an answer from the city, so nothing climbs.
+func TestFindProviders2LocationFallbackClimbsPastProvidersTheCallerCannotUse(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		places := testing_newFallbackPlaces(ctx, t)
+		networkOnly := onlineBackfillScore(true, 1)
+		networkOnly.NetworkOnly = true
+		for _, mode := range []RankMode{RankModeQuality, RankModeSpeed} {
+			writeOnlineBackfillSample(ctx, t, places.cityE3Id, mode, false, []*ClientScore{networkOnly})
+		}
+		testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, testing_fallbackArgs(places.cityE3Id), server.NewId()), LocationTypeRegion, places.eV4, places.eDual)
+		testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, testing_fallbackArgs(places.cityE3Id), networkOnly.NetworkId), "", networkOnly)
+
+		// the city's one provider, named beside it
+		args := testing_fallbackArgs(places.cityA2Id)
+		args.Specs = append(args.Specs, &ProviderSpec{ClientId: &places.aV4.ClientId})
+		testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), "", places.aV4)
+	})
+}
+
+// A city whose one exit the asking window may hold is never left, whatever rule
+// refuses that exit first: here the address family of a request for the window's
+// other family. Without that exit in the request the same city is left.
+func TestFindProviders2LocationFallbackKeepsThePlaceOfAnExitTheWindowHolds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		places := testing_newFallbackPlaces(ctx, t)
+		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed, RankModeOnline} {
+			args := testing_fallbackArgs(places.cityE3Id)
+			args.RankMode, args.IpFamily = rankMode, "v6-capable"
+			testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), LocationTypeRegion, places.eDual)
+
+			// an exit of another place leaves the city as it is
+			args.ExcludeDestinations = [][]server.Id{{places.aV4.ClientId}}
+			testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), LocationTypeRegion, places.eDual)
+
+			args.ExcludeDestinations = [][]server.Id{{places.eV4.ClientId}}
+			testing_assertFallbackAnswer(t, testing_findFallback(ctx, t, args, server.NewId()), "")
+		}
+	})
+}
+
+// The same with and without selectors, for exits a hard exclusion takes out
+// before the request's own filters see them.
+func TestFindProviders2LocationFallbackKeepsThePlaceOfAHeldExitThatIsExcluded(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		enableSubscriberQualityPolicy(t)
+		onlineTestFreshSubscriberCache(t)
+		ctx := t.Context()
+		city := egressTestCity(ctx, "Held City", "Held Region", "United States", "us")
+		neighborCity := egressTestCity(ctx, "Held Neighbor City", "Held Region", "United States", "us")
+		provider := func(location *Location) server.Id {
+			clientId := capabilityTestConnect(ctx, t, location, true)
+			capabilityTestHealth(ctx, clientId, 10, nil, capabilityTestPqPositive)
+			return clientId
+		}
+		held, other, neighbor := provider(city), provider(city), provider(neighborCity)
+		egressTestPasses(ctx, t)
+		loadLocationDirectory()
+		// both exits of the city are excluded after the export wrote its pages
+		connect.AssertEqual(t, publishProviderHardExclusions(
+			ctx,
+			[]server.Id{held, other, neighbor},
+			providerCountFilter{arinRisk: map[server.Id]bool{held: true, other: true}},
+			time.Minute,
+		), nil)
+
+		offlineTestForEachReader(t, func(nativeReader bool) {
+			for _, selected := range []*FindProviders2Select{nil, {}} {
+				args := testing_fallbackArgs(city.LocationId)
+				args.Select = selected
+				providers := testing_findFallback(ctx, t, args, server.NewId())
+				if len(providers) != 1 || providers[0].ClientId != neighbor || providers[0].Match != LocationTypeRegion {
+					t.Fatalf("reader=%t selectors=%t: answered %v, want the region's %s", nativeReader, selected != nil, egressTestIds(providers), neighbor)
+				}
+				args.ExcludeDestinations = [][]server.Id{{held}}
+				if providers := testing_findFallback(ctx, t, args, server.NewId()); len(providers) != 0 {
+					t.Fatalf("reader=%t selectors=%t: answered %v past the city of an exit the window may hold", nativeReader, selected != nil, egressTestIds(providers))
+				}
+			}
+		})
+	})
+}
+
 // strict keeps today's exact answer: an empty city stays empty, explained as
 // cache_empty, and a city with providers answers them unmarked.
 func TestFindProviders2LocationFallbackStrictKeepsTheExactAnswer(t *testing.T) {
@@ -1089,6 +1206,68 @@ func TestFindProviders2TargetsWithoutSupplyIsTheCacheEmptyBoundary(t *testing.T)
 		if withoutSupply != (observation.reason == "cache_empty") {
 			t.Fatalf("case %d without supply=%t, reason %s", i, withoutSupply, observation.reason)
 		}
+		observation.finish(context.Background())
+	}
+}
+
+// Why a request leaves its targets, by what was read of them: nothing
+// published, every candidate the client's own exclusion, every candidate
+// refused in any other way, and never past an exit the window may hold, a
+// provider that passed, an answer the request has, or unread pages.
+func TestFindProviders2ClimbCause(t *testing.T) {
+	cityId := server.NewId()
+	for i, c := range []struct {
+		mutate        func(observation *findProviders2SelectionObservation)
+		answeredCount int
+		want          string
+	}{
+		{mutate: func(observation *findProviders2SelectionObservation) {}, want: findProviders2LocationFallbackNoSupply},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[3], observation.explicitSources = 1, 1, 1
+		}, want: findProviders2LocationFallbackExcluded},
+		{mutate: func(observation *findProviders2SelectionObservation) { observation.load.unreadNonModernRows = 1 }, want: findProviders2LocationFallbackUnusable},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[0] = 1, 1
+		}, want: findProviders2LocationFallbackUnusable},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[1] = 1, 1
+		}, want: findProviders2LocationFallbackUnusable},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[4], observation.dropped[3], observation.explicitSources = 2, 1, 1, 1
+		}, want: findProviders2LocationFallbackUnusable},
+		// a named provider of the target, answered
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[0] = 1, 1
+		}, answeredCount: 1},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[4], observation.dropped[3], observation.explicitSources, observation.destinationRead = 2, 1, 1, 2, true
+		}},
+		// the exit the window may hold, refused for another reason first
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[2], observation.destinationRead = 1, 1, true
+		}},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[4], observation.passedRequestFilters = 2, 1, true
+		}},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.load.unreadNonModernRows, observation.load.missingTargets = 1, 1
+		}},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.load.unreadNonModernRows, observation.backfillUnavailable = 1, true
+		}},
+		{mutate: func(observation *findProviders2SelectionObservation) {
+			observation.loaded, observation.dropped[4] = 1, 1
+			observation.load.addCursor(&clientScoreCursor{pages: []clientScorePage{{expectedCount: 1}}})
+		}},
+		// candidates that left without a counted refusal prove nothing
+		{mutate: func(observation *findProviders2SelectionObservation) { observation.loaded = 1 }},
+	} {
+		observation := newFindProviders2SelectionObservation(&FindProviders2Args{Specs: []*ProviderSpec{{LocationId: &cityId}}, Count: 10})
+		c.mutate(observation)
+		if cause := observation.climbCause(c.answeredCount); cause != c.want {
+			t.Fatalf("case %d cause=%q, want %q", i, cause, c.want)
+		}
+		observation.complete(0)
 		observation.finish(context.Background())
 	}
 }

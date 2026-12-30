@@ -60,6 +60,9 @@ const (
 	// a candidate repeating a destination's name: the destination's contract
 	// is authoritative and is never replaced
 	ProviderEgressRefusalCandidateName = "candidate_name"
+	// a destination or candidate the prober could not run, without a category
+	// or repeating a name of its list
+	ProviderEgressRefusalGeneralInvalid = "general_invalid"
 	// a country site repeating a general entry's name or website
 	ProviderEgressRefusalCountryConflict = "country_conflict"
 	// a country entry, or a whole list under a key that is not a country
@@ -134,12 +137,12 @@ var providerEgressCatalogRefusalsTotal = prometheus.NewCounterVec(prometheus.Cou
 	Namespace: "urnetwork",
 	Subsystem: "egress_site",
 	Name:      "catalog_refusals_total",
-	Help:      "qualityprobe.yml entries kept out of the served destination pool, by stage (parse: refused reading the catalog, once per read; serve: dropped from one served pool; refresh: a candidate held back from promotion) and reason (candidate_name: a candidate repeating a destination's name; country_conflict: a country site repeating a general entry's name or registrable domain, or a candidate one would collide with; country_invalid: a country entry or list the prober could not run, or a country_settings entry under a key that is not a country code or that repeats a country; ip_literal: an entry in any list whose URL names an IP address, so its handshakes carry no server name; download_invalid: a downloads entry that is no usable file, or repeats another's name or host)",
+	Help:      "qualityprobe.yml entries kept out of the served destination pool, by stage (parse: refused reading the catalog, once per read; serve: dropped from one served pool; refresh: a candidate held back from promotion) and reason (candidate_name: a candidate repeating a destination's name; general_invalid: a destination or candidate the prober could not run, without a category, or repeating a name of its list; country_conflict: a country site repeating a general entry's name or registrable domain, or a candidate one would collide with; country_invalid: a country entry or list the prober could not run, or a country_settings entry under a key that is not a country code or that repeats a country; ip_literal: an entry in any list whose URL names an IP address, so its handshakes carry no server name; download_invalid: a downloads entry that is no usable file, or repeats another's name or host)",
 }, []string{"stage", "reason"})
 
 // Registers the refusal counter with every label pair a stage can produce.
 func init() {
-	for _, reason := range []string{ProviderEgressRefusalCandidateName, ProviderEgressRefusalCountryConflict, ProviderEgressRefusalCountryInvalid, ProviderEgressRefusalIpLiteral} {
+	for _, reason := range []string{ProviderEgressRefusalCandidateName, ProviderEgressRefusalGeneralInvalid, ProviderEgressRefusalCountryConflict, ProviderEgressRefusalCountryInvalid, ProviderEgressRefusalIpLiteral} {
 		providerEgressCatalogRefusalsTotal.WithLabelValues(ProviderEgressRefusalStageParse, reason)
 	}
 	providerEgressCatalogRefusalsTotal.WithLabelValues(ProviderEgressRefusalStageServe, ProviderEgressRefusalCountryConflict)

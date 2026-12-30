@@ -20,11 +20,12 @@ import (
 // pool is built from qualityprobe.yml, whose entries must keep the country
 // lists disjoint from the general catalog: the server refuses a colliding
 // entry alone rather than the pool, which keeps measuring but serves less
-// than the catalog says. The signal reads the catalog through the API's own
-// parser for the entries it refuses, and the Taskworker pool-fetch counter and
-// the fleet's serve and refresh refusal counters from Mimir. Entry names,
-// country codes, reasons and counts are the only output: never a URL or a
-// website.
+// than the catalog says. While the file is missing or refused whole, the fleet
+// serves the last catalog that loaded, and with none, nothing. The signal reads
+// the catalog through the API's own parser for the entries it refuses, and the
+// Taskworker pool-fetch counter, the fleet's serve and refresh refusal counters
+// and where its catalog loads came from out of Mimir. Entry names, country codes,
+// reasons and counts are the only output: never a URL or a website.
 func NewEgressDestinationPoolSignal() Signal {
 	return NewEgressDestinationPoolSignalWithSettings(DefaultEgressDestinationPoolSettings())
 }
@@ -41,6 +42,7 @@ const (
 	egressDestinationPoolProbeId   = "runtime/egress-destination-pool"
 	egressPoolFetchesMetric        = "urnetwork_egress_probe_pool_fetches_total"
 	egressCatalogRefusalsMetric    = "urnetwork_egress_site_catalog_refusals_total"
+	egressCatalogLoadsMetric       = "urnetwork_egress_site_catalog_loads_total"
 	egressDestinationPoolPlaybook  = "SIGNALS.md §2.19h"
 	egressDestinationPoolTargetKey = "/egress-destination-pool"
 )
@@ -60,6 +62,9 @@ type EgressDestinationPoolSettings struct {
 	MinUnavailableFetches float64
 	// consecutive failing cadences after which an unavailable pool pages
 	UnavailablePageSustain int
+	// consecutive cadences after which a fleet with no catalog at all pages: it
+	// measures nothing, and nothing but a new config ends that, so 1, at once
+	NoCatalogPageSustain int
 	// the Taskworker service that runs the passes and the refresh, and the
 	// services that serve the pool
 	TaskworkerService string
@@ -79,6 +84,7 @@ func DefaultEgressDestinationPoolSettings() *EgressDestinationPoolSettings {
 		UnavailableShare:       0.5,
 		MinUnavailableFetches:  2,
 		UnavailablePageSustain: 6,
+		NoCatalogPageSustain:   1,
 		TaskworkerService:      "taskworker",
 		PoolServices:           []string{"api"},
 		OptionalPoolServices:   []string{"alt"},
@@ -111,6 +117,9 @@ type egressDestinationPoolFleet struct {
 	unavailable float64
 	// serve and refresh refusals by "stage/reason"
 	refusals map[string]float64
+	// catalog loads by where they came from; nil when no process of the env
+	// exports the counter, as one built before it does not
+	loads map[string]float64
 	// every desired Taskworker and pool-serving slot exports both counters
 	complete bool
 	coverage string
@@ -125,6 +134,7 @@ func egressDestinationPoolQuery(environment string, settings *EgressDestinationP
 	parts := []string{
 		fleetPart("fetches", "sum by (result) (increase("+egressPoolFetchesMetric+"{"+base+",job="+strconv.Quote(settings.TaskworkerService)+"}["+window+"]))"),
 		fleetPart("refusals", "sum by (stage, reason) (increase("+egressCatalogRefusalsMetric+"{"+base+",stage=~\"serve|refresh\"}["+window+"]))"),
+		fleetPart("loads", "sum by (source) (increase("+egressCatalogLoadsMetric+"{"+base+"}["+window+"]))"),
 	}
 	if selector := taskworkers.selector(environment); selector != "" {
 		parts = append(parts,
@@ -178,7 +188,7 @@ func (self egressDestinationPoolProbe) check(ctx context.Context, env *probeEnv)
 		fetchResults := map[string]bool{}
 		for _, sample := range samples {
 			if math.IsNaN(sample.value) || math.IsInf(sample.value, 0) || sample.value < 0 {
-				if sample.part == "fetches" || sample.part == "refusals" {
+				if sample.part == "fetches" || sample.part == "refusals" || sample.part == "loads" {
 					reasons = append(reasons, "invalid_fleet_sample")
 				}
 				continue
@@ -210,6 +220,21 @@ func (self egressDestinationPoolProbe) check(ctx context.Context, env *probeEnv)
 					reasons = append(reasons, "unrecognized_refusal_reason")
 				default:
 					fleet.refusals[stage+"/"+reason] += sample.value
+				}
+			case "loads":
+				source := sample.labels["source"]
+				if _, seen := fleet.loads[source]; seen || len(sample.labels) != 1 {
+					reasons = append(reasons, "invalid_fleet_sample")
+					continue
+				}
+				switch source {
+				case controller.ProviderEgressCatalogSourceFile, controller.ProviderEgressCatalogSourceLastGood, controller.ProviderEgressCatalogSourceNone:
+					if fleet.loads == nil {
+						fleet.loads = map[string]float64{}
+					}
+					fleet.loads[source] = sample.value
+				default:
+					reasons = append(reasons, "unrecognized_catalog_source")
 				}
 			}
 		}
@@ -264,12 +289,38 @@ func evaluateEgressDestinationPool(
 		f.baseline = fmt.Sprintf("Under %.0f%% of the pool fetches over %s fail (a window without a served fetch fails all of them), or fewer than %.0f do. Transient failures, or one api or alt instance of several failing, leave most passes measuring: the egress probes dashboard shows them, and this alert does not.", 100*settings.UnavailableShare, window, settings.MinUnavailableFetches)
 		f.observed = fmt.Sprintf("%s unavailable_share=%s threshold_share=%.0f%% min_unavailable_fetches=%.0f", fleetText, shareText, 100*settings.UnavailableShare, settings.MinUnavailableFetches)
 		f.evidence = "The Taskworker urnetwork_egress_probe_pool_fetches_total increases by result (server, unavailable; builtin from a Taskworker built before the rename), summed over the env's Taskworker slots through one loopback Mimir read."
-		f.context = "A whole-catalog parse failure in qualityprobe.yml (a destination or candidate the prober cannot run), a database failure under the pool route, or an api or alt build that refuses a pool for an overlap all produce this. A colliding country site alone never does on a build that carries §2.19h's fail-small pool."
+		f.context = "A database failure under the pool route, a catalog that is refused whole with no earlier one to serve (egress-destination-catalog-fallback), or an api or alt build that refuses a pool for an overlap all produce this. A colliding country site alone never does on a build that carries §2.19h's fail-small pool."
 		f.action = "Read the api's and alt's [pegd] \"could not build the egress destination pool\" lines and the taskworker's \"URL probe destination catalog\" pass errors for the cause. Repair qualityprobe.yml through the ordinary configuration release if it no longer parses; do not substitute a hand-made pool."
 		f.verify = "The unavailable share of a window's fetches falls under the threshold, served fetches advance, and URL outcomes resume in §2.19f."
 		findings = append(findings, f)
 	case fleet != nil && fleet.complete:
 		findings = append(findings, healthyFinding(egressDestinationPoolProbeId, tierWarn, "egress-destination-pool-unavailable", target))
+	}
+
+	// a catalog that is not the file's: the last good one, or none
+	if fleet != nil && fleet.loads != nil {
+		fromFile := fleet.loads[controller.ProviderEgressCatalogSourceFile]
+		lastGood := fleet.loads[controller.ProviderEgressCatalogSourceLastGood]
+		none := fleet.loads[controller.ProviderEgressCatalogSourceNone]
+		switch {
+		case 0 < lastGood+none:
+			f := newFinding("egress-destination-catalog-fallback", 1)
+			f.symptom = fmt.Sprintf("qualityprobe.yml is missing or refused: %.0f catalog loads over %s were served from the last catalog that loaded", lastGood, window)
+			if 0 < none {
+				f.pageSustain = settings.NoCatalogPageSustain
+				f.symptom = fmt.Sprintf("qualityprobe.yml is missing or refused, and %.0f catalog loads over %s found no earlier catalog either: nothing is measured there", none, window)
+			}
+			f.mechanism = "The api, the ingest and the refresh read the deployment's qualityprobe.yml. A file that is missing, does not parse, names no usable destination, or has more broken general entries than the parse forgives is refused whole, and the last catalog that loaded is served from the database in its place. Without one, no pool is served and no URL is measured."
+			f.baseline = "Every catalog load over the window is the file's."
+			f.observed = fmt.Sprintf("loads_file=%.0f loads_last_good=%.0f loads_none=%.0f %s", fromFile, lastGood, none, fleetText)
+			f.evidence = "The urnetwork_egress_site_catalog_loads_total increases by source (file, last_good, none), summed over the env's processes through one loopback Mimir read."
+			f.context = "Measurement goes on with the last good catalog, but a change the refused file was meant to make is not in effect. Loads from the file beside the others mean that hosts are on different config releases, or that one host's file is damaged. A none beside last good ones is a database that did not answer."
+			f.action = "Read the [egresssites] \"qualityprobe.yml cannot be served\" line on the api or the taskworker for the cause, repair the file and release it through the ordinary configuration release; check it first with the opt-in readbacks (FP2_QUALITY_CATALOG_PATH, TestQualityProbeCatalogFromConfiguredPath*). Do not edit the stored catalog."
+			f.verify = "Every catalog load of the next window is the file's, and the api logs that it is kept as the last good one."
+			findings = append(findings, f)
+		case fleet.complete && 0 < fromFile:
+			findings = append(findings, healthyFinding(egressDestinationPoolProbeId, tierWarn, "egress-destination-catalog-fallback", target))
+		}
 	}
 
 	// entries kept out of the pool
@@ -304,7 +355,7 @@ func evaluateEgressDestinationPool(
 			entries = append(entries, list+"/"+refusal.Name)
 		}
 		reasonText := []string{}
-		for _, reason := range []string{controller.ProviderEgressRefusalCandidateName, controller.ProviderEgressRefusalCountryConflict, controller.ProviderEgressRefusalCountryInvalid} {
+		for _, reason := range []string{controller.ProviderEgressRefusalCandidateName, controller.ProviderEgressRefusalGeneralInvalid, controller.ProviderEgressRefusalCountryConflict, controller.ProviderEgressRefusalCountryInvalid} {
 			reasonText = append(reasonText, fmt.Sprintf("%s:%d", reason, byReason[reason]))
 		}
 		listed := strings.Join(entries, ",")
@@ -324,7 +375,7 @@ func evaluateEgressDestinationPool(
 		f.baseline = "The configured catalog refuses no entry, and no serve or refresh refusal is counted over the window."
 		f.observed = fmt.Sprintf("catalog_refused=%d by_reason=%s entries=%s fleet_refusals=%s %s", len(refused), strings.Join(reasonText, ","), listed, fleetRefusalText, fleetText)
 		f.evidence = "The configured qualityprobe.yml through the API's own parser (controller.LoadProviderEgressSites), and the urnetwork_egress_site_catalog_refusals_total serve and refresh increases summed over the env's processes. Entry names and country codes only; the [egresssites] log line on the api and taskworker names what each entry collides with."
-		f.context = "candidate_name: a candidate repeating a destination's name; the destination's contract is served, and a site retired for good returns as a candidate alone with a higher revision. country_conflict: a country site sharing a name or registrable domain with a destination or candidate. country_invalid: a country entry or list the prober could not run. A serve or refresh refusal with a clean catalog means the served rows and the parsed catalog have come apart."
+		f.context = "candidate_name: a candidate repeating a destination's name; the destination's contract is served, and a site retired for good returns as a candidate alone with a higher revision. general_invalid: a destination or candidate the prober could not run, without a category, or repeating a name of its list. country_conflict: a country site sharing a name or registrable domain with a destination or candidate. country_invalid: a country entry or list the prober could not run. A serve or refresh refusal with a clean catalog means the served rows and the parsed catalog have come apart."
 		f.action = "Remove or replace the named entries in config/<env>/qualityprobe.yml and release it through the ordinary configuration release; check the file first with the opt-in readbacks (FP2_QUALITY_CATALOG_PATH, TestQualityProbeCatalogFromConfiguredPath*)."
 		f.verify = "The next cadence reads the catalog with no refusal, and the serve and refresh refusal increases return to zero."
 		findings = append(findings, f)

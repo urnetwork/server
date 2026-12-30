@@ -43,7 +43,7 @@ Options:
 	if err != nil {
 		panic(err)
 	}
-	// 8 processors and GOGC 400 under a 4 GiB soft limit, unless the service's
+	// 8 processors and GOGC 400 under an 8 GiB soft limit, unless the service's
 	// environment names its own (gossip/runtime_settings.go)
 	gossipserver.ApplyRuntimeSettings()
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's

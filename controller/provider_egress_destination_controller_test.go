@@ -1,5 +1,5 @@
 // Tests for the pool's join to the prober's wire (connect/GEOMAP.md §11.4):
-// the seed, the conversions, egress-sites.yml, and the served pool.
+// the seed, the conversions, qualityprobe.yml, and the served pool.
 package controller
 
 import (
@@ -18,8 +18,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The seed is the prober's whole built-in table, every row with a category
-// and a region, the two costly cdn objects re-pointed, and every row one the
+// The seed is the catalog's destinations and nothing else, every row one the
 // prober can run.
 func TestProviderEgressDestinationSeedUsesConfiguredContracts(t *testing.T) {
 	sites, err := testParseProviderEgressSites("")
@@ -78,7 +77,7 @@ func TestProviderEgressDestinationWireRoundTrip(t *testing.T) {
 	}
 }
 
-// One egress-sites.yml document, parsed as the refresh parses it.
+// One qualityprobe.yml document, parsed as the refresh parses it.
 func testParseProviderEgressSites(text string) (*ProviderEgressSites, error) {
 	if !strings.Contains(text, "schema_version:") {
 		text = `schema_version: 1
@@ -150,8 +149,9 @@ candidates:
 	}
 }
 
-// One entry the prober could not run refuses the whole file, with every
-// problem named.
+// A file with more broken entries than the parse forgives is refused whole, with
+// every problem named (TestCatalogRefusesASingleBrokenGeneralEntryAlone has the
+// share).
 func TestParseProviderEgressSitesRefusesWhatTheProberCouldNotRun(t *testing.T) {
 	_, err := testParseProviderEgressSites(`
 candidates:
@@ -311,8 +311,7 @@ func TestBuildProviderEgressDestinationPoolServesTheActiveRows(t *testing.T) {
 	}
 }
 
-// A pool the prober would refuse is refused here, so its fallback is the
-// server's decision and says why.
+// A pool the prober would refuse is refused here, where the log says why.
 func TestBuildProviderEgressDestinationPoolRefusesAPoolTheProberWouldRefuse(t *testing.T) {
 	rows := testPoolRows()
 	rows[0].Url = "http://scored-site.example/robots.txt"
@@ -370,7 +369,7 @@ func TestProviderEgressPoolCanariesAreNotSeededFromTheRequestTime(t *testing.T) 
 	}
 }
 
-// The first request seeds an empty pool and serves the built-in table; the
+// The first request seeds an empty pool and serves the catalog; the
 // seed happens once, and a row taken out of the pool is no longer served.
 func TestGetProviderEgressDestinationPoolSeedsAndServes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

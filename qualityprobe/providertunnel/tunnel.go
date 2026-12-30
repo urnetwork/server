@@ -1086,8 +1086,8 @@ func (self *Tunnel) HttpClient(timeout time.Duration) *http.Client {
 // package).
 //
 // This exists for the egress-health probe (see egresshealth/), which checks
-// that a provider carries traffic to a random sample of ~140 well-known
-// internet destinations -- the built-in table or the server's pool. No fixed
+// that a provider carries traffic to a random sample of the well-known
+// internet destinations of the server's pool. No fixed
 // echo or bandwidth target is fetched. Those hosts are reached unpinned
 // unless the server serves a pin for one, and the reason is that pinning them
 // by default would make the signal worse, not better:

@@ -431,7 +431,7 @@ func SubmitProviderEgressHealth(ctx context.Context, args *SubmitProviderEgressH
 	}
 	sources := (*providerEgressUrlSources)(nil)
 	if args.UrlProbeEvidence != nil {
-		sources = getProviderEgressUrlSources()
+		sources = getProviderEgressUrlSources(ctx)
 	}
 	args = args.withValidCountryCheck(sources)
 	if err := args.UrlProbeEvidence.ValidateOutcome(args.OKCount, args.TotalCount, args.TLSAuthenticationFailure); err != nil {

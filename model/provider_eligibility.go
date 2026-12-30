@@ -30,19 +30,41 @@ func providerReliabilityPasses(weights map[int]float64, minimums map[int]float64
 
 // The caller supplies a trusted SQL expression, never request text.
 func providerReliabilityEligibilitySql(clientIdExpression string) string {
+	return providerReliabilityEligibilityExceptSql(clientIdExpression, "")
+}
+
+// The same, true too for a provider on offer from its country's reserve
+// (provider_country_reserve.go). The exception stands beside the failing score, not
+// beside the whole rule: the rule stays one NOT EXISTS, and the reserve is read for the
+// few providers with such a score.
+func providerReliabilityOrReserveEligibilitySql(clientIdExpression string) string {
+	return providerReliabilityEligibilityExceptSql(
+		clientIdExpression,
+		" AND NOT "+providerCountryReserveSql("provider_reliability.client_id", true),
+	)
+}
+
+// No observed lookback under its minimum, apart from the scores exceptSql leaves out.
+func providerReliabilityEligibilityExceptSql(clientIdExpression string, exceptSql string) string {
 	minimums := providerReliabilityMinimums()
 	return fmt.Sprintf(`NOT EXISTS (
 		SELECT 1 FROM client_connection_reliability_score AS provider_reliability
 		WHERE provider_reliability.client_id = %s
 		AND provider_reliability.independent_reliability_weight < CASE provider_reliability.lookback_index
-			WHEN 1 THEN %g WHEN 2 THEN %g WHEN 3 THEN %g ELSE 0 END
-	)`, clientIdExpression, minimums[1], minimums[2], minimums[3])
+			WHEN 1 THEN %g WHEN 2 THEN %g WHEN 3 THEN %g ELSE 0 END%s
+	)`, clientIdExpression, minimums[1], minimums[2], minimums[3], exceptSql)
 }
 
 // The caller enforces active identity, connected/valid location and provide-key scope.
 // Non-quality and ordinary probe failures do not exclude URL probes or online supply.
+// A provider on offer from its country's reserve needs no reliability.
 func providerEgressEligibilitySql(rollupAlias string) string {
-	return fmt.Sprintf(`%s AND NOT (%s)`, providerProbeEligibilitySql(rollupAlias), providerHasUrlSecurityExclusionSql(rollupAlias+".client_id"))
+	return fmt.Sprintf(
+		`NOT %s.arin_risk AND %s AND NOT (%s)`,
+		rollupAlias,
+		providerReliabilityOrReserveEligibilitySql(rollupAlias+".client_id"),
+		providerHasUrlSecurityExclusionSql(rollupAlias+".client_id"),
+	)
 }
 
 // The legacy snapshot's unidentified finding still holds: the health row's
@@ -149,9 +171,14 @@ func providerReliabilityUncheckedSql(clientScoped bool) string {
 // (providerReliabilityUncheckedSql), of each batch of client ids, or of the
 // fleet when batches is nil. required is false, and none is held, while no
 // client has a witness score (providerReliabilityWitnessRequiredSql).
-func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgConn, batches [][]server.Id) (required bool, unchecked map[server.Id]bool) {
+func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgCanQuery, batches [][]server.Id) (required bool, unchecked map[server.Id]bool) {
 	unchecked = map[server.Id]bool{}
-	server.Raise(conn.QueryRow(ctx, `SELECT `+providerReliabilityWitnessRequiredSql()).Scan(&required))
+	result, err := conn.Query(ctx, `SELECT `+providerReliabilityWitnessRequiredSql())
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&required))
+		}
+	})
 	if !required {
 		return
 	}
@@ -187,15 +214,37 @@ func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgConn, ba
 // An intent provider in its qualification grace is admitted without history
 // (provider_intent_model.go): the grace is judged on probes, and a new
 // provider's 12 hour weight stays under the floor for hours. Serving waits for
-// the witness too (providerReliabilityUncheckedSql), with no grace.
+// the witness too (providerReliabilityUncheckedSql), with no grace. A provider in
+// its country's reserve (provider_country_reserve.go) is admitted without either:
+// the reserve is judged on the checks.
 func providerUrlProbeAdmissionSql(rollupAlias string) string {
 	return fmt.Sprintf(
 		`NOT %s.arin_risk AND ((%s AND %s) OR %s)`,
 		rollupAlias,
 		providerReliabilityWitnessSql(rollupAlias+".client_id"),
 		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
-		providerIntentProbePrioritySql(rollupAlias+".client_id"),
+		providerProbeWithoutHistorySql(rollupAlias+".client_id"),
 	)
+}
+
+// True for a provider the website checks admit without reliability history: one in its
+// qualification grace (providerIntentProbePrioritySql) or in its country's reserve, on
+// offer from it or not (providerCountryReserveSql).
+//
+// One EXISTS over both tables, not one for each. The planner takes every EXISTS beside
+// an OR for half of the fleet, however small its table is, so another one raises its
+// estimate of the admitted providers by nearly a third, and the reads of the whole fleet
+// change their joins with it.
+func providerProbeWithoutHistorySql(clientIdExpression string) string {
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM (
+			SELECT intent_priority.client_id FROM provider_intent_probe_priority AS intent_priority
+			UNION ALL
+			SELECT country_reserve.client_id FROM provider_country_reserve AS country_reserve
+			WHERE country_reserve.expire_time > (now() AT TIME ZONE 'UTC')
+		) AS without_history
+		WHERE without_history.client_id = %s
+	)`, clientIdExpression)
 }
 
 // Public-mode changes already own a client transaction. Read only that client's

@@ -169,10 +169,14 @@ func readArindbServingEpochFromStore(ctx context.Context) (int64, string) {
 // status, the provider-egress counts and inspection. Risk stays the latest
 // slot's. The decision is read before any database connection is taken.
 func newProviderQualityFilterForClients(ctx context.Context, clientIds []server.Id) providerCountFilter {
-	servingEpoch := readArindbServingEpoch(ctx)
-	f := newProviderCountFilterForClients(ctx, clientIds)
+	return newProviderQualityFilterForClientsIn(ctx, providerEvidenceOwnDb, clientIds, readArindbServingEpoch(ctx))
+}
+
+// The same filter read on db, under the serving epoch the caller has read.
+func newProviderQualityFilterForClientsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id, servingEpoch int64) providerCountFilter {
+	f := newProviderCountFilterForClientsIn(ctx, db, clientIds)
 	if servingEpoch != 0 && len(clientIds) != 0 {
-		applyArindbServingEpoch(&f, clientIds, loadArindbRollupSlots(ctx, clientIds), servingEpoch)
+		applyArindbServingEpoch(&f, clientIds, loadArindbRollupSlotsIn(ctx, db, clientIds), servingEpoch)
 	}
 	return f
 }

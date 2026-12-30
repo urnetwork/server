@@ -40,8 +40,8 @@ type BlackholeChecker func(context.Context, prober.Provider) BlackholeResult
 type BlackholeOptions struct {
 	TunnelConfig providertunnel.Config
 	Pins         PinSource
-	// The pass's destination pool (see LoadPool); nil is the built-in
-	// table. The check draws from its connectivity class.
+	// The pass's destination pool (see LoadPool); nil has no destination.
+	// The check draws from its connectivity class.
 	Pool PoolSource
 	// Bounds each load attempt of the check.
 	Timeout time.Duration
