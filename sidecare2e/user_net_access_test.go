@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -51,6 +52,29 @@ type net3AccessPage struct {
 	*sdk.SidecarBridgeViewController
 	person *casePerson
 	target sidecar.Id
+}
+
+// Gives the case's computers a network of their own until the test ends, as each has that reaches anything: an interface
+// with an address. The worker has none. A laptop that claimed no address in the network's block has none on its `ur tun`
+// either (DESIGN 17.4), so what a program sends into it goes out under the laptop's own address, and Linux sends it as
+// 0.0.0.0, which nothing answers, where the laptop has no address at all.
+func giveNet3Uplink(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const uplink = "net3-uplink"
+	ip := func(arguments ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, "ip", arguments...).CombinedOutput(); err != nil {
+			t.Fatalf("ip %s: %v %s", strings.Join(arguments, " "), err, output)
+		}
+	}
+	ip("tuntap", "add", "dev", uplink, "mode", "tun")
+	t.Cleanup(func() {
+		if output, err := exec.Command("ip", "link", "del", uplink).CombinedOutput(); err != nil {
+			t.Errorf("ip link del %s: %v %s", uplink, err, output)
+		}
+	})
+	ip("addr", "add", "192.0.2.10/24", "dev", uplink)
+	ip("link", "set", uplink, "up")
 }
 
 // Opens Bridge in app on what is blocked, as the person signed in to api.
@@ -177,10 +201,12 @@ func TestE2eUserNet3Access(t *testing.T) {
 		for port, service := range map[int]*userNetService{databasePort: database, notesPort: notes} {
 			mapping := target.Terminal(ctx, t, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port, service.Port()))
 			awaitUserNetPending(t, mapping)
-			ben.approve(ctx, t, "phone", ben.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "expose", Reads: []string{
+			opens := &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "expose", Reads: []string{
 				fmt.Sprintf("target_port: %d", service.Port()), fmt.Sprintf("local_port: %d", port),
 				"asked by sidecar " + target.Binding.SidecarId.String(),
-			}})
+			}}
+			ben.approve(ctx, t, "phone", ben.Phone.app, opens)
+			closing.Screens().Says("phone", "approval", opens.Reads...)
 			exposed := mapping.Finish()
 			if !regexp.MustCompile(fmt.Sprintf(`exposed    100\.[0-9.]+:%d, rule [0-9a-f]+`, port)).MatchString(exposed) {
 				t.Fatalf("ben maps port %d: %q\n%s", port, exposed, target.recentLogs())
@@ -198,6 +224,7 @@ func TestE2eUserNet3Access(t *testing.T) {
 		desktop := openNet3Desktop(ctx, t, closing, dana, laptop)
 		// A port is blocked only for a computer that is on the network. One without `ur tun` reaches no port of another
 		// device whatever the rules say, and the page shows each as "not from here" (DESIGN-COMPUTE 26.7).
+		giveNet3Uplink(ctx, t)
 		if words, err := laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, "carries network ") {
 			t.Fatalf("ur tun: %v %q\n%s", err, words, laptop.recentLogs())
 		}
@@ -241,6 +268,7 @@ func TestE2eUserNet3Access(t *testing.T) {
 			}, more...)}
 		}
 		ben.approve(ctx, t, "phone", ben.Phone.app, card(databasePort, reason))
+		closing.Screens().Says("phone", "approval", card(databasePort, reason).Reads...)
 		granted := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessGranted, `"can_ask":false`)
 		if length := time.UnixMilli(granted.UntilMillis).Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
 			t.Fatalf("the access ends %s after it was asked, not an hour: %+v", length, granted)
@@ -272,6 +300,7 @@ func TestE2eUserNet3Access(t *testing.T) {
 		page.AskAccess("")
 		page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessWaiting, benId)
 		ben.decline(ctx, t, "phone", ben.Phone.app, card(notesPort))
+		closing.Screens().Says("phone", "approval", card(notesPort).Reads...)
 		refused := page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessRefused, `"can_ask":false`)
 		if refused.AgainMillis <= time.Now().UnixMilli() {
 			t.Fatalf("a refusal says no time to ask again: %+v", refused)
