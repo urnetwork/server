@@ -1,13 +1,14 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // Access asked for at a blocked port (DESIGN-UI BR4, Q-UI-30), as its people drive it: a stock `ur` on each laptop, Dana's
-// desktop app on hers, and Ben's phone.
+// desktop app and `ur tun` on hers, and Ben's phone.
 
 package sidecare2e
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -62,6 +63,36 @@ func openNet3Access(t testing.TB, person *casePerson, app *sdk.Sidecar, api *sdk
 	return self
 }
 
+// The person reads all of what Bridge tells others and accepts it. The page reads the lists as they are when it opens, and
+// follows them only for a person who accepted this text (DESIGN-UI BR1, UI-109).
+func (self *net3AccessPage) accept(ctx context.Context, t testing.TB) {
+	t.Helper()
+	live := func(what string, stands func(live *sdk.SidecarBridgeLive) bool, parts ...string) *sdk.SidecarBridgeLive {
+		t.Helper()
+		var shown *sdk.SidecarBridgeLive
+		self.person.sees(ctx, t, "laptop", what, func() (string, error) {
+			shown = self.GetSnapshot().Live
+			text, err := json.Marshal(shown)
+			if err == nil && (shown == nil || !stands(shown)) {
+				err = fmt.Errorf("the page is at %s", text)
+			}
+			return string(text), err
+		}, parts...)
+		return shown
+	}
+	review := live("what Bridge tells others", func(live *sdk.SidecarBridgeLive) bool {
+		return live.StateId == sdk.SidecarBridgeLiveReview && live.Disclosure != nil
+	}, fmt.Sprintf(`"id":%q`, sdk.SidecarBridgeDisclosureId))
+	self.OpenDisclosure(review.Disclosure.Version)
+	opened := live("all of what Bridge tells others", func(live *sdk.SidecarBridgeLive) bool {
+		return live.Disclosure != nil && live.CanAcknowledge
+	}, `"can_acknowledge":true`)
+	self.AcknowledgeDisclosure(opened.Disclosure.Version)
+	live("that Bridge follows the network", func(live *sdk.SidecarBridgeLive) bool {
+		return live.StateId == sdk.SidecarBridgeLiveOn
+	}, fmt.Sprintf(`"state_id":%q`, sdk.SidecarBridgeLiveOn))
+}
+
 // Opens a blocked port of the target once the list has it.
 func (self *net3AccessPage) openPort(ctx context.Context, t testing.TB, port int) {
 	t.Helper()
@@ -74,7 +105,10 @@ func (self *net3AccessPage) openPort(ctx context.Context, t testing.TB, port int
 				return nil
 			}
 		}
-		return fmt.Errorf("Bridge shows no blocked port %d: %d rows, read as %+v", port, snapshot.EndpointRows.Len(), snapshot.Read)
+		// what it shows in place of the port: a device whose list hasn't come, or ports that aren't blocked
+		devices, err := json.Marshal(snapshot.DeviceRows)
+		return errors.Join(fmt.Errorf("Bridge shows no blocked port %d: %d blocked of %d endpoints, read as %+v, following %+v, devices %s",
+			port, snapshot.BlockedCount, snapshot.EndpointCount, snapshot.Read, snapshot.Live, devices), err)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +133,13 @@ func (self *net3AccessPage) reads(ctx context.Context, t testing.TB, port int, s
 	return access
 }
 
-// NET-3, a port that Dana finds blocked in her app. She may not change the Team's rules, so the page names Ben, whose
-// laptop it is, before she asks, and says that it is for an hour. She asks, and it waits until Ben says yes on his phone.
-// Then the page says until when she has access, and her laptop reaches the port with nobody asked again. That is for the
-// one port. The other she asks for as well, he says no, and the page doesn't let her ask again at once.
+// NET-3, a port that Dana finds blocked in her app, on a laptop that is on the network with `ur tun`. She may not change the
+// Team's rules, so the page names Ben, whose laptop it is, before she asks, and says that it is for an hour. She asks, and it
+// waits until Ben says yes on his phone. Then the page says until when she has access, and her laptop reaches the port with
+// nobody asked again. That is for the one port. The other she asks for as well, he says no, and the page doesn't let her ask
+// again at once.
 func TestE2eUserNet3Access(t *testing.T) {
+	requireNet1Tun(t)
 	run := newUserVariantRun(t, "NET-3", userVariantHosted)
 	binary := os.Getenv(userNet3BinaryEnv)
 	if binary == "" {
@@ -158,8 +194,14 @@ func TestE2eUserNet3Access(t *testing.T) {
 		// 1. Her app shows the database's port as blocked, who decides and for how long, before she asks anybody.
 		// The app is signed in to her account through an api of its own: the space of a device has its client's token alone.
 		desktop := openNet3Desktop(ctx, t, closing, dana, laptop)
+		// A port is blocked only for a computer that is on the network. One without `ur tun` reaches no port of another
+		// device whatever the rules say, and the page shows each as "not from here" (DESIGN-COMPUTE 26.7).
+		if words, err := laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, "carries network ") {
+			t.Fatalf("ur tun: %v %q\n%s", err, words, laptop.recentLogs())
+		}
 		account := userSdkAccountApi(ctx, t, dana.Phone.space, dana.Phone.root)
 		page := openNet3Access(t, dana.casePerson, desktop, account, target.Binding.SidecarId)
+		page.accept(ctx, t)
 		page.openPort(ctx, t, databasePort)
 		benId := ben.Member.MemberId.String()
 		access := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessNone, benId, `"can_ask":true`)
@@ -233,7 +275,10 @@ func TestE2eUserNet3Access(t *testing.T) {
 			t.Fatalf("a refusal says no time to ask again: %+v", refused)
 		}
 
-		// his no leaves nothing in the network's log
+		if words, err := laptop.run(ctx, "tun", "down"); err != nil || !strings.Contains(words, "down, its routes removed") {
+			t.Fatalf("ur tun down: %v %q", err, words)
+		}
+		// his no leaves nothing in the network's log, nor do the tunnel and the text that she accepted
 		closing.expect(acme.expected("bridge_address by ben-laptop", "bridge_map by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop"))
 		closing.finish(ctx, t)
 	})
