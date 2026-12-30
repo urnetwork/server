@@ -339,7 +339,7 @@ func TestBlackholeIgnoresConfiguredEchoEvenWhenLoadsFail(t *testing.T) {
 }
 
 // A check over the server's pool draws its three loads from the pool's
-// connectivity class, not from the built-in table.
+// connectivity class, and from nothing else.
 func TestBlackholeDrawsFromThePool(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

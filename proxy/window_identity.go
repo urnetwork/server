@@ -219,6 +219,7 @@ func (self *windowIdentityStore) storeNow(identities []*connect.WindowClientIden
 			InstanceId:        server.Id(identity.InstanceId),
 			DestinationIds:    destinationIds,
 			ProvideSecretKeys: identity.ProvideSecretKeys,
+			LocationMatch:     string(identity.LocationMatch),
 		})
 	}
 	if r := server.HandleError(func() {
@@ -271,6 +272,7 @@ func (self *windowIdentityStore) LoadWindowClientIdentitiesContext(ctx context.C
 			InstanceId:        connect.Id(modelIdentity.InstanceId),
 			Destination:       destination,
 			ProvideSecretKeys: modelIdentity.ProvideSecretKeys,
+			LocationMatch:     connect.LocationMatch(modelIdentity.LocationMatch),
 		})
 	}
 	if 0 < len(identities) {

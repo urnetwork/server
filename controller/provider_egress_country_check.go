@@ -65,7 +65,7 @@ var providerEgressTrialCountries providerEgressTrialCountriesCache
 // states cannot, and for a claim that meets another one's read: a claim never
 // waits for a second one.
 func (self *providerEgressTrialCountriesCache) get(ctx context.Context, now time.Time) map[string]bool {
-	sources := getProviderEgressUrlSources()
+	sources := getProviderEgressUrlSources(ctx)
 	if sources == nil || !sources.countryChecks || len(sources.countrySites) == 0 || !self.stateLock.TryLock() {
 		return nil
 	}

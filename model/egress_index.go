@@ -246,6 +246,16 @@ type EgressIndexSettings struct {
 	// (publishProviderCountryFloor). Neither holds up its pass: the export
 	// keeps its pages, and the counts count the decisions alone. Code only.
 	CountryFloorRedisTimeout time.Duration
+	// The country reserve (provider_country_reserve.go, decision 2026-12-29):
+	// the fewest public providers each country keeps on offer. Where fewer pass
+	// the rules, the score export offers the steadiest of the country's
+	// providers that the reliability rule alone holds and that passed a website
+	// check, until the country has this many. They are online only, after every
+	// provider that passes, and leave with the first export that finds enough
+	// without them. The taskworker's score export reads it, so a change is a
+	// config release and a taskworker restart. Non-positive is off, the kill
+	// switch. `country_reserve_providers` in the egress_index block.
+	CountryReserveProviders int
 	// Whether the score export writes its score pages in the typed format
 	// (network_client_score_page_codec.go) instead of gob. Readers from
 	// CPUOPT8 on (api, alt, proxy, mcp and the taskworker) read both, but a
@@ -445,6 +455,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// single exit while admitting only its best few below the bar
 		// (FP2FIX.md, "The country floor", "Why three").
 		CountryFloorProviders: 3,
+		// as many as the country floor keeps, for the same reason
+		CountryReserveProviders: 3,
 		// 3.2 Mbit/s
 		SlowDownloadBytesPerSecond: 400_000,
 		// as long as the online url-success guard's reads and writes wait
@@ -499,8 +511,10 @@ type egressIndexSettingsBlock struct {
 	RankModernFirst      *bool          `yaml:"rank_modern_first"`
 	LocationFallback     *bool          `yaml:"location_fallback"`
 	// non-positive turns the country floor off
-	CountryFloorProviders *int  `yaml:"country_floor_providers"`
-	TypedScorePages       *bool `yaml:"typed_score_pages"`
+	CountryFloorProviders *int `yaml:"country_floor_providers"`
+	// non-positive turns the country reserve off
+	CountryReserveProviders *int  `yaml:"country_reserve_providers"`
+	TypedScorePages         *bool `yaml:"typed_score_pages"`
 	// zero is no bar
 	SlowDownloadBytesPerSecond *int `yaml:"slow_download_bytes_per_second"`
 	// zero turns the payout rule off
@@ -731,6 +745,8 @@ func egressIndexSettings() *EgressIndexSettings {
 	// zero turns the country floor off; a negative value is out of range
 	// and keeps the default, like any other
 	setInt("country_floor_providers", overrides.CountryFloorProviders, 0, &settings.CountryFloorProviders)
+	// zero turns the country reserve off, the same way
+	setInt("country_reserve_providers", overrides.CountryReserveProviders, 0, &settings.CountryReserveProviders)
 	// zero turns the payout rule off, the same way
 	setInt("max_providers_per_payout_group", overrides.MaxProvidersPerPayoutGroup, 0, &settings.MaxProvidersPerPayoutGroup)
 
@@ -943,9 +959,12 @@ var ProviderExcludedReasons = []string{
 
 // What the rules read about one provider.
 type providerEgressFacts struct {
-	arinRisk                bool
-	arinNonQuality          bool
-	reliabilityFailed       bool
+	arinRisk          bool
+	arinNonQuality    bool
+	reliabilityFailed bool
+	// the last score export offers the provider from its country's reserve
+	// (provider_country_reserve.go), which waives the reliability rule alone
+	countryReserve          bool
 	blackholed              bool
 	tlsAuthenticationFailed bool
 	// a zero-carry verdict is in force (provider_zero_carry.go)
@@ -991,6 +1010,9 @@ type providerEgressDecision struct {
 	// advertised supply.
 	online  bool
 	counted bool
+	// online from its country's reserve (provider_country_reserve.go), while
+	// the reliability rule holds it
+	countryReserve bool
 	// the latest probe evidence classifies the provider modern at the
 	// filter's instant, whatever its buckets; false for a hard exclusion.
 	// Modern-first priority and modern-only requests read it
@@ -1059,6 +1081,7 @@ func (self providerCountFilter) egressFactsWithCounts(
 		arinRisk:                self.arinRisk[clientId],
 		arinNonQuality:          self.arinNonQuality[clientId],
 		reliabilityFailed:       self.failsReliability(clientId),
+		countryReserve:          self.countryReserve[clientId],
 		blackholed:              self.isBlackholed(clientId),
 		tlsAuthenticationFailed: self.tlsAuthenticationFailed[clientId],
 		zeroCarry:               self.zeroCarry[clientId],
@@ -1110,6 +1133,8 @@ func (self providerCountFilter) onlineUrlIndex(clientId server.Id, settings *Egr
 // bypasses a common gate.
 func decideProviderEgress(facts *providerEgressFacts) providerEgressDecision {
 	switch {
+	case facts.reliabilityFailed && facts.countryReserve:
+		return decideProviderCountryReserve(facts)
 	case facts.reliabilityFailed:
 		return providerEgressDecision{
 			reason:       ProviderExcludedReliability,
@@ -1371,13 +1396,16 @@ func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, f
 // witnessRequired (providerReliabilityWitnessRequiredSql, read by the caller
 // before, since these names shadow the fleet's scores), a connected provider
 // without a completed reliability check is held too
-// (providerReliabilityUncheckedSql).
+// (providerReliabilityUncheckedSql). A provider on offer from its country's
+// reserve (provider_country_reserve.go) is held by neither reliability rule, and
+// by every other as before.
 func providerHardExclusionsSql(witnessRequired bool) string {
 	uncheckedSql := ""
 	if witnessRequired {
 		uncheckedSql = `
 		UNION
-		` + providerReliabilityUncheckedSql(true)
+		SELECT unchecked.client_id FROM (` + providerReliabilityUncheckedSql(true) + `) AS unchecked
+		WHERE NOT ` + providerCountryReserveSql("unchecked.client_id", true)
 	}
 	return `
 		WITH client_connection_reliability_score AS MATERIALIZED (
@@ -1391,6 +1419,9 @@ func providerHardExclusionsSql(witnessRequired bool) string {
 			FROM provider_egress_url_security WHERE client_id = ANY($1) AND tls_failure
 		), provider_zero_carry AS MATERIALIZED (
 			` + providerZeroCarryHardExclusionSql() + `
+		), provider_country_reserve AS MATERIALIZED (
+			SELECT client_id, serving, expire_time
+			FROM provider_country_reserve WHERE client_id = ANY($1)
 		)
 		SELECT client_id
 		FROM network_client_location_reliability AS provider_location

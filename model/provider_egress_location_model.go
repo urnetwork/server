@@ -603,6 +603,11 @@ func GetAllProviderEgressCountryCodes(ctx context.Context) map[server.Id]string 
 // The same fresh countries for only clientIds, or for every provider when
 // clientIds is nil.
 func getProviderEgressCountryCodes(ctx context.Context, clientIds []server.Id) map[server.Id]string {
+	return getProviderEgressCountryCodesIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderEgressCountryCodesIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]string {
 	countryCodes := map[server.Id]string{}
 
 	minObservedAt := server.NowUtc().Add(-ProviderEgressLocationMaxAge)
@@ -627,7 +632,7 @@ func getProviderEgressCountryCodes(ctx context.Context, clientIds []server.Id) m
 		args = append(args, clientIds)
 	}
 
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			query,

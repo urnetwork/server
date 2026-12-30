@@ -4104,6 +4104,9 @@ type providerCountFilter struct {
 	// The zero-carry verdicts in force (provider_zero_carry.go): providers
 	// whose contracts from several networks carried nothing.
 	zeroCarry map[server.Id]bool
+	// The providers the last score export offers from their country's reserve
+	// (provider_country_reserve.go), which the reliability gate does not hold.
+	countryReserve map[server.Id]bool
 	// The URL-success rule's country guard with the kill switch and floor it
 	// was decided under, set by each consumer after the filter loads: a fleet
 	// pass counts its own population under its own settings, a scoped reader
@@ -4169,6 +4172,7 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 		reliabilityFailed:       map[server.Id]bool{},
 		tlsAuthenticationFailed: GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx),
 		zeroCarry:               getProviderZeroCarryClientIds(ctx, nil, now),
+		countryReserve:          getProviderCountryReserveClientIds(ctx, nil, now),
 		countryCodes:            GetAllProviderEgressCountryCodes(ctx),
 		modernEvidence:          getProviderModernEvidenceRecords(ctx, nil),
 	}
@@ -4202,8 +4206,13 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 
 // A hard exclusion: absent from every result and count, force_minimum and
 // an explicit client id included. The common gates, a zero-carry verdict,
-// and a connected provider without a completed reliability check.
+// and a connected provider without a completed reliability check. For a
+// provider on offer from its country's reserve the reliability gate is waived
+// and every other one holds.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
+	if self.countryReserve[clientId] {
+		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId]
+	}
 	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
 }
 
@@ -5318,9 +5327,10 @@ type FindProviders2Args struct {
 	// Strict answers the requested targets only: the client's opt-out of
 	// every widening below. Unset, as every client before the field sends, a
 	// city or region target the score export published without an admitted
-	// provider, or whose every provider ExcludeClientIds removed, is answered
-	// from its region, then its country, and each provider found there
-	// carries its FindProvidersProvider.Match
+	// provider, or that holds none that can serve the request, as when
+	// ExcludeClientIds removed every one, is answered from its region, then
+	// its country, and each provider found there carries its
+	// FindProvidersProvider.Match
 	// (network_client_location_fallback.go).
 	Strict bool `json:"strict"`
 	// The capabilities the requesting window wants (FP2-PROTOCOL.md §5.1).
@@ -5589,6 +5599,10 @@ type ClientScore struct {
 	// out. Unexported, so never encoded: a reader lends it from Online as it
 	// lends every member there.
 	countryFloor bool
+	// Whether the score is online from its country's reserve
+	// (provider_country_reserve.go). Unexported, so never encoded: a reader
+	// knows it by its online tier (inCountryReserve).
+	countryReserve bool
 }
 
 // A target's public supply, as the score export counted it for the location
@@ -6022,6 +6036,9 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
+	// this export decides its own reserve below, and none of what it decides
+	// before reads the last one's
+	countFilter.countryReserve = nil
 	glog.Infof(
 		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
 		len(countFilter.reliabilityUnchecked),
@@ -6078,6 +6095,15 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	if err := writeArindbCanaryDecision(ctx, arindbDecision, ttl); err != nil {
 		return fmt.Errorf("publish arindb canary decision: %w", err)
 	}
+
+	// The country reserve (provider_country_reserve.go), before the reliability
+	// gate takes its providers out of the maps: from here on the filter decides
+	// them as every reader of the published reserve does.
+	countryReserve := newClientScoreCountryReserve(pendingScores, countFilter, egressSettings)
+	countFilter.countryReserve = countryReserve.servingClientIds
+	pendingScores = countryReserve.targetRows(pendingScores)
+	setProviderCountryReserve(ctx, countryReserve, server.NowUtc().Add(ttl))
+	glog.Infof("[nclm]country reserve: %s\n", countryReserve.logSummary())
 
 	targetMaps := newClientScoreTargetMaps(pendingScores, knownLocationGroupIds, countFilter.hasHardEgressFailure)
 	locationClientScores := targetMaps.locationClientScores
@@ -6325,6 +6351,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply := newClientScoreSupply(manifestTime, locationClientScores, departedTargets, countryCodes)
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
+	supply.countryReserve = maps.Clone(countryReserve.countryCounts)
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
 		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),
@@ -6848,7 +6875,7 @@ func findProvidersProviderFromClientScore(
 ) *FindProvidersProvider {
 	return &FindProvidersProvider{
 		ClientId:                   clientScore.ClientId,
-		Tier:                       clientScore.Tiers[rankMode],
+		Tier:                       clientScore.answerTier(rankMode),
 		EstimatedBytesPerSecond:    clientScore.MaxBytesPerSecond,
 		HasEstimatedBytesPerSecond: clientScore.HasSpeedTest,
 		NetworkOnly:                clientScore.NetworkOnly,
@@ -7169,8 +7196,8 @@ func findProviders2Answer(
 		homeBorrowedCount := 0
 
 		// The request's own targets first. While every target read was
-		// published without an admitted provider, or the client has ruled out
-		// every one, a city or region target is answered from its region, then
+		// published without an admitted provider, or holds none that can serve
+		// the request, a city or region target is answered from its region, then
 		// its country (network_client_location_fallback.go). Each level is one more
 		// attempt under every filter of the request, and match is its level,
 		// "" for the request's own targets. A best-available request's US
@@ -7548,6 +7575,7 @@ func findProviders2Answer(
 			// changed clone.
 			filterPool := func(clientScores map[server.Id]*ClientScore, mode RankMode, hardExcludedClientIds map[server.Id]bool) {
 				observation.enter("filter")
+				observation.noteDestinations(clientScores, requestFilter.excludedClientIds)
 				now := filterTime
 				for _, clientScore := range clientScores {
 					// the evidence rank reads the same expiry at the same instant
@@ -7986,7 +8014,7 @@ func findProviders2Answer(
 					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnlineUniformly)) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], true)
 						onlineFallbackClientIds[clientScore.ClientId] = true
 					}
 					return nil
@@ -8153,18 +8181,18 @@ func findProviders2Answer(
 						for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnline)) {
 							clientScore := onlineClientScores[clientId]
 							findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], true)
 						}
 					}
 				}
 			}
 
 			// Climbs a level while every target read was published without an
-			// admitted provider, or the client itself has ruled out every one.
+			// admitted provider, or holds none that can serve the request.
 			// The named providers were read and answered with the request's own
 			// targets, so a level reads none.
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
-				if cause := observation.climbCause(); cause != "" {
+				if cause := observation.climbCause(len(providers)); cause != "" {
 					if fallback == nil {
 						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
 					}

@@ -13,7 +13,7 @@ package main
 //	./manualprobe -test.run TestManualProbeOneProvider -test.v
 //
 // It runs one egress-health run through a tunnel to the provider -- the /ip
-// warm-up first, then the pass's pool (or the built-in table), every load with
+// warm-up first, then the pass's pool, every load with
 // its spaced retries -- and prints the exit address the echo saw alongside
 // every destination's outcome. With the default five-minute spacing a
 // provider with a failing site takes ten to fifteen minutes; set
@@ -84,10 +84,9 @@ func TestManualProbeOneProvider(t *testing.T) {
 	}
 	pool, err := fleetprobe.LoadPool(ctx, operator.Http, fleetprobe.PoolUrl(apiUrl), operatorSecret)
 	if err != nil {
-		t.Logf("pool               built-in table (%s)", err)
-	} else {
-		t.Logf("pool               version %d, %d destination(s)", pool.Version, len(pool.Destinations))
+		t.Fatalf("fetch the destination pool from %s: %s", apiUrl, err)
 	}
+	t.Logf("pool               version %d, %d destination(s)", pool.Version, len(pool.Destinations))
 	echoUrl := fleetprobe.IpEchoUrl(apiUrl)
 
 	tun, err := providertunnel.Open(ctx, providertunnel.Config{
