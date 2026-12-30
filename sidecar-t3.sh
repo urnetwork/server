@@ -367,9 +367,11 @@ packages() {
   go_t3 ./api -tags "$tags,sidecar_localstack" -run '^(TestAdmission.*OnT3|TestTheCascadeReadsEveryConfirmationOnT3|TestAclS13GrantStepsOnT3|TestAclMemberAddsOnlyForReadersOnT3|TestAclMemberRemovalDropsEveryRightOnT3|TestAclPolicyCanariesReachNoStoreOnT3|TestFs21TeamOnT3|TestFs97TeamAdminSetMemberOnT3|TestFs97TeamCleanupOnT3|TestTeam.*OnT3|TestS3bMemberAdmitStatementsOnT3|TestS4bMemberRevokeStatementsOnT3)$'
   go_t3 ./api -tags "$tags,sidecar_localstack,sidecar_leaktest" -run '^TestAclPolicyCanaryLeakedIntoPostgresIsCaughtOnT3$'
   # the evs block: stock git and git-lfs, the push histories, the rollback through the block config and on the pinned
-  # build, the purge's rows with their deletes made for real (owner decision 1586), and then format 2's sweep of every case
+  # build, then the purge's rows with their deletes made for real (owner decision 1586), and format 2's sweep of every case
   # and clause this package runs, at a merge's seeds
-  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs64OnT3|TestFs65OnT3|TestFs66OnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases)$'
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases)$'
+  # by themselves, like the sweep after them: FS-64's hundred seeds took 51 minutes on a busy machine, 2026-12-29
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs64OnT3|TestFs65OnT3|TestFs66OnT3)$'
   # by itself: it took 56 of ./evshost's 80 minutes on a busy machine, 2026-12-25
   go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^TestM10Format2SweepOnT3$'
   go_t3 ./sidecarctl -tags "$tags,sidecar_localstack" -run '^TestEvsDropReindexOnTheLocalStack$'
