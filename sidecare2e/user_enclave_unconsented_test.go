@@ -145,12 +145,11 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		core := tablet.device.Sidecar()
 		tabletId := core.Identity().SidecarId
 		tablet.relay = world.reach(ctx, t, room, core)
-		// the person's screen is an app's, and an app opens its copy of the Team before it shows anything of theirs
-		replica, err := core.OpenMemberReplica(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer replica.Close()
+		// The person's screen is an app's, and an app has its copy of the Team open before it shows anything of theirs. ur,
+		// which the tablet runs too, has none and goes by the follower (DESIGN-COMPUTE 7.10). A device has one follower, and
+		// the tablet's runs already, so the app stands on that one while it is open.
+		closeApp := core.UseMemberReplicaForTest(t)
+		defer func() { closeApp() }()
 		tablet.control = core.NewHarnessRemoteControl(ctx)
 		defer tablet.control.Close()
 		consented := func(at *sidecar.Sidecar) bool {
@@ -206,6 +205,7 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		if count := tablet.relay.count(); count != 0 {
 			t.Errorf("the tablet called the enclave %d times before Dana consented", count)
 		}
+		closeApp()
 
 		// A changed client asks her machines themselves, which refuse it at the sign-in.
 		version := tablet.registerKey(ctx, t, team, dana)
@@ -271,12 +271,16 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		if listed := tower.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, agentName) {
 			t.Errorf("the tablet lists Dana's enclave as\n%s\nrelayed %s", listed, tablet.relay.told())
 		}
+		// the same in its app, which is open for this alone
+		closeApp = core.UseMemberReplicaForTest(t)
 		managed, err := tablet.ask(ctx, t, "manage", "enclave:"+name, struct{}{})
 		if err != nil || !slices.ContainsFunc(managed.Agents, func(agent sidecar.HarnessManageAgent) bool { return agent.Name == agentName }) {
 			t.Errorf("the tablet manages Dana's enclave: %+v, %v, relayed %s", managed, err, tablet.relay.told())
 			file := world.file(ctx, t, name)
 			settings.Measured.verify(ctx, t, "the tablet", core, room, file.Incarnation(room.at().Incarnation).Bootstrap)
 		}
+		tablet.control.Close()
+		closeApp()
 		command := tower.cli.converse(ctx, []userFlAnswer{userScope4Connect()}, "ssh", name, "echo orchid-$((40+2))")
 		if command.err != nil || !strings.Contains(command.output, "orchid-42") {
 			t.Errorf("the tablet's command in Dana's enclave: %v\n%s", command.err, command.output)
