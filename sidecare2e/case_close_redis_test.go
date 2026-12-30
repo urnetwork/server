@@ -19,6 +19,8 @@ const caseHandshakeUnanswered = ` completeHandshake failed: tls handshake timeou
 const (
 	caseRedisId   = `[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 	caseRedisHash = `[0-9a-f]{64}`
+	// a customer, a payment or a checkout of Stripe's
+	caseStripeId = `[a-z]+_[0-9A-Za-z_]+`
 )
 
 // A family whose row says it in words, and one the platform writes with no Sidecar on. A
@@ -28,6 +30,13 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered := func(row string, says string, pattern string) {
 		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Row: row, Says: says})
 	}
+	covered("api-1", "the origins of card purchases",
+		`stripe-card-origin-fields:\{(network:`+caseRedisId+`|pro-checkouts:`+caseRedisId+`|session:`+caseStripeId+`)\}`)
+	covered("api-1", "the holds on them",
+		`stripe-card-hold:\{(network:`+caseRedisId+`|(address|email):`+caseRedisHash+`|(customer|session):`+caseStripeId+`)\}`)
+	covered("api-1", "the failed cards of each buyer",
+		`stripe-card-failures:(network:`+caseRedisId+`|(customer|intent):`+caseStripeId+`)`)
+	covered("api-1", "the declined cards of each checkout", `stripe-checkout-decline-events:\{`+caseStripeId+`\}`)
 	covered("api-3", "under POST /auth/sso-discover's own key prefix", `sso_discover\.\{address_`+caseRedisHash+`\}\.address`)
 	covered("api-3", "per caller address hash and per invitation id under POST /network/member-invite-read's own key prefix",
 		`network_invite_read\.\{(invite_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
