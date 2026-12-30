@@ -119,6 +119,21 @@ func awaitUserDecTeam(ctx context.Context, t testing.TB, app *sdk.Sidecar, what 
 func openUserDecTeamPhone(ctx context.Context, t testing.TB, world *World, root string) (*userSdkPhone, func()) {
 	t.Helper()
 	space := newUserStart5EntryPhoneSpace(t, world)
+	return openUserDecPhoneIn(ctx, t, space, root)
+}
+
+// openUserDecTeamPhone for a phone that buys: its space keeps its state in a folder, as an app's does, since the app
+// writes a payment down there before it sends it, and sends none that it can't.
+func openUserDecBuyerPhone(ctx context.Context, t testing.TB, world *World, root string) (*userSdkPhone, func()) {
+	t.Helper()
+	space := newUserStart5EntryPhoneSpace(t, world)
+	sdk.SignSpaceInForTest(t, space, t.TempDir(), root)
+	return openUserDecPhoneIn(ctx, t, space, root)
+}
+
+// openUserDecTeamPhone in space, which closes with the phone.
+func openUserDecPhoneIn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) (*userSdkPhone, func()) {
+	t.Helper()
 	phone := openUserSdkPhoneWithRoot(ctx, t, space, root, sdk.SidecarComponentEvs)
 	// the phone's own client registered with this space; the person's sign-in is what the Team routes take
 	space.GetApi().SetByJwt(root)
@@ -268,7 +283,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 		t.Fatalf("open Ana's team: %v", err)
 	}
 	desktop := team.Owner.Devices()[0]
-	ana, closeAna := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(team.Owner.Root, "Bearer "))
+	ana, closeAna := openUserDecBuyerPhone(ctx, t, world.World, strings.TrimPrefix(team.Owner.Root, "Bearer "))
 	defer closeAna()
 	userFindAdmitPhone(ctx, t, desktop, ana.app)
 	benPerson, err := world.NewPerson(ctx, "ben")
