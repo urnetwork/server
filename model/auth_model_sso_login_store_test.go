@@ -2,10 +2,13 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // ssoLoginFakeStore is an in-memory parsedAuthJwtLoginStore. Login results
@@ -32,6 +35,8 @@ type ssoLoginFakeStore struct {
 	subjectLookupErr error
 	// when set, the row is gone when its subject is recorded
 	rowGoneOnRecord bool
+	// when set, the session is refused or fails with it
+	signErr error
 }
 
 func newSsoLoginFakeStore() *ssoLoginFakeStore {
@@ -133,6 +138,9 @@ func (self *ssoLoginFakeStore) store() *parsedAuthJwtLoginStore {
 		},
 		signByJwt: func(ctx context.Context, networkId server.Id, userId server.Id, networkName string) string {
 			signed := fmt.Sprintf("network=%s user=%s name=%s", networkId, userId, networkName)
+			if self.signErr != nil {
+				server.Raise(self.signErr)
+			}
 			self.signed = append(self.signed, signed)
 			return signed
 		},
@@ -446,6 +454,44 @@ func TestSsoLoginJoinsAVerifiedEmailAndLinksTheProvider(t *testing.T) {
 	}
 	if len(fake.addedSso) != 1 || fake.addedSso[0].UserId != userId || !fake.addedSso[0].Notify || !fake.addedSso[0].Proven {
 		t.Fatalf("added sso %+v, want one notified, proven google link to the account", fake.addedSso)
+	}
+}
+
+// A session that could not be made is no sign-in: the failure reaches the route,
+// a refusal is the answer, and neither links the provider. A failure was lost in
+// the rescue, and the person got a sign-in with an empty token.
+func TestSsoLoginWithoutASessionLinksNothing(t *testing.T) {
+	userAuth := "verified@example.invalid"
+	for _, signErr := range []error{
+		errors.Join(session.ErrAuthUnavailable, errors.New("the store does not answer")),
+		&session.SessionError{Status: http.StatusConflict, Code: "session_limit_reached"},
+	} {
+		fake := newSsoLoginFakeStore()
+		fake.signErr = signErr
+		userId := server.NewId()
+		fake.passwordAuths[userAuth] = userId
+		fake.addNetwork(userId, "verified")
+
+		var result *AuthLoginResult
+		var err error
+		raised := func() (raised any) {
+			defer func() {
+				raised = recover()
+			}()
+			result, err = handleLoginParsedAuthJwtWithStore(ssoLoginTestArgs(AuthTypeGoogle, userAuth), context.Background(), fake.store())
+			return
+		}()
+		var refusal *session.SessionError
+		if errors.As(signErr, &refusal) {
+			if raised != nil || err != signErr {
+				t.Errorf("%v: err=%v raised=%v, want the refusal returned", signErr, err, raised)
+			}
+		} else if raisedErr, ok := raised.(error); !ok || !errors.Is(raisedErr, session.ErrAuthUnavailable) {
+			t.Errorf("%v: result=%+v err=%v raised=%v, want the failure raised", signErr, result, err, raised)
+		}
+		if result != nil || len(fake.addedSso) != 0 || len(fake.signed) != 0 {
+			t.Errorf("%v: result=%+v, added sso %+v, signed %v, want nothing", signErr, result, fake.addedSso, fake.signed)
+		}
 	}
 }
 

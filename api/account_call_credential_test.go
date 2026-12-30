@@ -7,6 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/apikey"
 	"github.com/urnetwork/server/session"
 )
@@ -17,8 +18,11 @@ func apiKeyAccountCalls(route string) float64 {
 
 // The metrics had the route of a call or the kind of its credential, never
 // both, so nobody could say how often an API key makes an account call. Every
-// counted route counts the call once, by its kind.
+// counted route counts the call once, by its kind. The role gate asks the
+// database for the key too, past the lookup that the test replaces, so both
+// tests have a migrated one, which holds no such key.
 func TestCountedAccountRoutesCountTheKindOfCredential(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	tokens := newRouteAccessTokens()
 	setApiKeyLookup(t, tokens.networkId, false)
 
@@ -47,6 +51,7 @@ func TestCountedAccountRoutesCountTheKindOfCredential(t *testing.T) {
 
 // A credential that isn't accepted is no account call.
 func TestCountedAccountRoutesLeaveOutARefusedCredential(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	tokens := newRouteAccessTokens()
 	restore := session.Testing_ReplaceApiKeyLookup(func(apiKey string, ctx context.Context) *apikey.NetworkByApiKey {
 		return nil
@@ -58,8 +63,8 @@ func TestCountedAccountRoutesLeaveOutARefusedCredential(t *testing.T) {
 			continue
 		}
 		before := apiKeyAccountCalls(route.String())
-		if w := serveAuthenticated(t, route, "Bearer "+tokens.apiKey); w.Code == http.StatusOK {
-			t.Fatalf("%s: an unknown api key was served", route)
+		if w := serveAuthenticated(t, route, "Bearer "+tokens.apiKey); w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: an unknown api key's status = %d, want 401", route, w.Code)
 		}
 		if counted := apiKeyAccountCalls(route.String()) - before; counted != 0 {
 			t.Fatalf("%s: a refused api key counted %v times", route, counted)

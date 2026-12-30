@@ -161,7 +161,12 @@ func newRouteAccessTokens() *routeAccessTokens {
 }
 
 func serveRouteAccess(handler http.Handler, method string, path string, authorization string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+	return serveRouteAccessBody(handler, method, path, authorization, `{}`)
+}
+
+// serveRouteAccess with a body that the route takes.
+func serveRouteAccessBody(handler http.Handler, method string, path string, authorization string, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.RemoteAddr = "198.51.100.41:4000"
 	if authorization != "" {
 		r.Header.Set("Authorization", authorization)
