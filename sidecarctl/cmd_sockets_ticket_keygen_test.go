@@ -926,20 +926,26 @@ func TestSidecarctlRegistersSocketsTicketKeygen(t *testing.T) {
 	if code := sidecarctlCommands.run([]string{"--help"}, stdout, io.Discard); code != 0 {
 		t.Fatalf("--help exited %d", code)
 	}
+	// this command's own part of the help: another command's words say nothing of the placement
+	_, help, found := strings.Cut(stdout.String(), "\n    sidecarctl sockets ticket-keygen ")
+	if !found {
+		t.Fatal("the help has no sockets ticket-keygen")
+	}
+	help, _, _ = strings.Cut(help, "\n    sidecarctl ")
 	for _, want := range []string{
-		"sidecarctl sockets ticket-keygen -out <file> [-in <file>]",
+		"-out <file> [-in <file>]",
 		"whose live keys are kept and expired keys dropped",
 		"created 0600 and never over a file unless -in names it",
 		"It prints the new key's id and expiry, never a key",
 		"Run it every 365 days and place the file in vault as socket-ticket-keys.yml",
 		"which each sockets block rereads every 1m0s, and a block signs with a rotation's new key 10m0s after the first read in which it sees it.",
 	} {
-		if !strings.Contains(stdout.String(), want) {
+		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q", want)
 		}
 	}
 	for _, deadline := range []string{"at once", "after the run"} {
-		if strings.Contains(stdout.String(), deadline) {
+		if strings.Contains(help, deadline) {
 			t.Errorf("the help still times the placement: %q", deadline)
 		}
 	}
