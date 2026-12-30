@@ -171,6 +171,7 @@ func TestE2eUserTier15(t *testing.T) {
 		}
 		run.checkpointBroker(ctx, world, 0, 2, mailbox.Reader)
 		// Burner's first run: his address, on his device, which he approves on it with his face or fingerprint
+		awaitOneMemberVault(ctx, t, mailbox.Reader.Follower().Client(), mailbox.Reader.MemberId)
 		(&userHumanWorld{phone: phone, owner: mailbox.Reader, person: person}).registerPresence(ctx, t)
 		enrolledAsks := person.askedCount()
 		makeTier15Address(ctx, t, phone.app, "sam-choir")
