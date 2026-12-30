@@ -343,12 +343,13 @@ func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 // bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
 // a file a daemon removed, but for userOffDaemonDrops, a kept config head that newer ones replaced in after, the files
 // of <state> now, and what after holds in another file.
-func (self *userOffStateLook) daemonsWrote(on *userOffComputer, after map[string]string) *regexp.Regexp {
-	written, dropped := []string{}, []string{}
+func (self *userOffStateLook) daemonsWrote(t testing.TB, on *userOffComputer, after map[string]string) *regexp.Regexp {
+	t.Helper()
+	written, dropped, logged := []string{}, []string{}, userOffLogged(t, on)
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
 			written = append(written, regexp.QuoteMeta(name))
-			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after)) {
+			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after, logged)) {
 				dropped = append(dropped, regexp.QuoteMeta(name))
 			}
 		}
@@ -374,8 +375,9 @@ func userOffHeadReplaced(name string, files map[string]string) bool {
 
 // Whether name, a path in a computer's <state>, is a file whose content a daemon has moved into another one of after: a
 // change of a repo's pins or read records, whose whole was written again since before, or a part of the network's log,
-// which a later part follows, or none where the daemon stopped in order.
-func userOffFolded(name string, before map[string]string, after map[string]string) bool {
+// which a later part follows. A daemon that stops in order leaves no part, once every file holds what the log did: then
+// logged, the networks of which the daemon says otherwise (userOffLogged), has not this one.
+func userOffFolded(name string, before map[string]string, after map[string]string, logged []sidecar.Id) bool {
 	if whole := userOffFoldedChange.FindStringSubmatch(name); whole != nil {
 		content, there := after[whole[1]]
 		return there && content != before[whole[1]]
@@ -389,7 +391,29 @@ func userOffFolded(name string, before map[string]string, after map[string]strin
 			parts = append(parts, file)
 		}
 	}
-	return len(parts) == 0 || name < slices.Max(parts)
+	if len(parts) == 0 {
+		networkId, err := sidecar.ParseId(path.Base(path.Dir(path.Dir(name))))
+		return err == nil && !slices.Contains(logged, networkId)
+	}
+	return name < slices.Max(parts)
+}
+
+// The networks whose files may be behind their log, as sidecar.json has them: a daemon names one before its first write to
+// the log, and takes it back only once it stopped and the files hold everything (DESIGN-COMPUTE 53.2's version).
+func userOffLogged(t testing.TB, on *userOffComputer) []sidecar.Id {
+	t.Helper()
+	data, err := on.ReadFile(on.State() + "/sidecar.json")
+	document := struct {
+		Version          int          `json:"version"`
+		LoggedNetworkIds []sidecar.Id `json:"logged_network_ids"`
+	}{}
+	if err == nil {
+		err = json.Unmarshal(data, &document)
+	}
+	if err != nil || document.Version < 1 || (document.Version == 1) != (len(document.LoggedNetworkIds) == 0) {
+		t.Fatalf("%s: what sidecar.json says of the networks' logs: version %d, %v: %v", on.Name, document.Version, document.LoggedNetworkIds, err)
+	}
+	return document.LoggedNetworkIds
 }
 
 // Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,
@@ -397,7 +421,7 @@ func userOffFolded(name string, before map[string]string, after map[string]strin
 func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffStateLook, allowed ...*regexp.Regexp) {
 	t.Helper()
 	after := userOffFiles(t, on, on.State(), nil)
-	allowed = append(allowed, before.daemonsWrote(on, after))
+	allowed = append(allowed, before.daemonsWrote(t, on, after))
 	for _, change := range userOffChanges(before.files, after) {
 		change = strings.Replace(change, on.State()+"/", "", 1)
 		if !slices.ContainsFunc(allowed, func(each *regexp.Regexp) bool { return each.MatchString(change) }) {
