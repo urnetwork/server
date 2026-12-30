@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,8 +14,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // The refusals this process counted under the revoked key cause.
@@ -44,20 +47,40 @@ func revokedKeyRefusals(t testing.TB) float64 {
 // revoked key signed with 401, whichever kind of token it claims to be, and
 // counts it under the revoked key's cause. The routes run their own handlers:
 // the refusal comes before any of them reads the database, which this test
-// doesn't have. Three routes answer before they read a token, and are held to
-// that answer: x402 is off here, and an approval must name a registered client
-// (TestOauthConsentValidatesTheRequestBeforeSignIn sends one that does).
+// doesn't have. A route that reads its request or a switch before the token
+// gets a request it takes and an open switch, so that the token alone is what
+// it refuses. Three routes answer before they read a token, and are held to
+// that answer: x402 is off for them, and an approval must name a registered
+// client (TestOauthConsentValidatesTheRequestBeforeSignIn sends one that does).
 func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Testing_RevokeByJwtPublicKey(&key.PublicKey, 1<<20)()
+	defer session.Testing_RevokeByJwtPublicKey(&signingKey.PublicKey, 1<<20)()
 	network := session.NewByJwt(server.NewId(), server.NewId(), "revoked-key", false, false)
 	tokens := map[string]*session.ByJwt{
 		"a network token": network,
 		"a client token":  network.Client(server.NewId(), server.NewId()),
 	}
+
+	defer openSwitchedRoutes(network.NetworkId)()
+	// what these routes read before the token, as they take it
+	validRequests := map[string]struct {
+		path string
+		body string
+	}{
+		"POST /team-launch/notice":   {body: `{"notify":true}`},
+		"POST /sidecar/cloud-invite": {body: `{"duration_seconds":60}`},
+		"POST /sidecar/enclave-invite": {
+			body: fmt.Sprintf(`{"duration_seconds":60,"enclave_id":%q,"incarnation":1}`, server.NewId()),
+		},
+		"GET /sidecar/identity":            {path: "/sidecar/identity?client_id=" + server.NewId().String()},
+		"GET /sidecar/signing-key/([^/]+)": {path: "/sidecar/signing-key/" + strings.Repeat("0a", bridge.SigningKeyHashSize)},
+	}
+	// compute credits ask who calls once x402 is on
+	const computeCredits = "POST /compute/credits/x402"
+	validSeen := map[string]bool{}
 
 	answersBeforeTheToken := map[string]int{
 		"POST /x402/purchase":      http.StatusNotFound,
@@ -70,8 +93,13 @@ func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
 			continue
 		}
 		routeCount += 1
+		key := routeAccessKey(route)
+		validRequest, readsItsRequest := validRequests[key]
+		if readsItsRequest || key == computeCredits {
+			validSeen[key] = true
+		}
 		for what, claims := range tokens {
-			token, err := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims).SignedString(key)
+			token, err := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims).SignedString(signingKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,21 +107,37 @@ func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			// an id where the route reads one, so it goes on to the token
 			path := routeAccessTestPath(strings.ReplaceAll(route.Pattern(), "([^/]+)", server.NewId().String()))
-			w := serveRouteAccess(router.NewRouter(ctx, []*router.Route{route}), route.Method(), path, "Bearer "+token)
+			body := `{}`
+			if validRequest.path != "" {
+				path = validRequest.path
+			}
+			if validRequest.body != "" {
+				body = validRequest.body
+			}
+			if key == computeCredits {
+				controller.SetX402Config(&controller.X402Config{Enabled: true})
+			}
+			w := serveRouteAccessBody(router.NewRouter(ctx, []*router.Route{route}), route.Method(), path, "Bearer "+token, body)
+			if key == computeCredits {
+				controller.SetX402Config(nil)
+			}
 			cancel()
-			if want, ok := answersBeforeTheToken[routeAccessKey(route)]; ok {
+			if want, ok := answersBeforeTheToken[key]; ok {
 				if w.Code != want {
-					t.Errorf("%s: %s: status = %d body = %q, want %d", routeAccessKey(route), what, w.Code, w.Body.String(), want)
+					t.Errorf("%s: %s: status = %d body = %q, want %d", key, what, w.Code, w.Body.String(), want)
 				}
 				continue
 			}
 			if w.Code != http.StatusUnauthorized {
-				t.Errorf("%s: %s: status = %d body = %q, want 401", routeAccessKey(route), what, w.Code, w.Body.String())
+				t.Errorf("%s: %s: status = %d body = %q, want 401", key, what, w.Code, w.Body.String())
 			}
 			if revokedKeyRefusals(t) <= before {
-				t.Errorf("%s: %s: the refusal wasn't counted under the revoked key", routeAccessKey(route), what)
+				t.Errorf("%s: %s: the refusal wasn't counted under the revoked key", key, what)
 			}
 		}
+	}
+	if len(validSeen) != len(validRequests)+1 {
+		t.Fatalf("the routes that read their request first are %v, want %v and %s", validSeen, validRequests, computeCredits)
 	}
 	if routeCount <= len(answersBeforeTheToken) {
 		t.Fatalf("%d routes require a credential", routeCount)
