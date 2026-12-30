@@ -605,6 +605,24 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatalf("open Dana's network: %v", err)
 		}
 		laptop := team.Owner.Devices()[0]
+		// An app makes the vault that its member lacks, so hers stands before the tablet joins: made in the same moment the two
+		// would file one each.
+		writer, err := laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := laptop.Sidecar().BindSearchWrites(writer); err != nil {
+			t.Fatal(err)
+		}
+		memberId := team.Owner.MemberId
+		if _, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true}); err != nil {
+			t.Fatalf("create Dana's vault: %v", err)
+		}
+		vaultId := awaitWorldMemberVault(ctx, t, laptop.Follower(), memberId)
+		if _, err := worldKeysAwaitGeneration(ctx, laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("the laptop holds no key of Dana's vault: %v", err)
+		}
+		vault := writer.Repo(vaultId)
 		budget := time.Duration(0)
 		tablet, replica := joinNotice14Tablet(ctx, t, team, laptop, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Clock = clock
@@ -616,29 +634,6 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal("a search on the tablet waits for no sync")
 		}
 		laptopId, tabletId := laptop.Sidecar().Identity().SidecarId, tablet.Sidecar().Identity().SidecarId
-		// An app makes the vault that its member lacks, and the tablet's may do so in the same moment as the laptop here. The
-		// earliest in the network's log is hers on every device, and a second one takes nothing.
-		writer, err := laptop.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := laptop.Sidecar().BindSearchWrites(writer); err != nil {
-			t.Fatal(err)
-		}
-		memberId := team.Owner.MemberId
-		if err := laptop.Follower().Client().CatchUp(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := sidecar.NewRecordAuthView(laptop.Follower().Client().State()).Vault(memberId); !ok {
-			if _, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true}); err != nil {
-				t.Fatalf("create Dana's vault: %v", err)
-			}
-		}
-		vaultId := awaitWorldMemberVault(ctx, t, laptop.Follower(), memberId)
-		if _, err := worldKeysAwaitGeneration(ctx, laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
-			t.Fatalf("the laptop holds no key of Dana's vault: %v", err)
-		}
-		vault := writer.Repo(vaultId)
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
@@ -862,7 +857,6 @@ func TestE2eUserNotice14(t *testing.T) {
 		closing.Plant(capture, "erased run", titles[2])
 		closing.Plant(capture, "file", folderText)
 		closing.Plant(capture, "folder's name", "Marshland instruments")
-		// her vault stands before the case acts, so its log holds no statement that files one here
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", tabletId: "tablet", phoneId: "phone"},
@@ -872,7 +866,7 @@ func TestE2eUserNotice14(t *testing.T) {
 				repo: folder, path: folderPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(folderText)}},
 			}},
 			statements: []string{
-				"repo_create(directory) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
+				"repo_create(directory) by laptop", "repo_create(vault) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
 				"repo_create by laptop", "repo_grant by laptop", "repo_revoke by laptop", "indexer_set by laptop",
 			},
 		})
