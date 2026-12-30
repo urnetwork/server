@@ -8,13 +8,16 @@ package controller
 //	compute_suspend  reviewer  {network_id, reason}: holds the network's compute for one reason class, so every broker
 //	                           admission refuses it `suspended`, and stops its enclaves (sidecar/controller's
 //	                           ComputeAbuseHoldSuspend)
-//	compute_resume   reviewer  {network_id}: ends the hold; nothing restarts on its own (ComputeAbuseHoldResume)
+//	compute_resume   reviewer  {network_id}: ends the hold; nothing restarts on its own (ComputeAbuseHoldResume).
+//	                           {network_id, chargeback: true, review}: ends the suspension that chargebacks left
+//	                           instead (§9.11), and not the hold (ComputeChargebackReview)
 //	compute_hold     reviewer  {network_id}: reads the hold and its reason, for who answers the person the card sends
-//	                           to support; changes nothing. The reason is for staff: a takedown's is never said to the
-//	                           person (§17.3)
+//	                           to support, and whether a chargeback suspends the network; changes nothing. The reason is
+//	                           for staff: a takedown's is never said to the person (§17.3)
 //
-// The two acts keep the reviewer's opaque id on the row (compute_abuse_hold) and touch no ledger row: a held network keeps
-// its balance and its records. All are idempotent: a network held for that reason already, or not held at all, is
+// A hold's acts keep the reviewer's opaque id on the row (compute_abuse_hold) and touch no ledger row: a held network keeps
+// its balance and its records. A chargeback's review keeps the reviewer's id, the time and the review's reference on the
+// reversed lots, which stay reversed. All are idempotent: a network held for that reason already, or not held at all, is
 // answered as it stands, so a retry after a route that did not answer changes nothing twice. A binary that does not
 // link MG-C1, where the table lives, refuses them, unavailable, until M12's Gn-out registers the group.
 //
@@ -54,6 +57,9 @@ var abuseComputeHoldDeps = struct {
 	suspend  func(env operator.Env, ctx context.Context, settings *sidecarmodel.ComputeAbuseHoldSettings, request *sidecarcontroller.ComputeAbuseHoldRequest) (*sidecarcontroller.ComputeAbuseHoldAnswer, error)
 	resume   func(env operator.Env, ctx context.Context, settings *sidecarmodel.ComputeAbuseHoldSettings, request *sidecarcontroller.ComputeAbuseHoldRequest) (*sidecarcontroller.ComputeAbuseHoldAnswer, error)
 	read     func(env operator.Env, ctx context.Context, networkId operator.Id) (*sidecarmodel.ComputeAbuseHold, error)
+	// whether a chargeback suspends the network, and the review that ends that
+	chargebackSuspended func(env operator.Env, ctx context.Context, networkId operator.Id) (bool, error)
+	chargebackReview    func(env operator.Env, ctx context.Context, settings *sidecarmodel.ComputeLedgerSettings, request *sidecarcontroller.ComputeChargebackReviewRequest) (*sidecarcontroller.ComputeChargebackReviewAnswer, error)
 }{
 	linked:   server.SidecarMgC1Linked,
 	env:      operator.GlobalEnv,
@@ -61,6 +67,9 @@ var abuseComputeHoldDeps = struct {
 	suspend:  sidecarcontroller.ComputeAbuseHoldSuspend,
 	resume:   sidecarcontroller.ComputeAbuseHoldResume,
 	read:     sidecarmodel.ComputeAbuseHoldGet,
+
+	chargebackSuspended: sidecarcontroller.ComputeChargebackSuspended,
+	chargebackReview:    sidecarcontroller.ComputeChargebackReview,
 }
 
 // compute_suspend's body.
@@ -70,8 +79,17 @@ type abuseStaffComputeSuspendArgs struct {
 	Reason    string `json:"reason"`
 }
 
-// compute_resume's body, and compute_hold's.
+// compute_resume's body.
 type abuseStaffComputeResumeArgs struct {
+	Kind      string `json:"kind"`
+	NetworkId string `json:"network_id"`
+	// Ends the suspension that chargebacks left in place of the hold, under Review, the review's reference.
+	Chargeback bool   `json:"chargeback"`
+	Review     string `json:"review"`
+}
+
+// compute_hold's body.
+type abuseStaffComputeHoldArgs struct {
 	Kind      string `json:"kind"`
 	NetworkId string `json:"network_id"`
 }
@@ -97,6 +115,15 @@ type AbuseStaffComputeHoldView struct {
 	Enclaves string `json:"enclaves"`
 }
 
+// What a chargeback's review answers.
+type AbuseStaffComputeChargebackView struct {
+	NetworkId server.Id `json:"network_id"`
+	// The chargebacks whose suspension this act ended: 0 for a retry, or where none stood.
+	Reviewed int64 `json:"reviewed"`
+	// The network's state after it, "" for one never credited: suspended still while its balance says so.
+	State string `json:"state"`
+}
+
 // What compute_hold answers: the hold as it stands, with nothing of an act.
 type AbuseStaffComputeHoldRead struct {
 	NetworkId    server.Id `json:"network_id"`
@@ -105,6 +132,8 @@ type AbuseStaffComputeHoldRead struct {
 	Version      int64     `json:"version"`
 	HoldTimeMs   int64     `json:"hold_time_ms"`
 	ResumeTimeMs int64     `json:"resume_time_ms"`
+	// Whether a chargeback suspends the network, held or not, until its review.
+	ChargebackSuspended bool `json:"chargeback_suspended"`
 }
 
 // The kinds' registrations.
@@ -144,6 +173,16 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
+			if args.Chargeback {
+				return runAbuseStaffChargebackReview(ctx, &sidecarcontroller.ComputeChargebackReviewRequest{
+					NetworkId: operator.Id(networkId),
+					StaffId:   operator.Id(staff.ReviewerId),
+					Reference: strings.TrimSpace(args.Review),
+				})
+			}
+			if args.Review != "" {
+				return nil, fmt.Errorf("%w: a review goes with chargeback", ErrAbuseStaffRequestInvalid)
+			}
 			return runAbuseStaffComputeHold(ctx, abuseComputeHoldDeps.resume, &sidecarcontroller.ComputeAbuseHoldRequest{
 				NetworkId: operator.Id(networkId),
 				StaffId:   operator.Id(staff.ReviewerId),
@@ -154,7 +193,7 @@ func init() {
 		Name:  AbuseStaffKindComputeHold,
 		Roles: []AbuseStaffRole{AbuseStaffRoleReviewer},
 		Run: func(ctx context.Context, staff *AbuseStaff, body []byte) (any, error) {
-			args := &abuseStaffComputeResumeArgs{}
+			args := &abuseStaffComputeHoldArgs{}
 			if err := decodeAbuseStaffArgs(body, args); err != nil {
 				return nil, err
 			}
@@ -169,10 +208,14 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
+			chargeback, err := abuseComputeHoldDeps.chargebackSuspended(abuseComputeHoldDeps.env(), ctx, operator.Id(networkId))
+			if err != nil {
+				return nil, err
+			}
 			view := &AbuseStaffComputeHoldView{NetworkId: networkId}
 			view.set(hold)
 			return &AbuseStaffComputeHoldRead{NetworkId: networkId, Held: view.Held, Reason: view.Reason, Version: view.Version,
-				HoldTimeMs: view.HoldTimeMs, ResumeTimeMs: view.ResumeTimeMs}, nil
+				HoldTimeMs: view.HoldTimeMs, ResumeTimeMs: view.ResumeTimeMs, ChargebackSuspended: chargeback}, nil
 		},
 	})
 }
@@ -209,6 +252,25 @@ func runAbuseStaffComputeHold(
 		Enclaves:  string(answer.Enclaves),
 	}
 	view.set(answer.Hold)
+	return view, nil
+}
+
+// Runs a chargeback's review on the process's Env and answers its view.
+func runAbuseStaffChargebackReview(ctx context.Context, request *sidecarcontroller.ComputeChargebackReviewRequest) (*AbuseStaffComputeChargebackView, error) {
+	if !abuseComputeHoldDeps.linked() {
+		return nil, ErrAbuseComputeHoldUnlinked
+	}
+	answer, err := abuseComputeHoldDeps.chargebackReview(abuseComputeHoldDeps.env(), ctx, sidecarmodel.DefaultComputeLedgerSettings(), request)
+	if errors.Is(err, sidecarmodel.ErrComputeLotArgs) {
+		return nil, fmt.Errorf("%w: the network, the reviewer or the review's reference", ErrAbuseStaffRequestInvalid)
+	}
+	if err != nil {
+		return nil, err
+	}
+	view := &AbuseStaffComputeChargebackView{NetworkId: server.Id(request.NetworkId), Reviewed: answer.ReviewedCount}
+	if answer.State != 0 {
+		view.State = answer.State.String()
+	}
 	return view, nil
 }
 

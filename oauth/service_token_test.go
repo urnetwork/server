@@ -400,6 +400,7 @@ func TestExchangeIssuesTheComputeAudience(t *testing.T) {
 	connect.AssertEqual(t, IsServiceTokenAudience("compute"), true)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 
 		result, err := Exchange(t.Context(), self.args("compute", ""))
 		connect.AssertEqual(t, err, nil)

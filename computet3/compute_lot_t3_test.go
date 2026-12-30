@@ -237,6 +237,123 @@ func TestComputeChargebackReversesSuspendsAndLapsesPromotions(t *testing.T) {
 	})
 }
 
+// A chargeback suspends the network until a person of the staff has reviewed it: credit bought meanwhile can't be used, the
+// end of an operator's hold changes nothing of that, and the review, kept on the lot with who, when and why, lets it be
+// used. What the bank took back stays owed. A retry, and the chargeback told once more, change nothing, and another one
+// suspends again.
+func TestComputeChargebackReviewedLetsLaterCreditBeUsed(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		ledger := newComputeT3Ledger(t3)
+		clocked := newComputeT3Clocked(t3, time.Now().UTC())
+		staffId := server.NewId()
+		review := func(reference string, reviewer server.Id) (*controller.ComputeChargebackReviewAnswer, error) {
+			return controller.ComputeChargebackReview(clocked.env, t3.ctx, clocked.settings, &controller.ComputeChargebackReviewRequest{
+				NetworkId: ledger.networkId, StaffId: reviewer, Reference: reference,
+			})
+		}
+		refusedForBalance := func(when string) {
+			t.Helper()
+			ledger.rebuildFromLedger()
+			refused := ledger.holdCall(ledger.teeRequest(computeT3Usd(1)))
+			if refused.Admitted || refused.Refusal == nil || refused.Refusal.Reason != controller.ComputeRefusalBalance {
+				t.Fatalf("a call %s: %+v", when, refused)
+			}
+			if state := ledger.account().State; state != model.ComputeAccountStateSuspended {
+				t.Fatalf("the state %s: %s", when, state)
+			}
+		}
+		taken := clocked.purchase(ledger.networkId, computeT3Usd(10), nil)
+		ledger.settledRow(model.ComputeChargeKindInference, computeT3Usd(2), time.Now().UTC().Add(-time.Minute))
+		ledger.book()
+		clocked.reverse(model.ComputeMarketStripe, taken.Lot.MarketRef, true)
+		bought := clocked.purchase(ledger.networkId, computeT3Usd(20), nil)
+		refusedForBalance("after a purchase that followed the chargeback")
+		if _, err := controller.ComputeAbuseHoldResume(clocked.env, t3.ctx, model.DefaultComputeAbuseHoldSettings(), &controller.ComputeAbuseHoldRequest{NetworkId: ledger.networkId, StaffId: staffId}); err != nil {
+			t.Fatal(err)
+		}
+		refusedForBalance("after the end of an operator's hold")
+		for _, reference := range []string{"", "a\nb", string(make([]byte, model.ComputeChargebackReviewReferenceMaxByteCount+1))} {
+			if _, err := review(reference, staffId); !errors.Is(err, model.ErrComputeLotArgs) {
+				t.Errorf("the reference %q: %v", reference, err)
+			}
+		}
+		if _, err := review("case-17", server.Id{}); !errors.Is(err, model.ErrComputeLotArgs) {
+			t.Errorf("a review by nobody: %v", err)
+		}
+		refusedForBalance("after refused reviews")
+
+		answer, err := review("case-17", staffId)
+		if err != nil || answer.ReviewedCount != 1 || answer.State != model.ComputeAccountStateActive {
+			t.Fatalf("the review: %+v %v", answer, err)
+		}
+		kept := func() int64 {
+			return t3.queryInt(`SELECT count(*) FROM compute_lot WHERE lot_id = $1 AND reversed_time IS NOT NULL AND remaining_nano_usd = 0
+				AND chargeback_review_time IS NOT NULL AND chargeback_review_staff_id = $2 AND chargeback_review_ref = 'case-17'`, taken.Lot.LotId, staffId)
+		}
+		if kept() != 1 {
+			t.Fatal("the lot doesn't keep its review")
+		}
+		// what the lot had paid for is owed, and the later credit paid it
+		if account := ledger.account(); account.SettledNanoUsd != computeT3Usd(18) || clocked.remaining(bought.Lot.LotId) != computeT3Usd(18) {
+			t.Fatalf("after the review: settled %d, the later lot %d", account.SettledNanoUsd, clocked.remaining(bought.Lot.LotId))
+		}
+		ledger.call(computeT3Usd(5), computeT3Usd(4))
+		ledger.book()
+		if remaining := clocked.remaining(bought.Lot.LotId); remaining != computeT3Usd(14) {
+			t.Fatalf("a call after the review left %d of the later lot", remaining)
+		}
+
+		if again, err := review("case-18", server.NewId()); err != nil || again.ReviewedCount != 0 || again.State != model.ComputeAccountStateActive || kept() != 1 {
+			t.Errorf("a second review: %+v %v", again, err)
+		}
+		if again := clocked.reverse(model.ComputeMarketStripe, taken.Lot.MarketRef, true); again.Reversed || ledger.account().State != model.ComputeAccountStateActive {
+			t.Errorf("the reviewed chargeback once more: %+v", again)
+		}
+		if next := clocked.reverse(model.ComputeMarketStripe, bought.Lot.MarketRef, true); !next.Reversed {
+			t.Errorf("another chargeback: %+v", next)
+		}
+		refusedForBalance("after another chargeback")
+	})
+}
+
+// A refund made at Stripe reverses its lot and suspends nothing: credit bought later can be used. A chargeback that comes
+// for the same payment afterwards takes nothing more, and suspends the network and lapses its promotions as any does.
+func TestComputeStripeRefundSuspendsNothingAndALaterChargebackDoes(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		ledger := newComputeT3Ledger(t3)
+		clocked := newComputeT3Clocked(t3, time.Now().UTC())
+		refunded := clocked.purchase(ledger.networkId, computeT3Usd(10), nil)
+		if answer := clocked.reverse(model.ComputeMarketStripe, refunded.Lot.MarketRef, false); !answer.Reversed || answer.RemovedNanoUsd != computeT3Usd(10) {
+			t.Fatalf("the refund: %+v", answer)
+		}
+		suspended := func() bool {
+			t.Helper()
+			suspended, err := controller.ComputeChargebackSuspended(clocked.env, t3.ctx, ledger.networkId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return suspended
+		}
+		if suspended() || ledger.account().State == model.ComputeAccountStateSuspended {
+			t.Fatalf("the refund suspended the network: %+v", ledger.account())
+		}
+		clocked.purchase(ledger.networkId, computeT3Usd(20), nil)
+		promotion := clocked.promotion(ledger.networkId, computeT3Usd(3))
+		ledger.rebuildFromLedger()
+		ledger.release(ledger.admit(computeT3Usd(1)).OpKey)
+
+		answer := clocked.reverse(model.ComputeMarketStripe, refunded.Lot.MarketRef, true)
+		if answer.Reversed || answer.RemovedNanoUsd != 0 || answer.OwedNanoUsd != 0 || answer.LapsedNanoUsd != computeT3Usd(3) || clocked.remaining(promotion.Lot.LotId) != 0 {
+			t.Fatalf("the chargeback after the refund: %+v", answer)
+		}
+		if account := ledger.account(); !suspended() || account.State != model.ComputeAccountStateSuspended || account.SettledNanoUsd != computeT3Usd(20) {
+			t.Fatalf("after the chargeback: %+v", account)
+		}
+	})
+}
+
 // A store's refund reverses its lot and suspends nothing; what the lot had paid for is drawn from the network's other
 // unreversed lot at once, so that lot's remaining says what the network has.
 func TestComputeStoreRefundReversesAndAnotherLotPays(t *testing.T) {

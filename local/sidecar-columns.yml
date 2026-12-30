@@ -1490,6 +1490,10 @@ tables:
     group: MG-C1
     columns:
       amount_nano_usd: compute-2
+      chargeback_review_ref: compute-2
+      chargeback_review_staff_id: compute-2
+      chargeback_review_time: compute-2
+      chargeback_time: compute-2
       create_time: compute-2
       expire_time: compute-2
       kind: compute-2

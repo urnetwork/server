@@ -114,9 +114,20 @@ func TestAbuseStaffActionRefusesBeforeRunning(t *testing.T) {
 	if _, err := AbuseStaffAction(ctx, reviewer, []byte(`{"kind":"everything"}`)); !errors.Is(err, ErrAbuseStaffKindUnknown) {
 		t.Errorf("an unknown kind: %v", err)
 	}
-	for _, kind := range []string{"lookup_case", "lookup_join", "action", "lift", "review", "decide_appeal", "clear_restore_flag"} {
+	// a names agent prepares a case about a name; a person decides it (DESIGN-NAMES.md, the names agent)
+	namesAgent := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleNamesAgent}}
+	agentKinds := []string{"names_queue", "names_case", "names_check", "names_ask", "names_message", "names_notice", "names_freeze", "names_hide"}
+	for _, kind := range slices.Concat([]string{"lookup_case", "lookup_join", "action", "lift", "review", "decide_appeal", "clear_restore_flag", "names_review", "names_review_claim", "names_decide"}, agentKinds) {
 		if _, err := AbuseStaffAction(ctx, engineer, []byte(`{"kind":"`+kind+`"}`)); !errors.Is(err, ErrAbuseStaffRoleRefused) {
 			t.Errorf("%s by an engineer: %v", kind, err)
+		}
+	}
+	for _, kind := range AbuseStaffKindNames() {
+		if slices.Contains(agentKinds, kind) {
+			continue
+		}
+		if _, err := AbuseStaffAction(ctx, namesAgent, []byte(`{"kind":"`+kind+`"}`)); !errors.Is(err, ErrAbuseStaffRoleRefused) {
+			t.Errorf("%s by the names agent: %v", kind, err)
 		}
 	}
 	legal := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleLegal}}
@@ -132,7 +143,7 @@ func TestAbuseStaffActionRefusesBeforeRunning(t *testing.T) {
 	if _, err := AbuseStaffAction(ctx, reviewer, []byte(`{"kind":"review","case_id":"`+server.NewId().String()+`","decision":"uphold"}`)); !errors.Is(err, ErrAbuseStaffRequestInvalid) {
 		t.Errorf("a review with no reasons: %v", err)
 	}
-	if names := AbuseStaffKindNames(); !slices.Equal(names, []string{"action", "clear_restore_flag", "close_legal_request", "compute_hold", "compute_resume", "compute_suspend", "decide_appeal", "file_legal_request", "file_notice", "legal_requests_overdue", "lift", "limit_tighten", "lookup_case", "lookup_join", "place_hold", "produce", "renew_hold", "report_csam", "review", "sign_production", "transparency_counts"}) {
+	if names := AbuseStaffKindNames(); !slices.Equal(names, []string{"action", "clear_restore_flag", "close_legal_request", "compute_hold", "compute_resume", "compute_suspend", "decide_appeal", "file_legal_request", "file_notice", "legal_requests_overdue", "lift", "limit_tighten", "lookup_case", "lookup_join", "names_ask", "names_case", "names_check", "names_decide", "names_freeze", "names_hide", "names_message", "names_notice", "names_queue", "names_review", "names_review_claim", "place_hold", "produce", "renew_hold", "report_csam", "review", "sign_production", "transparency_counts"}) {
 		t.Errorf("the table holds %v", names)
 	}
 }

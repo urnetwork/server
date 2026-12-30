@@ -44,6 +44,11 @@ func TestComputeAbuseCommandsBuildTheirBodies(t *testing.T) {
 			want: map[string]any{"kind": "compute_resume", "network_id": testAbuseKindNetworkId},
 		},
 		{
+			kind: controller.AbuseStaffKindComputeResume,
+			args: []string{testAbuseKindNetworkId, "--chargeback", "--review=case-17"},
+			want: map[string]any{"kind": "compute_resume", "network_id": testAbuseKindNetworkId, "chargeback": true, "review": "case-17"},
+		},
+		{
 			kind: controller.AbuseStaffKindComputeHold,
 			args: []string{testAbuseKindNetworkId},
 			want: map[string]any{"kind": "compute_hold", "network_id": testAbuseKindNetworkId},
@@ -85,6 +90,11 @@ func TestComputeAbuseCommandsRefuseWhatTheyCannotBuild(t *testing.T) {
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--review=case-17"}, wantCode: 2, want: "--review goes with --search"},
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--search"}, wantCode: 2, want: "--search takes --review"},
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--search", "--review=case-17"}, wantCode: 1, want: "waits for SRCH-M13-08's compute_search_flag: nothing was sent"},
+		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--chargeback"}, wantCode: 2, want: "--chargeback takes --review"},
+		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--chargeback", "--review= "}, wantCode: 2, want: "--chargeback takes --review"},
+		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--chargeback", "--search", "--review=case-17"}, wantCode: 2, want: "end one suspension each"},
+		{args: []string{"compute", "suspend", testAbuseKindNetworkId, "--reason=fraud", "--chargeback"}, wantCode: 2, want: "are resume's"},
+		{args: []string{"compute", "hold", testAbuseKindNetworkId, "--chargeback"}, wantCode: 2, want: "hold only reads"},
 		{args: []string{"compute", "resume", testAbuseKindNetworkId, "--fast"}, wantCode: 2, want: "flag provided but not defined"},
 		{args: []string{"compute", "hold"}, wantCode: 2, want: "takes one positional argument"},
 		{args: []string{"compute", "hold", testAbuseKindNetworkId, "--reason=spam"}, wantCode: 2, want: "hold only reads"},

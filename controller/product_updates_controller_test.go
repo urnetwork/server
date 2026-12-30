@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,7 +21,13 @@ const brevoProtocolFixtureApiKey = "fixture-brevo-api-key"
 // never resolve an operator's vault, even when an API key was already cached.
 func newBrevoProtocolTestServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
-	t.Setenv("WARP_VAULT_HOME", t.TempDir())
+	vaultHome := t.TempDir()
+	// the pepper is read once in a process: a test that makes a network beside this fixture may be
+	// the first to read it, and every later test keeps what it found
+	if err := os.WriteFile(filepath.Join(vaultHome, "password.yml"), []byte("password:\n  pepper: fixture-pepper\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WARP_VAULT_HOME", vaultHome)
 	previousBaseUrl := brevoApiBaseUrl
 	previousApiKey := brevoApiKey
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

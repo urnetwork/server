@@ -920,6 +920,35 @@ func TestTeamRefundReversesItsComputeCredit(t *testing.T) {
 	})
 }
 
+// A Team refunded so isn't suspended for a review: compute credit it gets later can be used at once.
+func TestTeamRefundLeavesLaterComputeCreditUsable(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		const chargeId = "ch_compute_refund_later"
+		team := newTestTeamComputeInvoice(t, env, chargeId)
+		deliverTestTeamReversal(t, team.testPaidSeats, "refund.created", map[string]any{
+			"id": "re_compute_refund_later", "object": "refund", "charge": chargeId, "payment_intent": team.intentId, "amount": 1500, "status": "succeeded",
+		})
+		team.requireEnded(t, false)
+		market := team.market
+		computeEnv := market.instance.deps.Env()
+		suspended, err := sidecarcontroller.ComputeChargebackSuspended(computeEnv, market.ctx, team.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, suspended, false)
+		credited, err := sidecarcontroller.ComputeCreditLot(computeEnv, market.ctx, market.instance.deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
+			NetworkId: team.networkId, Kind: sidecarmodel.ComputeLotKindPurchase, Market: sidecarmodel.ComputeMarketStripe,
+			MarketRef: "pi_compute_refund_later", AmountNanoUsd: 25 * sidecarmodel.ComputeCreditNanoUsd,
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, credited.Credited, true)
+		connect.AssertEqual(t, market.balance(), 25*sidecarmodel.ComputeCreditNanoUsd)
+		state, err := sidecarcontroller.ComputeAccountStateOf(computeEnv, market.ctx, team.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, state, sidecarmodel.ComputeAccountStateActive)
+	})
+}
+
 // The same refund with no event at all: the reconciliation ends the seats and the credit once its run is over.
 func TestTeamComputeCreditRefundFoundByTheReconciliation(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
