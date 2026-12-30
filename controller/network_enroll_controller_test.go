@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -212,14 +213,32 @@ func TestEnrollMintsTheKeysCreatorsSidecarClient(t *testing.T) {
 }
 
 // A tagged key's client has no owner and the key's creator sponsors it; before the network's base 1 a
-// tagged or ephemeral key answers no_genesis, spending nothing, and with no log at hand 503.
+// tagged or ephemeral key answers no_genesis, spending nothing, and with no log at hand 503. So in a network
+// whose log api holds, one on a compute plan here: a network that keeps its own storage keeps its log too, and
+// its enrollment waits for no log of api's (§7.9's local row; the T3 test of Community in api).
 func TestEnrollTaggedKeyWaitsForTheGenesis(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newEnrollFixture(t, true)
 		bearer, authKeyId := self.authKey(t, &model.CreateAuthKeyArgs{Tags: []string{"0123456789abcdef0123456789abcdef"}})
 		args := &model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: newEnrollClientKey(t), DeviceSpec: "test"}
+		start := server.NowUtc().Add(-time.Hour)
+		model.AddTransferBalance(self.ctx, &model.TransferBalance{
+			NetworkId: self.networkId, StartTime: start, EndTime: start.AddDate(0, 6, 0),
+			StartBalanceByteCount: 1024, BalanceByteCount: 1024, Pro: true,
+		})
+		model.Testing_SetNetworkComputePlan(self.ctx, self.networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, start)
+		if model.NetworkKeepsOwnStorageFresh(self.ctx, self.networkId) {
+			t.Fatal("the network on a compute plan keeps its own storage")
+		}
 
+		// whether api holds the network's log can't be read
 		_, err := self.enroll(args)
+		requireEnrollRefusal(t, err, http.StatusServiceUnavailable, model.NetworkEnrollCodeUnavailable)
+		// api holds it, and its base 1 can't be read
+		t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return true, nil
+		}))
+		_, err = self.enroll(args)
 		requireEnrollRefusal(t, err, http.StatusServiceUnavailable, model.NetworkEnrollCodeUnavailable)
 		hasGenesis := false
 		t.Cleanup(model.Testing_SetNetworkEnrollHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
