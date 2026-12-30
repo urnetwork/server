@@ -49,8 +49,9 @@ func TestAnEndedMembershipEndsItsApplications(t *testing.T) {
 		held := func(networkId server.Id, userId server.Id) int {
 			return len(ListOauthApplications(ctx, networkId, []server.Id{userId}, server.NowUtc()))
 		}
-		ended := func(networkId server.Id, userId server.Id) bool {
-			ended, err := OauthApplicationEnded(ctx, networkId, userId, testOauthApplicationClientId, server.NowUtc())
+		// of a token from before the end, whose mark holds whole seconds: one issued after it may well stand
+		ended := func(networkId server.Id, userId server.Id, issueTime time.Time) bool {
+			ended, err := OauthApplicationEnded(ctx, networkId, userId, testOauthApplicationClientId, issueTime)
 			connect.AssertEqual(t, err, nil)
 			return ended
 		}
@@ -68,6 +69,7 @@ func TestAnEndedMembershipEndsItsApplications(t *testing.T) {
 		connect.AssertEqual(t, testOauthApproverStands(ctx, network.networkId, memberUserId), false)
 
 		testLeaveJoin(t, ctx, network.networkId, "apps-revoke-owner", NetworkMemberRoleOwner)
+		issueTime := server.NowUtc()
 		server.Tx(ctx, func(tx server.PgTx) {
 			memberId := network.userId
 			server.Raise(removeConfigMemberInTx(ctx, tx, network.networkId, network.userId, server.NowUtc(), &AdminEvent{
@@ -80,17 +82,18 @@ func TestAnEndedMembershipEndsItsApplications(t *testing.T) {
 			}))
 		})
 		connect.AssertEqual(t, held(network.networkId, network.userId), 0)
-		connect.AssertEqual(t, ended(network.networkId, network.userId), true)
+		connect.AssertEqual(t, ended(network.networkId, network.userId, issueTime), true)
 		connect.AssertEqual(t, testOauthApproverStands(ctx, network.networkId, network.userId), false)
 
 		deleted := newTestConvertNetwork(t, ctx, "apps-deleted")
 		deleted.convert(t, ctx, testNetworkTeams(server.NowUtc))
 		testHoldOauthApplication(ctx, deleted.networkId, deleted.userId)
+		issueTime = server.NowUtc()
 		if removed, _ := RemoveNetwork(ctx, deleted.networkId, nil); !removed {
 			t.Fatal("the team was not deleted")
 		}
 		connect.AssertEqual(t, held(deleted.networkId, deleted.userId), 0)
-		connect.AssertEqual(t, ended(deleted.networkId, deleted.userId), true)
+		connect.AssertEqual(t, ended(deleted.networkId, deleted.userId, issueTime), true)
 	})
 }
 
