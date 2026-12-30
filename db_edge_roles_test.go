@@ -177,6 +177,7 @@ var edgeRoleSmtpedge = &edgeRoleBlock{
 		"GetSmtpGateFactsWithSettings":    "GetSmtpGateFactsWithSettings",
 		"getNetworkLabelInTx":             "GetSmtpGateFactsWithSettings",
 		"getNetworkLiveAliasesInTx":       "GetSmtpGateFactsWithSettings",
+		"networkNameNoMailInTx":           "GetSmtpGateFactsWithSettings, for each live alias",
 		"GetNetworkVerifiedDomains":       "GetSmtpGateFactsWithSettings",
 		"getDnsCustomHostRowsInTx":        "GetSmtpGateFactsWithSettings with strict_envelope on, DnsStrictMxHostRows' where clause",
 		"loadNetworkTierOnlyAtWithConn":   "the abuse gate's load, for a network that may read trusted: whether it is a Team, and never its seats",
@@ -1298,8 +1299,13 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 			},
 			`INSERT INTO dns_label (root, label, network_id, kind, state, state_time) VALUES
 				($1, 'live-alias', $2, $3, $4, $6), ($1, 'retired-alias', $2, $3, $5, $6),
-				($1, 'other-alias', $7, $3, $4, $6), ('other.example.', 'other-root', $2, $3, $4, $6)`: {
+				($1, 'other-alias', $7, $3, $4, $6), ('other.example.', 'other-root', $2, $3, $4, $6),
+				($1, 'taken-alias', $2, $3, $4, $6)`: {
 				edgeRoleRoot, networkId, model.DnsLabelKindAlias, model.DnsLabelStateLive, model.DnsLabelStateRetiring, now, server.NewId(),
+			},
+			// the network's own mail at one alias, and another network's at the other, whose name it may not send as
+			`INSERT INTO network_name_mail (root, alias, network_id, create_time) VALUES ($1, 'live-alias', $2, $4), ($1, 'taken-alias', $3, $4)`: {
+				edgeRoleRoot, networkId, server.NewId(), now,
 			},
 			`INSERT INTO mail_network (network_id, create_time) VALUES ($1, $2)`: {networkId, now},
 			`INSERT INTO network_domain (network_id, domain, challenge, verify_time) VALUES ($1, 'customer.example', 'challenge', $2)`: {
@@ -1462,6 +1468,10 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 				`DELETE FROM smtp_halt WHERE false`,
 				`UPDATE smtp_send SET result = result WHERE false`,
 				`DELETE FROM smtp_send WHERE false`,
+				// whose mail an alias is, is the platform's to keep
+				`INSERT INTO network_name_mail (root) SELECT root FROM network_name_mail WHERE false`,
+				`UPDATE network_name_mail SET network_id = network_id WHERE false`,
+				`DELETE FROM network_name_mail WHERE false`,
 				// the intake's tables
 				`SELECT 1 FROM smtp_complaint LIMIT 1`,
 				`SELECT 1 FROM smtp_dkim_key LIMIT 1`,
@@ -1473,6 +1483,7 @@ func TestEdgeRoleSmtpedgeRunsUnderItsGrants(t *testing.T) {
 				`SELECT network_name FROM network LIMIT 1`,
 				`SELECT challenge FROM network_domain LIMIT 1`,
 				`SELECT state_time FROM dns_label LIMIT 1`,
+				`SELECT create_time FROM network_name_mail LIMIT 1`,
 				// no table the block does not read
 				`SELECT 1 FROM network_user LIMIT 1`,
 				`SELECT 1 FROM mail_direct_mx LIMIT 1`,
