@@ -4,6 +4,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -999,8 +1000,8 @@ func TestClaimUnpublishedExtenderPublishesSkipsHeldAndStampedRows(t *testing.T) 
 		claimed := ClaimUnpublishedExtenderPublishes(ctx, 10)
 		connect.AssertEqual(t, len(claimed), 4)
 
-		MarkExtenderPublishPublished(ctx, all[0].PublishId)
-		MarkExtenderPublishPublished(ctx, all[1].PublishId)
+		stampTestExtenderPublish(ctx, all[0].PublishId)
+		stampTestExtenderPublish(ctx, all[1].PublishId)
 
 		claimed = ClaimUnpublishedExtenderPublishes(ctx, 10)
 		connect.AssertEqual(t, len(claimed), 2)
@@ -1147,7 +1148,7 @@ func TestGetActiveNetworkExtenderDnsAddressesMarksTheUnstable(t *testing.T) {
 			}
 			for _, publish := range Testing_GetNetworkExtenderPublishes(ctx) {
 				if publish.ExtenderId == extenderId && publish.Kind == NetworkExtenderPublishKindRevocation {
-					MarkExtenderPublishPublished(ctx, publish.PublishId)
+					stampTestExtenderPublish(ctx, publish.PublishId)
 				}
 			}
 		}
@@ -1308,10 +1309,77 @@ func TestRecordNetworkExtenderProbeResultIgnoresAnUnknownAddress(t *testing.T) {
 	})
 }
 
+// Stamps a queue row as delivered, with nothing published.
+func stampTestExtenderPublish(ctx context.Context, publishId server.Id) {
+	PublishExtenderPublish(ctx, publishId, func() error {
+		return nil
+	})
+}
+
+// A row is published by whoever gets its lock while it has no stamp: not while
+// another replica holds it, not after another stamped it, and again after a
+// publish that failed or a replica that died in it.
+func TestPublishExtenderPublishRunsForOneReplica(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		sign, _ := testRecordSigner()
+		ActivateNetworkExtender(
+			ctx,
+			testExtenderActivation([]byte("extender-public-key-once-000001"), 4, "192.0.2.54"),
+			sign,
+		)
+		publishId := Testing_GetNetworkExtenderPublishes(ctx)[0].PublishId
+		stamped := func() bool {
+			return Testing_GetNetworkExtenderPublishes(ctx)[0].PublishedTime != nil
+		}
+		publishCount := 0
+		publish := func() error {
+			publishCount += 1
+			return nil
+		}
+
+		Testing_HoldExtenderPublishLock(ctx, []server.Id{publishId}, func() {
+			if ran, err := PublishExtenderPublish(ctx, publishId, publish); ran || err != nil {
+				t.Fatalf("a row that another replica holds: ran = %t, err = %v", ran, err)
+			}
+		})
+
+		errPublish := errors.New("the topic is away")
+		if ran, err := PublishExtenderPublish(ctx, publishId, func() error { return errPublish }); !ran || err != errPublish {
+			t.Fatalf("a publish that fails: ran = %t, err = %v", ran, err)
+		}
+		if stamped() {
+			t.Fatal("a row whose publish failed is stamped")
+		}
+
+		if r := server.HandleError(func() {
+			PublishExtenderPublish(ctx, publishId, func() error { panic(errPublish) })
+		}); r == nil {
+			t.Fatal("a raise of the publish was swallowed")
+		}
+		if stamped() {
+			t.Fatal("a row whose replica died in the publish is stamped")
+		}
+
+		if ran, err := PublishExtenderPublish(ctx, publishId, publish); !ran || err != nil {
+			t.Fatalf("the next replica: ran = %t, err = %v", ran, err)
+		}
+		if !stamped() {
+			t.Fatal("a published row is not stamped")
+		}
+		if ran, err := PublishExtenderPublish(ctx, publishId, publish); ran || err != nil {
+			t.Fatalf("a stamped row: ran = %t, err = %v", ran, err)
+		}
+		if publishCount != 1 {
+			t.Fatalf("the row was published %d times, want once", publishCount)
+		}
+	})
+}
+
 // A redelivery after a crash between the publish and the stamp must not move
 // the stamp forward. The row is already delivered, and a second stamp would
 // record the retry rather than the delivery.
-func TestMarkExtenderPublishPublishedLeavesAStampedRowAlone(t *testing.T) {
+func TestPublishExtenderPublishLeavesAStampedRowAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		sign, _ := testRecordSigner()
@@ -1325,13 +1393,13 @@ func TestMarkExtenderPublishPublishedLeavesAStampedRowAlone(t *testing.T) {
 		connect.AssertEqual(t, len(publishes), 1)
 		publishId := publishes[0].PublishId
 
-		MarkExtenderPublishPublished(ctx, publishId)
+		stampTestExtenderPublish(ctx, publishId)
 		first := Testing_GetNetworkExtenderPublishes(ctx)[0].PublishedTime
 		if first == nil {
 			t.Fatal("the row was not stamped")
 		}
 
-		MarkExtenderPublishPublished(ctx, publishId)
+		stampTestExtenderPublish(ctx, publishId)
 		second := Testing_GetNetworkExtenderPublishes(ctx)[0].PublishedTime
 		if second == nil || !second.Equal(*first) {
 			t.Fatalf("the stamp moved from %s to %v", first, second)
