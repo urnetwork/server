@@ -260,6 +260,22 @@ type caseClose struct {
 // metrics are one too.
 var caseCloseRunning atomic.Pointer[caseClose]
 
+func init() {
+	// one a process, and so one a case where each has a process of its own
+	server.TestPgTemplateMake = func(work func()) { caseUntimed("the process's migrated template database", work) }
+	releaseKitMake = func(work func()) { caseUntimed("a release of ur in every package", work) }
+}
+
+// Runs work off the clock of the case that is running, where one is (sidecartest's CaseClose.Untimed): what the suite makes
+// for itself, and nothing that the product does.
+func caseUntimed(what string, work func()) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Untimed(what, work)
+		return
+	}
+	work()
+}
+
 // The metrics whose name says alarm, by name and labels, with their values.
 func caseAlarmMetrics() (map[string]float64, int, error) {
 	families, err := prometheus.DefaultGatherer.Gather()
@@ -324,7 +340,8 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
-	self.recordRun()
+	// the test binary and ur have 800 MB
+	self.Untimed("the digests of the programs it runs", self.recordRun)
 	previous := caseCloseRunning.Swap(self)
 	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self

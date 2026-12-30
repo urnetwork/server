@@ -122,6 +122,10 @@ type testPgDatabases struct {
 
 var processTestPgDatabases testPgDatabases
 
+// Makes the process's template, by running work once before it returns. A suite that times its cases sets it once, before
+// its first, and leaves the migrations that no case is about out of the time of the one that needs them first.
+var TestPgTemplateMake = func(work func()) { work() }
+
 // The template's migrations don't wait for the disk at each of their commits,
 // which takes most of their time. Only the template has this setting: a test's
 // database has the server's default, as commits that are not on disk yet
@@ -261,7 +265,7 @@ func (self *testPgDatabases) createMigrated(ctx context.Context, configuration *
 	self.connectWithLock(ctx, configuration, server)
 	for attempt := 0; ; attempt += 1 {
 		if self.template == nil || self.template.key != currentTestPgTemplateKey() {
-			self.makeTemplateWithLock(ctx, migrate)
+			TestPgTemplateMake(func() { self.makeTemplateWithLock(ctx, migrate) })
 		}
 		err := self.createWithLock(ctx, datname, self.template.datname, self.template.settings)
 		var pgErr *pgconn.PgError

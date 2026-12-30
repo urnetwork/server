@@ -33,11 +33,7 @@ const pairedProgramFiles = `{{$dir := .Dir}}{{with .Module}}{{if or .Main (and .
 func buildUserGatewayUr(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ur")
-	if closing := caseCloseRunning.Load(); closing != nil {
-		closing.Untimed("ur of the paired source", func() { makePairedUr(t, path) })
-	} else {
-		makePairedUr(t, path)
-	}
+	caseUntimed("ur of the paired source", func() { makePairedUr(t, path) })
 	return path
 }
 
