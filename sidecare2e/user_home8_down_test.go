@@ -494,6 +494,7 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		networkId := team.NetworkId
 		const bought = 20 * computeLedgerCredit
 		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		world.awaitCredited(ctx, networkId)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)

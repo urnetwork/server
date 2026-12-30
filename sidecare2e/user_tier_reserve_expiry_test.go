@@ -316,6 +316,7 @@ func TestE2eUserTier30(t *testing.T) {
 		const day = 24 * time.Hour
 		began := world.clock.Now()
 		world.purchase(ctx, samClient, 20)
+		world.awaitCredited(ctx, sam.NetworkId)
 		samDate := began.UTC().AddDate(1, 0, 0)
 		film, filmPath := world.content(tierReserveStored, 49_800_000), world.path(tierReserveStored, "films")
 		if printed, err := terminal.push(filmPath, film); err != nil {

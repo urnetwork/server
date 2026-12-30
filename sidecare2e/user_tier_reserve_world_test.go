@@ -110,6 +110,10 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		args.closing.join(settings)
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
 		settings.EvsUsageWindow = tierReserveUsageWindow
+		if settings.EvsUsage == nil {
+			// evs's lists, which a network's first credit has to reach before it stores anything (awaitCredited)
+			settings.EvsUsage = sidecart3.NewEvsUsageRecorder(nil)
+		}
 		configureComputeLedgerWorld(settings, "")
 	})
 	world := &tierReserveWorld{
@@ -141,6 +145,12 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		restoreIncluded()
 	}
 	return world
+}
+
+// Waits until evs has read that the network's credit pays for what it stores (worldAwaitCredited).
+func (self *tierReserveWorld) awaitCredited(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	worldAwaitCredited(ctx, self.t, self.evsUsage, networkId)
 }
 
 // Ends what stands beside the ledger's world.
