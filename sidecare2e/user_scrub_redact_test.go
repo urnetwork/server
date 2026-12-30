@@ -35,15 +35,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// SCRUB-10 has the phone and ur.io follow one redaction.
-func TestE2eUserScrub10(t *testing.T) {
-	t.Skip("SCRUB-10 requires a redaction on ur.io: the sdk's SidecarRedactions is not in the js build and the site has no run view that redacts " +
-		"(DESIGN-COMPUTE 37.11 and 37.12); TestE2eUserScrub10Phone holds the phone's half")
-}
-
-// The phone's half of the case: Dana selects a key no rule finds, the sheet counts its places before she says yes, the
-// app draws what it holds again with the marker, and a later result reaches the model and the app as the marker. Once
-// her laptop has confirmed, neither device's copy of her record holds the key.
+// The phone's half of SCRUB-10; the phone and ur.io together are TestE2eUserScrub10 (user_scrub_redact_page_test.go).
+// Dana selects a key no rule finds, the sheet counts its places before she says yes, the app draws what it holds again
+// with the marker, and a later result reaches the model and the app as the marker. Once her laptop has confirmed,
+// neither device's copy of her record holds the key.
 func TestE2eUserScrub10Phone(t *testing.T) {
 	stock := readUserHumanStock(t, "SCRUB-10")
 	t.Cleanup(func() { stock.report(t) })
