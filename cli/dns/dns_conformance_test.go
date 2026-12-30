@@ -30,6 +30,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The lowest port the conformance tools bind on loopback: above every port the private stack and production's data
@@ -80,7 +81,10 @@ func dnsConformanceListen(t testing.TB) (net.Listener, net.PacketConn, int) {
 // The T3 stack with a network, its first edge also serving 127.0.0.1 at a port of its own.
 func newDnsConformance(t testing.TB, ctx context.Context) *dnsConformance {
 	t.Helper()
-	stack := newDnsT3(t, ctx, nil)
+	// a validator outside this process holds the signatures to the host's clock, so the stack's starts at it
+	netSettings := sidecartest.DefaultNetSettings()
+	netSettings.ClockStart = time.Now().UTC().Truncate(time.Second)
+	stack := newDnsT3On(t, ctx, netSettings, nil)
 	_, apex := stack.network(t, ctx, "")
 	stack.awaitLatest(t, ctx)
 	edge := stack.harness.Edge(stack.settings.Ns[0])

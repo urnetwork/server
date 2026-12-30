@@ -67,6 +67,12 @@ func newDnsT3Root() string {
 // Starts the stack for one test. change, when set, adjusts the harness's settings before it starts.
 func newDnsT3(t testing.TB, ctx context.Context, change func(settings *sidecartest.DnsHarnessSettings)) *dnsT3 {
 	t.Helper()
+	return newDnsT3On(t, ctx, sidecartest.DefaultNetSettings(), change)
+}
+
+// As newDnsT3, on a net of netSettings.
+func newDnsT3On(t testing.TB, ctx context.Context, netSettings *sidecartest.NetSettings, change func(settings *sidecartest.DnsHarnessSettings)) *dnsT3 {
+	t.Helper()
 	// the store's raise wakes the block's holds through keyspace events
 	server.Testing_EnableKeyspaceNotifications(ctx)
 	directory := t.TempDir()
@@ -86,7 +92,7 @@ func newDnsT3(t testing.TB, ctx context.Context, change func(settings *sidecarte
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	net := sidecartest.NewNet(t.Context(), nil)
+	net := sidecartest.NewNet(t.Context(), netSettings)
 	t.Cleanup(net.Close)
 	harnessSettings.Directory = directory
 	harnessSettings.Store = store
