@@ -971,11 +971,55 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 	}
 }
 
-// The desktop answers nothing of another member's: its harness is in none of the member's lists, and the member neither
-// manages it nor attaches to its run, by their exact ids.
+// On his computer, which runs ur daemon with no app's replica, another member gets nothing of Dana's desktop the way that her
+// yes opens there (owner decision 1718): ur harness ls lists nothing of hers, and by the daemon's own methods each of refs,
+// her sessions, tells him nothing, takes no task and is not stopped.
+func refuseUserBot5Daemon(ctx context.Context, t testing.TB, member *sidecar.Sidecar, methods []*sidecar.DaemonMethod, refs []sidecar.TeamAgentRef, when string) {
+	t.Helper()
+	if member.MemberReplica() != nil {
+		t.Fatalf("%s another member's computer has an app's replica", when)
+	}
+	list, err := member.DaemonHarnessSnapshot(ctx, "", false)
+	if err != nil || len(list.Harnesses) != 0 {
+		t.Fatalf("%s another member's computer lists Dana's desktop: %+v, %v", when, list, err)
+	}
+	call := func(name string, params any) (any, error) {
+		t.Helper()
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range methods {
+			if method.Name == name {
+				return method.Handler(ctx, &sidecar.DaemonCall{Hello: &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl, PeerPid: int64(os.Getpid())},
+					NetworkId: member.Identity().NetworkId, Sidecar: member, Params: encoded, Confirmed: true})
+			}
+		}
+		t.Fatalf("the daemon has no %s", name)
+		return nil, nil
+	}
+	for _, ref := range refs {
+		answer, err := call(sidecar.DaemonMethodTeamAgentUse, &sidecar.DaemonTeamAgentParams{Ref: &ref})
+		if use, ok := answer.(*sidecar.TeamAgentUse); err != nil || !ok || use.Work != sidecar.TeamAgentOver || use.CanSend || use.CanStop || use.Answer != nil {
+			t.Fatalf("%s another member's computer reads Dana's session %s as %+v, %v", when, ref, answer, err)
+		}
+		if _, err := call(sidecar.DaemonMethodTeamAgentTask, &sidecar.DaemonTeamAgentTaskParams{Ref: ref, TaskId: sidecar.NewId(), Text: "Write a note."}); !errors.Is(err, sidecar.ErrTeamAgentGone) {
+			t.Fatalf("%s another member's computer gave Dana's session %s a task: %v", when, ref, err)
+		}
+		if _, err := call(sidecar.DaemonMethodTeamAgentStop, &sidecar.DaemonTeamAgentParams{Ref: &ref}); !errors.Is(err, sidecar.ErrTeamAgentGone) {
+			t.Fatalf("%s another member's computer stopped Dana's session %s: %v", when, ref, err)
+		}
+	}
+}
+
+// The desktop answers nothing of another member's app: its harness is in none of the member's lists, and the member neither
+// manages it nor attaches to its run, by their exact ids. A device with no replica of an app is refused both before it
+// asks anybody, so what Dana allows is proven with one alone.
 func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sidecar, harness string, runId sidecar.Id, when string) {
 	t.Helper()
-	// his computer has no app's replica: its daemon lists what ur harness ls shows
+	if member.MemberReplica() == nil {
+		t.Fatalf("%s another member's device has no app's replica, so its refusals prove nothing", when)
+	}
 	list, err := member.DaemonHarnessSnapshot(ctx, "", false)
 	if err != nil || len(list.Harnesses) != 0 {
 		t.Fatalf("%s another member's device lists Dana's desktop: %+v, %v", when, list, err)
@@ -1187,7 +1231,13 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if err != nil || !acl.HasDocument() {
 			t.Fatalf("the Team has no document of its own: %v", err)
 		}
-		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "under the Team's first document")
+		hosted := func() []sidecar.DaemonNetwork {
+			return []sidecar.DaemonNetwork{{NetworkId: ben.Identity().NetworkId, Sidecar: ben}}
+		}
+		methods := append(userCacheRunHarnessMethods(ben), sidecar.DaemonTeamAgentsMethods(hosted)...)
+		ref := sidecar.TeamAgentRef{DeviceId: link.desktopId, AgentId: agent.Id()}
+		refs := []sidecar.TeamAgentRef{ref, {DeviceId: link.desktopId, AgentId: unshown.Id()}}
+		refuseUserBot5Daemon(ctx, t, ben, methods, refs, "under the Team's first document")
 		session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId)
 		if err != nil {
 			t.Fatalf("a Team's document that says nothing of attaching took Dana's phone from her desktop: %v", err)
@@ -1209,16 +1259,12 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatalf("save the Team's rule for managing a device's agents: %v", err)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
-		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Ben asks")
+		refuseUserBot5Daemon(ctx, t, ben, methods, refs, "before Ben asks")
 		if session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
 			session.Close()
 			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
 		}
 		// nobody asks for all of a person's device, at the terminal or in the app, and nothing is filed for it
-		hosted := func() []sidecar.DaemonNetwork {
-			return []sidecar.DaemonNetwork{{NetworkId: ben.Identity().NetworkId, Sidecar: ben}}
-		}
-		methods := append(userCacheRunHarnessMethods(ben), sidecar.DaemonTeamAgentsMethods(hosted)...)
 		ur := newUserModelPolicyCli(t, ctx, executable, ben, methods...)
 		whole := []string{"harness", "request", "--device=" + link.desktopId.String()}
 		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, whole...)); err == nil {
@@ -1245,7 +1291,6 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if list, err := typeUserBot5Ur(ctx, t, ur, "agents", "team"); err != nil || !strings.Contains(list, "nobody shares a session yet") {
 			t.Fatalf("Ben's terminal shows sessions that Dana did not: %v\n%s", err, list)
 		}
-		ref := sidecar.TeamAgentRef{DeviceId: link.desktopId, AgentId: agent.Id()}
 		if err := core.ShowTeamAgent(ctx, &sidecar.TeamAgentShowArgs{AgentId: agent.Id(), Shown: true, Confirmed: true}); err != nil {
 			t.Fatalf("show the team one of Dana's sessions: %v", err)
 		}
@@ -1255,7 +1300,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		phoneDirectory, _ := openUserTeam6Phone(ctx, t, phone.app)
 		awaitUserBot5Shown(ctx, t, phone.app.Core(), phoneDirectory, ref)
 		awaitUserBot5Shown(ctx, t, ben, benDirectory, ref)
-		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "once Dana shows a session")
+		refuseUserBot5Daemon(ctx, t, ben, methods, refs, "once Dana shows a session")
 
 		// Ben asks from his own terminal, and only there
 		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, "agents", "ask", ref.String())); err == nil {
@@ -1288,7 +1333,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			if err := desktopRecord.Flush(ctx); err != nil {
 				t.Fatal(err)
 			}
-			refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Dana answers")
+			refuseUserBot5Daemon(ctx, t, ben, methods, refs, "before Dana answers")
 			if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "team"); err != nil ||
 				!strings.Contains(said, "you asked to see whether it's working: waiting for an answer until ") || strings.Contains(said, "you may ") {
 				t.Fatalf("Ben's terminal shows his request as: %v\n%s", err, said)
@@ -1332,7 +1377,8 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 
-		// Ben sees whether that session works, and nothing more
+		// Ben sees whether that session works, and nothing more: at his terminal, on a computer that runs ur daemon alone,
+		// which asks for no unlock (owner decision 1718)
 		if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "team"); err != nil || !strings.Contains(said, userBot5AgentName) ||
 			!strings.Contains(said, ref.String()) || !strings.Contains(said, "you may see whether it's working, until ") ||
 			!strings.Contains(said, "; it waits for a task") || strings.Contains(said, userBot5UnshownName) || strings.Contains(said, unshown.Id().String()) {
@@ -1342,6 +1388,10 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			!strings.Contains(said, "you can only see whether it's working") {
 			t.Fatalf("Ben gave a session a task that he may only look at: %v\n%s", err, said)
 		}
+		refuseUserBot5Daemon(ctx, t, ben, methods, refs[1:], "with Dana's approval for the other session")
+
+		// from here on Ben's computer holds what an app with its own core does. Not earlier: his terminal's way must not need it
+		leaveApp := ben.UseMemberReplicaForTest(t)
 		view, err := ben.OpenHarnessManagement(ctx, phoneView.harness)
 		if err != nil {
 			t.Fatalf("look at Dana's session with her approval: %v", err)
@@ -1388,7 +1438,10 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatalf("the view Ben had open still answers: %+v", agents)
 		}
 		view.Close()
+		// the Team's rule lets Ben ask, as it did before Dana's yes, and nothing else tells his app from the one that got in
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "after Dana took it back")
+		leaveApp()
+		refuseUserBot5Daemon(ctx, t, ben, methods, refs, "after Dana took it back")
 		if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "use", ref.String()); err == nil || !strings.Contains(said, "you have no access to "+userBot5AgentName) {
 			t.Fatalf("Ben's terminal shows what Dana took back as: %v\n%s", err, said)
 		}
