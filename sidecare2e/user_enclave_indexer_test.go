@@ -653,8 +653,8 @@ func searchUserEnc4(ctx context.Context, client *sidecar.MailClient, word string
 
 // The planned case, which waits for what no release has. TestE2eUserEnc4Indexer runs all else of it.
 func TestE2eUserEnc4(t *testing.T) {
-	t.Skip("not run: a policy cannot name an enclave by its tag, and no second provider, persistent volume or balance countdown exists " +
-		"to move, roll back or run out. TestE2eUserEnc4Indexer runs all else of the case")
+	t.Skip("not run: the broker rents from one enclave provider, no offer of it says that a volume outlives a restart, and no app counts down a " +
+		"balance, so nothing can move, roll back or run out. TestE2eUserEnc4Indexer runs all else of the case")
 }
 
 // Ana gives the studio an indexer that receives with every computer off. Cleo lets it read her mailbox and finds an old
