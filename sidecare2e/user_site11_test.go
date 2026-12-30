@@ -36,6 +36,7 @@ const (
 	userSite11KeyName  = "Laptop"
 	userSite11NewEmail = "dana.next@sidecar-fixture.test"
 	// what the page's buttons and fields are called
+	userSite11WebApp      = "Use the web app"
 	userSite11MakeKey     = "Create API key"
 	userSite11ChangeEmail = "Change email"
 	userSite11SendCodes   = "Send codes"
@@ -276,7 +277,14 @@ func TestE2eUserSite11(t *testing.T) {
 	closing := newCaseClose(t, "SITE-11", nil)
 	closing.leaveOut("nothing here is bought, and no file is written", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the Team's own log ends with the Team", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case counts the keys, the mails with codes and the Team's end after each act that could make them", sidecartest.CaseCheckOnce)
+	closing.settings.Privacy.NoCanaryReason = "all that Dana types is the API's own to read; the case looks through what her browser keeps instead"
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		// the site's plans and the app's ask for both prices, each time that the page is loaded
+		if err := closing.Surprises().Expect("the private environment has no price list, so api offers no plan for sale", sidecartest.CaseSurpriseError,
+			`\[sub\]refusing to quote (monthly|yearly): no price is configured`, 0, 64); err != nil {
+			t.Fatal(err)
+		}
 		worldSettings := DefaultWorldSettings()
 		worldSettings.CaseClose = closing
 		ruleTime := server.NowUtc().Add(-time.Hour)
@@ -359,6 +367,8 @@ func TestE2eUserSite11(t *testing.T) {
 		site.files["/wasm/sdk.wasm"], site.files["/wasm/wasm_exec.js"] = readUserSite11Sdk(ctx, t, program)
 		page := openUserSite11Page(t, site, wire, kept)
 		page.open("/app")
+		// Linux's app is offered first, and Dana stays with the web app
+		page.person("press", nil, userSite11WebApp)
 		for _, path := range []string{"/app/account", "/app/account/sessions", "/app/account/settings", "/app/account/profile", "/app/account/api-keys"} {
 			page.person("go", nil, path)
 			page.reads(`[data-acceptance="app-main"]`, "")

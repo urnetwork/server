@@ -25,13 +25,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The ur of Dana's computers in the cases that build a Go app.
@@ -126,6 +129,8 @@ func TestE2eUserWasm1(t *testing.T) {
 			t.Fatalf("the visitor's note wasn't saved: %d %s\n%s", answer.Status, answer.Body, terminal.screen())
 		}
 		visitor.reads(ctx, t, note, world.Laptop)
+		world.closing.Screens().Showed(visitor.network.name, "the note", note)
+		world.closing.Screens().Says(visitor.network.name, "the note", note)
 
 		desktop := world.AddNative(ctx, t, "desktop")
 		world.closing.joined(world, desktop)
@@ -138,6 +143,7 @@ func TestE2eUserWasm1(t *testing.T) {
 		if _, err := terminal.End(); err == nil {
 			t.Fatal("ur go run ended well with the daemon that ran the Go app")
 		}
+		world.userGoAppLeft(ctx, t, world.Laptop)
 		if world.run.Chaos {
 			// the edge that carried the visitor and the storage of the note go too, and come back
 			for _, block := range []string{WorldBlockTlsedge, WorldBlockEvs} {
@@ -156,6 +162,7 @@ func TestE2eUserWasm1(t *testing.T) {
 		if output, err := desktop.run(ctx, "go", "stop", userWasm1Name); err != nil {
 			t.Fatalf("end the Go app on the desktop: %v\n%s", err, output)
 		}
+		world.userGoAppLeft(ctx, t, desktop)
 		world.namesNobody(ctx, t, site)
 	})
 }
@@ -188,6 +195,8 @@ func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git 
 	if err := json.Unmarshal([]byte(output), made); err != nil {
 		t.Fatalf("ur repo create answered %q: %v", output, err)
 	}
+	// the member's list of private names, which the laptop makes with the first repo of one
+	self.closing.statements = append(self.closing.statements, "repo_create(secret) by "+self.Laptop.Name, "repo_create by "+self.Laptop.Name)
 	repoId, err := sdk.ParseId(made.RepoId.String())
 	if err != nil {
 		t.Fatal(err)
@@ -254,6 +263,7 @@ func (self *userWeb1World) runUserWasm1(ctx context.Context, t testing.TB, termi
 	if err != nil || !strings.HasPrefix(published.Host, userWasm1Name+".") || !strings.HasSuffix(published.Host, "."+self.World.HostsSettings().TlsEdgeRoot) {
 		t.Fatalf("the Go app was published at %q (%v)", origin, err)
 	}
+	self.userGoAppJoined(ctx, t, self.Laptop)
 	self.closing.published(self.Laptop.Name)
 	return &userWeb1Site{native: self.Laptop, host: userWasm1Name, port: 443, serverName: published.Host, origin: origin, words: terminal.screen()}
 }
@@ -298,7 +308,76 @@ func (self *userWeb1World) keepUserWasm1On(ctx context.Context, t testing.TB, si
 	}); err != nil {
 		t.Fatalf("%v\n%s", err, native.recentLogs())
 	}
+	self.userGoAppJoined(ctx, t, native)
 	self.closing.published(native.Name)
+}
+
+// The Go app that runs on native is a sidecar of its own in Dana's network (DESIGN-COMPUTE.md §58.6): native signed a key for
+// it, let it into its repo, and it joined by that key. The close knows it by its computer's name from here on.
+func (self *userWeb1World) userGoAppJoined(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	phone := self.Phone.app.Core()
+	client := phone.ConfigFollower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	known := []sidecar.Id{phone.Identity().SidecarId, self.Laptop.Binding.SidecarId, self.Owner.Sidecar().Identity().SidecarId}
+	joined := []sidecar.Id{}
+	for _, id := range client.State().SidecarIds() {
+		if self.closing.deviceNames[id] == "" && !slices.Contains(known, id) {
+			joined = append(joined, id)
+		}
+	}
+	if len(joined) != 1 {
+		t.Fatalf("the Go app on the %s joined as %v", native.Name, joined)
+	}
+	self.closing.deviceNames[joined[0]] = userGoAppOn(native)
+	self.closing.statements = append(self.closing.statements, "delegation by "+native.Name, "repo_grant by "+native.Name, "sidecar_admit by "+caseDelegationSigner)
+}
+
+// The end of the Go app on native ends its sidecar too, which says so itself. A device that had begun to talk to it hears
+// no more of it.
+func (self *userWeb1World) userGoAppLeft(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	client, name := self.Phone.app.Core().ConfigFollower().Client(), userGoAppOn(native)
+	sidecarId := sidecar.Id{}
+	if err := s5Wait(ctx, func() error {
+		if err := client.CatchUp(ctx); err != nil {
+			return err
+		}
+		for id, each := range self.closing.deviceNames {
+			if each != name {
+				continue
+			}
+			if client.State().SidecarRow(id).GetRevokedAt() == 0 {
+				return fmt.Errorf("%s is still in the network", name)
+			}
+			sidecarId = id
+			return nil
+		}
+		return fmt.Errorf("%s never joined", name)
+	}); err != nil {
+		t.Fatalf("%v\n%s", err, native.recentLogs())
+	}
+	self.closing.statements = append(self.closing.statements, "sidecar_revoke by "+name)
+	var clientId server.Id
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT client_id FROM sidecar_identity_binding WHERE sidecar_id = $1`, server.Id(sidecarId)).Scan(&clientId))
+	})
+	for _, end := range [][2]string{
+		{"a device was still opening a session with " + name, `\[tls\]` + caseRedisId + ` client c=false ` + clientId.String() + caseHandshakeUnanswered},
+		{"a device still had something to send " + name, `\[s\]` + caseRedisId + `->\[\]\.\.\.` + clientId.String() + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		// the phone, the first device and the other computer, at most twice each
+		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 6); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What the close calls the sidecar of the Go app on native.
+func userGoAppOn(native *userVariantNative) string {
+	return "the Go app on the " + native.Name
 }
 
 // A visitor of the Go app at a real browser, whose connections the case holds to what the edge carried.

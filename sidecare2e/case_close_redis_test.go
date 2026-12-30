@@ -107,7 +107,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`\{(?s:.{16,256})\}s2_sk_(sid|cs)|\{`+caseRedisId+`\}s2_(ct_(sk|sid)|c_(hops|eid))|\{`+caseRedisId+`\.`+caseRedisId+`\}s2_pk`)
 	earlier("model/stream_authorization_model.go: whom a stream's connections may carry, by its id: its participants, their binding "+
 		"and the fence that ends it", `\{sa_`+caseRedisId+`\}[bpr]`)
-	// the platform's main has each of these three and none of Sidecar
+	// the platform's main has each of these and none of Sidecar
 	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
 		`http_idempotency:\{`+caseRedisHash+`\}`)
 	earlier("model/auth_verify_code_limit.go: the wrong codes of a sign-up, an address and a network, by id and hash",
@@ -116,6 +116,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`\{acdom_[0-9a-f]{32}\}w[0-9]+_[0-9]+`)
 	earlier("ip_ratelimit.go: the calls of an address, by its keyed hash, to the routes of one limit in a window",
 		`\{ratelimit_[a-z_]+_`+caseRedisHash+`\}[a-z_]+_[0-9]+`)
+	earlier("model/account_code.go: the codes that an account waits for to change its email address or remove its payout wallet, by "+
+		"their digests, with the addresses, until the request ends", `\{account_code:[a-z_]+:`+caseRedisId+`\}request`)
 	earlier("model/network_client_location_model.go: the list of every provider location, which each search begins with", `\{cl\}i`)
 	earlier("oauth/code_replay.go and oauth/refresh_replay.go: the sealed answer of a code's or a refresh token's exchange, for a resend, "+
 		"by a digest", `oauth_(code|refresh)_replay:\{`+caseRedisHash+`\}`)
