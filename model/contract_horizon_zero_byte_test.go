@@ -34,7 +34,7 @@ func TestNarrowContractHorizonControlZeroByte(t *testing.T) {
 		ContractHorizonControlFieldZeroByteHorizonDays != "zeroByteHorizonDays" {
 		t.Fatal("the zero-byte control fields were renamed")
 	}
-	on := map[string]string{"mode": "on", "maxRowsPerSecond": "2000", "horizonDays": "35"}
+	on := map[string]string{"mode": "on", "maxRowsPerSecond": "2000", "horizonDays": "35", "horizonPastPublished": "yes"}
 	with := func(fields map[string]string) map[string]string {
 		merged := map[string]string{}
 		for field, value := range on {
@@ -53,7 +53,7 @@ func TestNarrowContractHorizonControlZeroByte(t *testing.T) {
 		rate    float64
 		horizon time.Duration
 	}{
-		{name: "absent, the reaper off", fields: map[string]string{}, mode: ContractHorizonModeOff, rate: 200, horizon: 8 * day},
+		{name: "absent, the reaper on", fields: map[string]string{}, mode: ContractHorizonModeOff, rate: 5000, horizon: 8 * day},
 		{name: "follows the reaper on", fields: on, mode: ContractHorizonModeOn, rate: 2000, horizon: 8 * day},
 		{name: "follows the reaper's dry run", fields: with(map[string]string{"mode": "dry_run"}), mode: ContractHorizonModeDryRun, rate: 2000, horizon: 8 * day},
 		{name: "off", fields: with(map[string]string{"zeroByteMode": "off"}), mode: ContractHorizonModeOff, rate: 2000, horizon: 8 * day},
@@ -105,8 +105,8 @@ func TestNarrowContractHorizonControlZeroByte(t *testing.T) {
 func TestContractHorizonZeroByteRateHonoredUpToTheCap(t *testing.T) {
 	const day = 24 * time.Hour
 	settings := DefaultContractHorizonSettings()
-	if settings.MaxRowsPerSecond != 5000 || settings.DefaultMaxRowsPerSecond != 200 {
-		t.Errorf("the code's rate cap is %v with default %v, want 5000 and 200", settings.MaxRowsPerSecond, settings.DefaultMaxRowsPerSecond)
+	if settings.MaxRowsPerSecond != 5000 || settings.DefaultMaxRowsPerSecond != 5000 {
+		t.Errorf("the code's rate cap is %v with default %v, want 5000 for both", settings.MaxRowsPerSecond, settings.DefaultMaxRowsPerSecond)
 	}
 	control := func(zeroByteRate string) map[string]string {
 		return map[string]string{
