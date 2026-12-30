@@ -150,7 +150,7 @@ func TestE2eTerminalDevicePage(t *testing.T) {
 		}
 		network := &WorldNetwork{T3Network: account}
 		terminal := newUserTerminalOn(t, ctx, world, network, startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil), "")
-		t.Cleanup(terminal.ur.close)
+		userVariantCleanup(t, terminal.ur.close)
 		page := startUserDevicePage(t, ctx, world, network)
 
 		if !terminal.step(t, ctx, "say no", func(t testing.TB, ctx context.Context) {
