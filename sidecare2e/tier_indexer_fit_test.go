@@ -205,10 +205,14 @@ func runTierIndexer(t *testing.T, days, burst, hours int, between func(t testing
 	memory := startTierMemory(t)
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
-	// T3 keeps even the signed cache in process memory. The runtime gets a
-	// soft goal below the RSS limit so the native libraries have room too.
+	// Go's soft limit is the one ur sets for itself on cpu-1 (sidecar.SetEnclaveGoMemoryLimit), whose 2 GiB
+	// bootTierIndexer holds the shape to. As in ur there, the search cache is in the process's own memory.
 	previousLimit := debug.SetMemoryLimit(-1)
-	debug.SetMemoryLimit(min(previousLimit, 1408<<20))
+	limit := sidecar.DefaultEnclaveSettings().Memory.GoLimitByteCount(2 << 30)
+	if limit <= 0 {
+		t.Fatal("ur sets no limit for Go's memory on cpu-1")
+	}
+	debug.SetMemoryLimit(min(previousLimit, limit))
 	defer debug.SetMemoryLimit(previousLimit)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultMailConcurrencySettings()
