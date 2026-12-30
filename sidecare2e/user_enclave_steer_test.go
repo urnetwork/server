@@ -382,8 +382,10 @@ func TestE2eUserEnc2(t *testing.T) {
 		desk.script(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: next}, parDeskCall(t, "read", sidecar.AgentToolInbox, map[string]any{"thread": sent.Thread})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "read"}, launch("again", "checker", passMore)),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "again"}, parDeskCall(t, "wait", sidecar.HarnessToolAgentWait, map[string]any{"agent": "enclave:" + name + "/checker", "timeout_ms": 60_000})),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "wait"}, parDeskCall(t, "check", "ssh_exec",
+			// a start that takes longer than the foreground limit becomes a job, whose result then follows the next call's
+			parDeskCalls(&computetest.ScriptedMatch{AfterToolCallId: "again"}, parDeskCall(t, "wait", sidecar.HarnessToolAgentWait,
+				map[string]any{"agent": "enclave:" + name + "/checker", "timeout_ms": userToolTurnTimeout.Milliseconds()})),
+			parDeskCalls(&computetest.ScriptedMatch{AfterToolCallId: "wait"}, parDeskCall(t, "check", "ssh_exec",
 				map[string]any{"host": name, "command": "parsecheck", "timeout": 60})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "check"}, "It waits for you."),
 			parDeskText(&computetest.ScriptedMatch{UserText: "Your call check (ssh_exec) changed"}, stillAsked),
