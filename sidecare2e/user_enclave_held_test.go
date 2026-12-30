@@ -95,6 +95,9 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "note"}, written),
 		)...)
 		turn := desk.prompt(ctx, clerk, note)
+		if read := turn.call(t, "week"); read.failed || !strings.Contains(read.text, "hyssop canary") {
+			t.Fatalf("the desktop's run read Dana's week as %s", read.text)
+		}
 		if saved := turn.call(t, "note"); saved.failed || turn.answer != written || !clerk.Run().Tainted() {
 			t.Fatalf("the desktop's run wrote %s, then %q, untrusted %t", saved.text, turn.answer, clerk.Run().Tainted())
 		}
