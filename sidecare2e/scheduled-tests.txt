@@ -216,6 +216,7 @@ user stack hosted sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1Unverified tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb1Chromium tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWasm1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
 user stack hosted sidecare2e TestE2eUserTeam5AppAndTerminal tags=sidecar_native_s5

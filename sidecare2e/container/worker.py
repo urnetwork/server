@@ -37,6 +37,8 @@ MODEL_BUILD = HOST_TABLES / "native_model/build.sh"
 MODEL_ENVIRONMENT = "UR_SITE3_UR"
 MAIL_BUILD = HOST_TABLES / "terminalmail/build.sh"
 MAIL_ENVIRONMENT = "UR_S5_NATIVE_BINARY"
+GO_APPS_BUILD = HOST_TABLES / "go_apps/build.sh"
+GO_APPS_ENVIRONMENT = "UR_WASM1_UR"
 UNLOCK_ENVIRONMENT = "UR_E2E_UNLOCK_PASSWORD"
 DEFAULT_HOST_TABLE = "store5"
 HOST_TABLE_WORDS = "requires binaries built with a host table"  # what a test says that was built without one
@@ -125,6 +127,7 @@ NEED_VALUES = {
     "release-ur": r"[a-z0-9-]+",
     "model-ur": r"[a-z0-9-]+",
     "mail-ur": r"[a-z0-9-]+",
+    "go-ur": r"[a-z0-9-]+",
     "program": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "source": r"[a-z][a-z0-9_/.-]*(\*\.go)?",
     "site": r"[a-z][a-z0-9_/.-]*",
@@ -343,6 +346,10 @@ class Build:
         """The `ur` that asks a case's own DNS for its mail to the internet, as the script beside those settings builds it."""
         return self.scripted_command_line("mail-ur", MAIL_BUILD, table)
 
+    def go_apps_command_line(self, table):
+        """The `ur` that builds Go apps, with the compiler inside as a release has it."""
+        return self.scripted_command_line("go-ur", GO_APPS_BUILD, table)
+
     def scripted_command_line(self, kind, script, table):
         name = f"{kind}-{table}/ur"
         if name in self.compiled:
@@ -484,6 +491,11 @@ class Build:
             if need == "mail-ur":
                 built = self.mail_command_line(value)
                 self.manifest["inputs"].setdefault(name, {})[MAIL_ENVIRONMENT] = built
+                names.add(built["file"])
+                continue
+            if need == "go-ur":
+                built = self.go_apps_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})[GO_APPS_ENVIRONMENT] = built
                 names.add(built["file"])
                 continue
             if need == "unlock":

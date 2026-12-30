@@ -39,6 +39,7 @@ WEB-3	TestE2eUserWeb3	P0	-	hosted	-
 WEB-4	TestE2eUserWeb4	P1	-	hosted,store	-
 WEB-5	TestE2eUserWeb5	P1	-	hosted,store,island	-
 WEB-6	TestE2eUserWeb6	P1	-	hosted	a test domain
+WASM-1	TestE2eUserWasm1	P0	-	hosted	the phone apps
 MAIL-1	TestE2eUserMail1	P0	hosted	hosted,store	internet senders
 MAIL-2	TestE2eUserMail2	P0	-	hosted,store	-
 MAIL-3	TestE2eUserMail3	P1	-	hosted,store	-

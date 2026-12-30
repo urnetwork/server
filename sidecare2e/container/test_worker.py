@@ -145,6 +145,7 @@ class DriverTest(unittest.TestCase):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
         asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b", "mail-ur": r"\buserTerminalSettings\{[^}]*\binternet: true",
+                "go-ur": r"\buserGoCompilerEnv\b",
                 "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(|\.\./\.\./factury/", "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(scheduled_tests()):
@@ -162,6 +163,7 @@ class DriverTest(unittest.TestCase):
         diagnostic = {"UR_E2E_APPROVE_STACKS"}
         everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN, *diagnostic}
         built = {"release-ur": "UR_E2E_RELEASE_UR", "model-ur": worker.MODEL_ENVIRONMENT, "site": worker.SITE_ENVIRONMENT,
+                 "go-ur": worker.GO_APPS_ENVIRONMENT,
                  "unlock": worker.UNLOCK_ENVIRONMENT,
                  "lan-address": "UR_E2E_LAN_ADDRESS"}
         missing = []
@@ -638,6 +640,18 @@ class BuildTest(unittest.TestCase):
         self.assertIn(built["file"], self.build.shard_files([one]))
         # the go stand-in hands a case its own inputs over the names that every ur goes by
         self.assertIn(worker.MAIL_ENVIRONMENT, program("go").UR_VARIABLES)
+
+    def test_the_ur_that_has_the_compiler_is_named_to_the_cases_that_build_a_go_app(self):
+        name = "TestE2eUserWasm1"
+        self.assertIn(("go-ur", "store5", ""), worker.read_needs()[name])
+        self.build.needs[name] = [("host-table", "store5", ""), ("go-ur", "store5", "")]
+        script = self.folder / "build.sh"
+        script.write_text('cat "$3" > "$1/ur"\n', encoding="utf-8")
+        with mock.patch.object(worker, "GO_APPS_BUILD", script):
+            [one] = self.phases(name)
+        built = self.build.manifest["inputs"][name][worker.GO_APPS_ENVIRONMENT]
+        self.assertEqual({"file": "go-ur-store5/ur", "sha256": worker.sha256(self.folder / "binaries/go-ur-store5/ur")}, built)
+        self.assertIn(built["file"], self.build.shard_files([one]))
 
     def test_a_program_is_built_in_the_module_that_holds_it_and_named_to_its_case(self):
         nested = self.build.paths["sidecar"] / "smtpproof"
