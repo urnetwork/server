@@ -640,8 +640,10 @@ func (self *itBridgeLinkHost) NewBridgeLink(ctx context.Context, target connect.
 	if generation == nil {
 		return nil, errors.New("no client generation")
 	}
-	multiClientSettings := device.BridgeLinkMultiClientSettings(self.settings)
-	if err := device.CheckBridgeLinkMultiClientSettings(multiClientSettings, self.settings.LinkAllowDirect); err != nil {
+	// which stay on the relay where the network's direct_links is off, as cli's host asks
+	settings := device.BridgeLinkBuildSettings(ctx, self.settings)
+	multiClientSettings := device.BridgeLinkMultiClientSettings(settings)
+	if err := device.CheckBridgeLinkMultiClientSettings(multiClientSettings, settings.LinkAllowDirect); err != nil {
 		return nil, err
 	}
 	provideMode := protocol.ProvideMode_Network

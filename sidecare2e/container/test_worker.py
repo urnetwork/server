@@ -145,7 +145,7 @@ class DriverTest(unittest.TestCase):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
         asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b", "mail-ur": r"\buserTerminalSettings\{[^}]*\binternet: true",
-                "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(", "js-program": "requires a program built for a page",
+                "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(|\.\./\.\./factury/", "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(scheduled_tests()):
             source = suite.reach(name)
@@ -217,7 +217,7 @@ class DriverTest(unittest.TestCase):
     def test_the_receipt_holds_every_checkout_the_phases_read(self):
         """ur.io's scripts came from another branch than the test once, and nothing in the campaign's receipt said so."""
         needs = {"TestE2eOne": [("host-table", "store5", "")], "TestE2eSite": [("site", "mmm/site", "")],
-                 "TestE2eRelease": [("release-ur", "store5", "")]}
+                 "TestE2eRelease": [("release-ur", "store5", "")], "TestE2eText": [("source", "factury/release/text.json", "")]}
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory).resolve() / "mmm"
             checkout.mkdir()
@@ -225,6 +225,8 @@ class DriverTest(unittest.TestCase):
                 self.assertEqual({}, worker.served_checkouts([phase("TestE2eOne"), {"required": ["TestE2eSite"]}], needs))
                 for name in ("TestE2eSite", "TestE2eRelease"):
                     self.assertEqual({"mmm": checkout}, worker.served_checkouts([phase(name)], needs))
+                (checkout.parent / "factury").mkdir()
+                self.assertEqual({"factury": checkout.parent / "factury"}, worker.served_checkouts([phase("TestE2eText")], needs))
 
     def test_one_phase_takes_one_host_table(self):
         build = worker.Build.__new__(worker.Build)

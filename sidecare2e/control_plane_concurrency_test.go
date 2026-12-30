@@ -657,7 +657,7 @@ func (self *controlPlaneCase) admitTagged(ctx context.Context, network *WorldNet
 }
 
 // The enrollment refusals the design names (§7.8's enroll answer, owner decision 326): a spent one-use key, a tagged key
-// before the network's base 1, and a network outside preview_networks; each enrolls nothing.
+// before the base 1 of a network whose log our servers hold, and a network outside preview_networks; each enrolls nothing.
 func (self *controlPlaneCase) checkEnrollRefusals(ctx context.Context) {
 	t := self.t
 	world := self.world
@@ -676,6 +676,11 @@ func (self *controlPlaneCase) checkEnrollRefusals(ctx context.Context) {
 	if err != nil {
 		t.Fatalf("the spent key's network: %v", err)
 	}
+	// no_genesis is the answer for a log that our servers hold: a network whose store is its devices' own has none there,
+	// and its enrollments get none (D-TEAM-38)
+	if err := spentNetwork.HoldLog(ctx); err != nil {
+		t.Fatal(err)
+	}
 	key, err := controlPlaneAuthKey(ctx, world, owner.PersonalRoot, 1, nil, false)
 	if err != nil {
 		t.Fatalf("the one-use key: %v", err)
@@ -691,7 +696,7 @@ func (self *controlPlaneCase) checkEnrollRefusals(ctx context.Context) {
 		t.Errorf("the spent key's network holds %d active clients after one enrollment and one refusal (%v)", len(active), err)
 	}
 
-	// a tagged key before base 1: no_genesis (§7.9's enroll row)
+	// a tagged key before the base 1 of a log that our servers hold: no_genesis (§7.9's enroll row)
 	tagged, err := controlPlaneAuthKey(ctx, world, owner.PersonalRoot, 1, []string{controlPlaneTagHex(self.tagId)}, false)
 	if err != nil {
 		t.Fatalf("the tagged key: %v", err)

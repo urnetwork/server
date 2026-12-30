@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -298,8 +299,31 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 			}
 		}
 		self.addRunner(ctx, t)
+		started := time.Now()
 		body(ctx, t, self)
+		self.tellHostAsked(t, time.Since(started))
 	})
+}
+
+// Says how often the case asked the git host's API while its body ran for elapsed, what for, how many that would be in an
+// hour, and how much of it the host counts against a person's hourly limit (it answers 304 to the rest,
+// oauth_service_held.go). The host's own log has the world's clock, which says nothing of the pace.
+func (self *tmplChecksWorld) tellHostAsked(t testing.TB, elapsed time.Duration) {
+	t.Helper()
+	asked, all, counted := map[string]int{}, 0, 0
+	for _, request := range self.git.Requests() {
+		if strings.HasPrefix(request.Operation, "git.") || request.Token == "" {
+			// git's own protocol and a public page have no such limit
+			continue
+		}
+		asked[request.Operation]++
+		all++
+		if request.Status != http.StatusNotModified {
+			counted++
+		}
+	}
+	hourly := func(count int) int { return int(float64(count) / elapsed.Hours()) }
+	t.Logf("the git host was asked %d times in %s, %d an hour, and counts %d of them, %d an hour, over %d calls of the models: %v", all, elapsed.Round(time.Second), hourly(all), counted, hourly(counted), len(self.model.Calls()), asked)
 }
 
 // The schedules and their runs alone move: the world gives each device the servers' time, which its signed writes and
