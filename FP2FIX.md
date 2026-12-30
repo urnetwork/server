@@ -866,6 +866,10 @@ that pings nobody stays as it is.
   or city, and keeps its connection's country beside it. So the search, the location
   lists, the counts and the reserve follow without a rule of their own. The ping check
   and the points read the connection's country.
+- **Capture the flag** follows the real country: its samples
+  (`model/ctf_presence_model.go`) and its end boundary (`model/ctf_boundary_model.go`)
+  both take the country a provider is listed in. A provider whose country changes in
+  the middle of an epoch can have too few samples for either one.
 - **No floor for the real country.** A country whose last provider has another real
   country leaves the list, and is back with the first provider on offer in it.
 - **Dropped** is out of every search, `force_minimum` included, and out of the

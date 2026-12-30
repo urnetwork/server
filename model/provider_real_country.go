@@ -84,7 +84,9 @@ func SetProviderRealCountries(ctx context.Context) *ProviderRealCountryChanges {
 				FROM provider_country_verdict
 				INNER JOIN unnest($1::text[], $2::uuid[]) AS country(country_code, location_id) ON
 					country.country_code = provider_country_verdict.measured_country_code
-				WHERE provider_country_verdict.expire_time > $3
+				WHERE
+					provider_country_verdict.measured_country_code <> '' AND
+					provider_country_verdict.expire_time > $3
 			),
 			differing AS (
 				SELECT network_client_location.connection_id, verdict.location_id
