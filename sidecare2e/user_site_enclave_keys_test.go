@@ -244,15 +244,30 @@ func (self *siteKeys) opened(ctx context.Context) (string, error) {
 	return string(opened.Key()), nil
 }
 
-// The enclave opens Sam's key, or is no device that holds it.
+// The enclave opens Sam's key, or is no device that holds it. Its copy is one that it asks his devices for: it and his
+// phone sync what they keep sealed, as each does by itself every few minutes.
 func (self *siteKeys) requireOpens(ctx context.Context, t testing.TB, when string, opens bool) {
 	t.Helper()
-	userRecoveryWait(ctx, t, when+", Sam's key in the enclave", func() (bool, error) {
-		key, err := self.opened(ctx)
-		if opens {
-			return err == nil && key == self.secret, fmt.Errorf("a key of %d characters: %w", len(key), err)
+	keepers := []*sidecar.DeviceSealKeeper{}
+	for _, device := range []*sidecar.Sidecar{self.enclave.Sidecar(), self.Phone.app.Core()} {
+		keeper, err := device.DeviceSealKeeper()
+		if err != nil {
+			t.Fatal(err)
 		}
-		return errors.Is(err, sidecar.ErrProviderKeyDevice), fmt.Errorf("a key of %d characters: %w", len(key), err)
+		keepers = append(keepers, keeper)
+	}
+	userRecoveryWait(ctx, t, when+", Sam's key in the enclave", func() (bool, error) {
+		synced := []error{}
+		for _, keeper := range keepers {
+			_, err := keeper.SyncRepo(ctx, self.keyId)
+			synced = append(synced, err)
+		}
+		key, err := self.opened(ctx)
+		said := fmt.Errorf("a key of %d characters: %w", len(key), errors.Join(append(synced, err)...))
+		if opens {
+			return err == nil && key == self.secret, said
+		}
+		return errors.Is(err, sidecar.ErrProviderKeyDevice), said
 	})
 }
 
@@ -289,6 +304,7 @@ func TestE2eSitePageLetsAnEnclaveUseKeys(t *testing.T) {
 		self.requireOn(ctx, t, "after his passkey", true)
 		self.requireOpens(ctx, t, "after his passkey", true)
 
+		card = self.awaitSwitch(ctx, t, "the switch that is on", func(keys *sdk.SidecarBridgeProviderKeys) bool { return keys.IsOn && keys.StepId == "" })
 		self.act(ctx, t, "setEnclaveProviderKeys", map[string]any{"id": card.Id, "version": card.Version, "on": false})
 		card = self.awaitSwitch(ctx, t, "the switch turned off", func(keys *sdk.SidecarBridgeProviderKeys) bool { return !keys.IsOn && keys.StepId == "" })
 		if sheet := self.page.Sheet(ctx, t, "chat"); sheet.Words != "" {
