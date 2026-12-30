@@ -257,12 +257,8 @@ func (self *aloneInternet) control(of func(path string, do func(ctx context.Cont
 
 // Answers for the services outside, where nothing but loopback is.
 func (self *aloneInternet) listen(caPath string) error {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return err
-	}
-	if len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 {
-		return errors.New("this computer has a network, and the services outside are answered for in a closed container alone")
+	if err := loopbackOnly(); err != nil {
+		return fmt.Errorf("this computer has a network, and the services outside are answered for in a closed container alone: %w", err)
 	}
 	hosts := map[string]bool{aloneListHost: true, aloneWebHost: true}
 	for _, host := range slices.Concat([]string{computetest.FakeCalendarCaldavHost}, aloneSearchHosts, aloneServiceHosts, aloneDnsHosts) {

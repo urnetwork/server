@@ -5,6 +5,8 @@
 package sidecare2e
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"strings"
@@ -16,9 +18,16 @@ import (
 // down and undeletable, so the count of interfaces says nothing about what a dial can reach.
 func requireLoopbackOnly(t testing.TB, fixture string) {
 	t.Helper()
+	if err := loopbackOnly(); err != nil {
+		t.Fatalf("%s needs a private network namespace with only loopback up and no route: %v", fixture, err)
+	}
+}
+
+// What of requireLoopbackOnly this network namespace doesn't meet, nil for nothing.
+func loopbackOnly() error {
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		t.Fatalf("%s: list the network interfaces: %v", fixture, err)
+		return fmt.Errorf("list the network interfaces: %w", err)
 	}
 	loopbackUp := false
 	for _, networkInterface := range interfaces {
@@ -26,22 +35,23 @@ func requireLoopbackOnly(t testing.TB, fixture string) {
 			continue
 		}
 		if networkInterface.Flags&net.FlagLoopback == 0 {
-			t.Fatalf("%s needs a private network namespace with only loopback up, and %s is up", fixture, networkInterface.Name)
+			return fmt.Errorf("%s is up", networkInterface.Name)
 		}
 		loopbackUp = true
 	}
 	if !loopbackUp {
-		t.Fatalf("%s needs a private network namespace with loopback up", fixture)
+		return errors.New("loopback is down")
 	}
 	// Linux lists the namespace's IPv4 routes under one header line. Other systems have no namespaces to check.
 	routes, err := os.ReadFile("/proc/net/route")
 	if os.IsNotExist(err) {
-		return
+		return nil
 	}
 	if err != nil {
-		t.Fatalf("%s: read the namespace's routes: %v", fixture, err)
+		return fmt.Errorf("read the namespace's routes: %w", err)
 	}
 	if lines := strings.Split(strings.TrimSpace(string(routes)), "\n"); 1 < len(lines) {
-		t.Fatalf("%s needs a private network namespace with no route, and it has %d", fixture, len(lines)-1)
+		return fmt.Errorf("it has %d routes", len(lines)-1)
 	}
+	return nil
 }
