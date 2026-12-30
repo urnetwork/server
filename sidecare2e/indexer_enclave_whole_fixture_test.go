@@ -409,11 +409,8 @@ func (self *indexerWhole) join(ctx context.Context, room *indexerWholeRoom, gues
 		},
 		Quote: guest.Evidence, AuthorizeEvidence: running.EnclaveEvidencePeer, Logout: running.Logout, Lifecycle: lifecycle,
 		StartIndexer: func(ctx context.Context, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error) {
-			evs, err := device.EvsClient()
-			if err != nil {
-				return nil, err
-			}
-			if _, err := running.AddComponent(sidecar.NewEvsComponent(evs)); err != nil {
+			// a device of this world lists its evs client's component where it builds the client
+			if _, err := device.EvsClient(); err != nil {
 				return nil, err
 			}
 			running.BindMemberSearch(ctx, device.EvsClient)
