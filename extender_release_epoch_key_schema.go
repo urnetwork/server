@@ -13,6 +13,8 @@
 //
 // A new table under a two-second lock bound, which the running release never
 // reads. Apply before deploying the api and the taskworker that read it.
+//
+// The key column keeps no planner statistics (key_column_statistics_schema.go).
 package server
 
 const extenderReleaseEpochKeySchemaSql = `

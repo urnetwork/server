@@ -633,6 +633,11 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE network_client_location ALTER COLUMN real_country_location_id SET DEFAULT '00000000-0000-0000-0000-000000000000'`},
 		{name: "missing connection country of the rollup", version: server.RollupRealCountrySchemaMigrationVersion(),
 			sql: `ALTER TABLE network_client_location_reliability DROP COLUMN connection_country_location_id`},
+		// The key columns keep no planner statistics, on both tables.
+		{name: "statistics of the egress key column", version: server.KeyColumnStatisticsMigrationVersion(),
+			sql: `ALTER TABLE verify_egress_epoch_key ALTER COLUMN egress_key SET STATISTICS DEFAULT`},
+		{name: "statistics of the epoch key column", version: server.KeyColumnStatisticsMigrationVersion(),
+			sql: `ALTER TABLE extender_release_epoch_key ALTER COLUMN epoch_key SET STATISTICS 100`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

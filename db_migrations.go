@@ -12613,6 +12613,13 @@ var migrations = []any{
 	// taskworker.
 	newSqlMigration(connectionRealCountrySchemaSql),
 	newSqlMigration(rollupRealCountrySchemaSql),
+
+	// No planner statistics for the key columns of verify_egress_epoch_key and
+	// extender_release_epoch_key (key_column_statistics_schema.go): a statistics
+	// target of zero and no statistics row. Catalog changes under a two-second
+	// lock bound, beside the tables' reads and writes. The running release does
+	// not depend on it; apply it before, or with, the next deploy.
+	newSqlMigration(keyColumnStatisticsSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
