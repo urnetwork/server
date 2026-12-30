@@ -714,6 +714,8 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			settings.Blocks = blocks
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  downgrade_grace: {mode: warn}")
+			// the site is lost with evs stopped, and the case then counts the objects in its stores
+			settings.EvsPurgeDrainTimeout = 0
 			closing.join(settings)
 		})
 		defer world.Close()

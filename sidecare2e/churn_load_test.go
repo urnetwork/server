@@ -738,6 +738,8 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	settings.Dns = &dnsSettings
 	worldSettings := DefaultWorldSettings()
 	worldSettings.GkmReconciler = settings.Gkm
+	// evs stops before the last look, which holds the stored counts to the objects in the stores
+	worldSettings.EvsPurgeDrainTimeout = 0
 	if settings.World != nil {
 		settings.World(worldSettings)
 	}

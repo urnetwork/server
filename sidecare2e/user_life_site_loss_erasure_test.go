@@ -268,6 +268,8 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.NetworkCount = 0
 			settings.Blocks = blocks
+			// the site is lost with evs stopped, and the case then reads every object in its stores
+			settings.EvsPurgeDrainTimeout = 0
 			closing.join(settings)
 		})
 		defer world.Close()

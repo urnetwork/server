@@ -110,6 +110,8 @@ func newUserTierStorageWorld(t testing.TB, settings *userTierStorageSettings) *u
 	world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
 		configureComputeLedgerWorld(worldSettings, "")
 		worldSettings.EvsUsageWindow = userTierStorageUsageWindow
+		// the hours after a restart of evs charge for the bytes its stop left
+		worldSettings.EvsPurgeDrainTimeout = 0
 		if settings.Configure != nil {
 			settings.Configure(worldSettings)
 		}

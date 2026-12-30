@@ -23,8 +23,9 @@ const userModelLaterPrompt = "Dana comes back to ask when the fixture observator
 
 // MODEL-3 in Dana's browser. The bot tab asks before its first remote call and
 // cannot accept for her. She reads the whole text there, accepts it once, and
-// the browser's turn goes on. She stops an answer there and a dropped one is
-// asked again, and each answer she got is charged once. She closes the chat, a
+// the browser's turn goes on. She stops an answer there. One that is dropped
+// may have been charged, so the tab says so and it is asked again at her yes
+// alone, and each answer she got is charged once. She closes the chat, a
 // new version of the text comes out, and the saved run she continues asks for
 // it before its first call. That one she accepts on her phone.
 //
@@ -177,12 +178,21 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		prompt(userDirectRetryPrompt)
 		answered()
 
-		// The connection drops partway through the next one.
+		// The connection drops partway through the next one. The provider may have charged it, so nothing is sent again by
+		// itself: the tab asks her, says that a second try may cost her once more, and she chooses to try again.
 		dropped := directFixtureTurn()
 		dropped.Deltas = []string{"This part arrives, ", "and this one is dropped."}
 		dropped.CutAfterDeltas = 1
 		world.provider.Script(dropped, directFixtureTurn())
 		prompt("Say the fixture observatory's hours once more.")
+		offered := page.chat.await(ctx, t, sidecar.HarnessEventUiRequest)
+		if offered.Method != sidecar.HarnessUiSelect || !slices.Contains(offered.Options, sidecar.HarnessFailureRetry) ||
+			!strings.Contains(offered.line, sidecar.HarnessUiMaybeChargedText) {
+			t.Fatalf("the dropped answer offered the bot tab %s", offered.line)
+		}
+		requireUserDirectCalls(t, world, 4)
+		page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": opened.Agent,
+			"response": map[string]any{"id": offered.Id, "value": sidecar.HarnessFailureRetry}})
 		answered()
 		calls := world.provider.Calls()
 		if len(calls) != 5 || calls[3].State != computetest.FakeInferenceCallCut || calls[4].State != computetest.FakeInferenceCallFinished {

@@ -110,6 +110,8 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		args.closing.join(settings)
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
 		settings.EvsUsageWindow = tierReserveUsageWindow
+		// the hours after an outage of evs set aside and charge for the bytes its stop left
+		settings.EvsPurgeDrainTimeout = 0
 		if settings.EvsUsage == nil {
 			// evs's lists, which a network's first credit has to reach before it stores anything (awaitCredited)
 			settings.EvsUsage = sidecart3.NewEvsUsageRecorder(nil)
