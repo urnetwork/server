@@ -181,6 +181,10 @@ func newEncryptionResetHost(t testing.TB, ctx context.Context, name string) stri
 	handlerSettings.EnableProxyProtocol = false
 	handlerSettings.TransportTlsSettings.EnableSelfSign = true
 	handlerSettings.TransportTlsSettings.DefaultHostName = "127.0.0.1"
+	// the self-signed test identity, not the environment's tls.yml, which a test host need not have
+	handlerSettings.transportTlsLoader = func(tlsSettings *server.TransportTlsSettings) (*server.TransportTls, error) {
+		return server.NewTransportTls(map[string]bool{}, tlsSettings), nil
+	}
 	handlerSettings.ConnectionAnnounceTimeout = 0
 	connectHandler := NewConnectHandler(ctx, server.NewId(), exchange, handlerSettings)
 	httpServer := &http.Server{Handler: router.NewRouter(ctx, []*router.Route{router.NewRoute("GET", "/", connectHandler.Connect)})}
