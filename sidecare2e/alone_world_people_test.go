@@ -79,7 +79,7 @@ func newAlonePeople(t testing.TB, world *World) *alonePeople {
 	t.Cleanup(worldInstallTeamLimits(DefaultWorldTeamSidecarLimits()))
 	t.Cleanup(worldInstallTeamData(DefaultWorldTeamSettings().GrantDataByteCount))
 	people.sellTeams(t)
-	t.Cleanup(aloneRunTasks(world.T3().Context()))
+	userVariantCleanup(t, aloneRunTasks(world.T3().Context()))
 	return people
 }
 

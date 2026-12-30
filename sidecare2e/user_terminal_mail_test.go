@@ -214,7 +214,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 		terminalSettings.world(settings)
 	}
 	world := NewWorld(t, settings)
-	t.Cleanup(world.Close)
+	userVariantCleanup(t, world.Close)
 	return world, client, listener
 }
 
@@ -253,7 +253,7 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	session := signInUserTerminalAccount(t, ctx, world, network)
 
 	ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil, environment...)
-	t.Cleanup(ur.close)
+	userVariantCleanup(t, ur.close)
 	if err := ur.waitReady(ctx); err != nil {
 		t.Fatalf("ur daemon did not start: %v", err)
 	}
