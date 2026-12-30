@@ -157,6 +157,24 @@ func (self *exportRestorePage) end(ctx context.Context, t testing.TB, words []by
 	requireExportWordsUnseen(t, self.shown, words)
 }
 
+// Fails the test where the device can already use held, the storage that was exported. The export comes into the device's own
+// empty storage (DESIGN 11.13.1, owner decisions 1158 and 1162). So before the words are typed the device has nothing of held,
+// and from then on held is the storage it has in use, locked: held's own log lets the device in when the window ends.
+func (self *exportRestorePage) requireShut(ctx context.Context, t testing.TB, when string, held sidecar.StorageStoreRef) {
+	t.Helper()
+	core := self.device.app.Core()
+	phase, status, err := core.StorageRestoreAloneStatus(ctx)
+	inUse, admitted := self.inUse(held), core.Admitted()
+	switch {
+	case err != nil || admitted:
+	case phase == sidecar.StorageRestoreAloneReady && !inUse:
+		return
+	case phase == sidecar.StorageRestoreAloneLocked && inUse && status.Locked && !status.Admitted && status.AdmitsAt != nil:
+		return
+	}
+	t.Fatalf("%s the lost storage is not shut: the restore is %q, %+v (%v), it is in use: %t, the device is let in: %t", when, phase, status, err, inUse, admitted)
+}
+
 // Whether held is the storage the device has in use.
 func (self *exportRestorePage) inUse(held sidecar.StorageStoreRef) bool {
 	_, inUse := self.device.app.Core().StorageStoreRefs()
