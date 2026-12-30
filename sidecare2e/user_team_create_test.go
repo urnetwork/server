@@ -259,7 +259,9 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		if cleoReplica == nil {
 			t.Fatal("Cleo's phone has no verified member replica")
 		}
-		bindUserTeam1Directory(t, cleoCore, cleoReplica.Evs(), cleoConfig)
+		// kept past her removal, after which her phone gives nobody a file client any more
+		cleoFiles := cleoReplica.Evs()
+		bindUserTeam1Directory(t, cleoCore, cleoFiles, cleoConfig)
 		directory := cleoPhone.app.GetDirectory()
 		if directory == nil || directory.GetRepoId() == nil || directory.GetRepoId().String() != team.DirectoryId().String() {
 			t.Fatal("Cleo's SDK directory does not identify the team's directory repo")
@@ -270,14 +272,14 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			t.Fatal("Cleo's phone has no EVS client")
 		}
 		closing.Plant(world.T3().Net().Capture(), "a team's file", welcome)
-		userTeam1AwaitReadable(ctx, t, cleoReplica.Evs().Repo(repoId), path, ack.PathVersion)
+		userTeam1AwaitReadable(ctx, t, cleoFiles.Repo(repoId), path, ack.PathVersion)
 		opened := userFindRead(ctx, t, evs, discovered, path, int64(ack.PathVersion))
 		if string(opened.Data) != welcome || opened.SignerSidecarId == nil || opened.SignerSidecarId.String() != ana.Sidecar().Identity().SidecarId.String() {
 			t.Fatal("Cleo did not read Ana's signed welcome file from the discovered repo")
 		}
 		closing.Screens().Showed(userTeam1CleoFirst, "an opened file", string(opened.Data))
 		closing.Screens().Says(userTeam1CleoFirst, "an opened file", welcome)
-		stock.checkEvs(ctx, t, world, userTeam1WelcomeRead, cleoReplica.Evs().Repo(repoId), path, welcome, ack, anaCore.Identity().SidecarId)
+		stock.checkEvs(ctx, t, world, userTeam1WelcomeRead, cleoFiles.Repo(repoId), path, welcome, ack, anaCore.Identity().SidecarId)
 		userTeam1PrivateRepos(ctx, t, ana, anaEvs, benPhone, benConfig, cleo, cleoPhone, cleoConfig)
 		oldKey, err := worldKeysAwaitGeneration(ctx, ana, repoId, 1, defaultWorldKeysSettings())
 		if err != nil {
@@ -381,7 +383,8 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		closing.Screens().Says(userTeam1CleoAgain, "an opened file", latestBody)
 		userTeam1DeadNetworkCredential(t, ctx, world, cleo.Root)
 		stock.checkEvs(ctx, t, world, userTeam1ReturnedRead, newReplica.Evs().Repo(repoId), latestPath, latestBody, latest, anaCore.Identity().SidecarId)
-		userTeam1RefusedRead(ctx, t, cleoReplica.Evs().Repo(repoId), latestPath, "Cleo's revoked phone")
+		requireUserTeam1PhoneOut(ctx, t, cleoCore, evs, discovered, latestPath)
+		userTeam1RefusedRead(ctx, t, cleoFiles.Repo(repoId), latestPath, "a file client that Cleo's revoked phone still held")
 		if acceptRequests.Load() != 8 {
 			t.Fatal("the returning phone did not bring the expected eighth bearer-only accept request")
 		}
@@ -602,6 +605,37 @@ func userTeam1RefusedRead(ctx context.Context, t testing.TB, repo *sidecar.EvsRe
 	_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &shared)
 	if err == nil || ctx.Err() != nil || shared.Len() != 0 {
 		t.Fatalf("%s did not receive an immediate refusal before reading any protected bytes: %v", subject, err)
+	}
+}
+
+// A removed member's phone, once it read its own signed removal: it gives nobody a file client, and its app refuses the
+// read with no byte of the file.
+func requireUserTeam1PhoneOut(ctx context.Context, t testing.TB, core *sidecar.Sidecar, evs *sdk.SidecarEvs, repo *sdk.Id, path string) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		if core.Admitted() {
+			return errors.New("it still takes itself for a device of the team")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Cleo's removed phone never read its own removal: %v", err)
+	}
+	if replica := core.MemberReplica(); replica != nil && replica.Evs() != nil {
+		t.Fatal("Cleo's removed phone still gives out a file client")
+	}
+	type result struct {
+		file *sdk.SidecarBytes
+		err  error
+	}
+	answer := make(chan result, 1)
+	evs.ReadHead(repo, path, userFindBytesCallback(func(file *sdk.SidecarBytes, err error) { answer <- result{file: file, err: err} }))
+	select {
+	case read := <-answer:
+		if read.err != nil || read.file == nil || read.file.Ok || len(read.file.Data) != 0 || read.file.Message != sidecar.ErrEvsNoConfig.Error() {
+			t.Fatalf("the app on Cleo's removed phone did not refuse the read with no byte of it: %v", read.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the app on Cleo's removed phone never answered the read: %v", ctx.Err())
 	}
 }
 
