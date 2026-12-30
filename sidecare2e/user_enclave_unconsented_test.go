@@ -139,18 +139,30 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		if err := team.admitBy(ctx, mate.laptop, tablet.device, dana, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := team.Follow(ctx, enrolled); err != nil {
-			t.Fatal(err)
-		}
 		core := tablet.device.Sidecar()
 		tabletId := core.Identity().SidecarId
 		tablet.relay = world.reach(ctx, t, room, core)
-		// the person's screen is an app's, and an app opens its copy of the Team before it shows anything of theirs
+		// the person's screen is an app's, and an app follows the Team's log by opening its copy of the Team, which it
+		// does before it shows anything of theirs
+		anchor, err := team.WorldNetwork.Owner().Sidecar().Anchor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := core.TrustFirstUse(anchor.GenesisSha256); err != nil {
+			t.Fatal(err)
+		}
 		replica, err := core.OpenMemberReplica(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer replica.Close()
+		log := team.WorldNetwork.Owner().Follower().Client()
+		if err := log.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := core.ConfigFollower().Client().WaitFor(ctx, log.Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
 		tablet.control = core.NewHarnessRemoteControl(ctx)
 		defer tablet.control.Close()
 		consented := func(at *sidecar.Sidecar) bool {
