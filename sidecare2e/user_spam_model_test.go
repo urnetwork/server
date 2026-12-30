@@ -206,7 +206,8 @@ func openUserSpamPage(t testing.TB, app *sdk.Sidecar, api *sdk.Api, device strin
 	return self
 }
 
-// Waits until the page shows what holds says.
+// Waits until the page shows what holds says. A phone that was let in a moment ago has no key of its mail yet: the page says that
+// it couldn't be read, and the person taps Retry.
 func (self *userSpamPage) await(ctx context.Context, t testing.TB, what string, holds func(shown *sdk.SidecarMailSpamSnapshot) bool) *sdk.SidecarMailSpamSnapshot {
 	t.Helper()
 	var shown *sdk.SidecarMailSpamSnapshot
@@ -217,6 +218,9 @@ func (self *userSpamPage) await(ctx context.Context, t testing.TB, what string, 
 	}()
 	awaitPassiveVaultT3(t, ctx, "the "+self.device+"'s page Spam to show "+what, func(context.Context) (bool, error) {
 		shown = self.GetSnapshot()
+		if read := shown.Read; read.State == sdk.SidecarReadFailed && read.ErrorId == "MAIL_UNAVAILABLE" && read.CanRetry && !read.Refreshing {
+			self.Refresh()
+		}
 		return shown.Read.State == sdk.SidecarReadContent && holds(shown), nil
 	})
 	return shown
