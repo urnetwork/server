@@ -555,7 +555,11 @@ func newTierReserveEvsJobs(ctx context.Context, t testing.TB, world *World) (_ *
 		if deps.Drops, err = evsservice.NewDropTable(host, evsservice.NewBudgetedBlobs(host.Blobs), nil, nil); err != nil {
 			return err
 		}
-		if _, err = evsservice.RunEvacuation(ctx, host, deps, args); err != nil {
+		result, err := evsservice.RunEvacuation(ctx, host, deps, args)
+		if err != nil {
+			return err
+		}
+		if err := worker.fenceNow(ctx, result); err != nil {
 			return err
 		}
 		return usage.Drain(ctx)

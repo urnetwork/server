@@ -206,8 +206,11 @@ func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Store
 		}, args)
 	})
 	self.register(evsservice.EvsEvacuateTaskName, func(ctx context.Context, args []byte) error {
-		_, err := evsservice.RunEvacuation(ctx, &self.host, nil, args)
-		return err
+		result, err := evsservice.RunEvacuation(ctx, &self.host, nil, args)
+		if err != nil {
+			return err
+		}
+		return self.worker.fenceNow(ctx, result)
 	})
 	return self
 }

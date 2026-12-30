@@ -1005,7 +1005,11 @@ func (self *userHome8Jobs) evacuate(ctx context.Context, args []byte) error {
 	if deps.Drops, err = evsservice.NewDropTable(&self.host, evsservice.NewBudgetedBlobs(self.host.Blobs), nil, nil); err != nil {
 		return err
 	}
-	if _, err := evsservice.RunEvacuation(ctx, &self.host, deps, args); err != nil {
+	result, err := evsservice.RunEvacuation(ctx, &self.host, deps, args)
+	if err != nil {
+		return err
+	}
+	if err := self.worker.fenceNow(ctx, result); err != nil {
 		return err
 	}
 	return usage.Drain(ctx)

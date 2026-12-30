@@ -601,6 +601,9 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		if err != nil || result == nil {
 			t.Fatalf("evacuate the aged activity batches: %+v, %v", result, err)
 		}
+		if err := worker.fenceNow(ctx, result); err != nil {
+			t.Fatal(err)
+		}
 		return result
 	}
 	if result := evacuate(host.Clock.Now()); result.BatchDeletedCount == 0 {
