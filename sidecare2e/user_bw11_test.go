@@ -222,22 +222,25 @@ func TestE2eUserBw11Model(t *testing.T) {
 		phone.requireBw9Filter(ctx, t, "once she decided on both", learned)
 		bw.AwaitRefused(ctx, t, strings.TrimPrefix(spammer, "address:"))
 
-		// A friend's letter and the next issue of what she keeps: the model reads the letter alone.
-		const letter, next = "Quiet note", "The winter raffle"
+		// A friend's letters and the next issue of what she keeps: the model reads the letters alone. It takes the newest first, so
+		// once it reads the second letter it has been through all that lay there with the first.
+		const letter, secondLetter, next = "Quiet note", "Another quiet note", "The winter raffle"
 		bw.mailBw9(ctx, t, &bwDelivery{From: newsletter.Bounce, To: []string{to}, Message: newsletter.Message(to, next, "One more lucky draw.")})
 		phone.awaitBw9Messages(ctx, t, "inbox", next, 1)
-		bw.mailBw9(ctx, t, newBw9Letter(bw.Domains.Get(t, "friends.example"), "ada", to, letter, "The teapot is yours."))
-		bw.await(ctx, t, "the model to read the friend's letter", func() error {
-			if countUserSpamAsked(model.asked(t), letter) == 0 {
-				return errors.New("it has not")
-			}
-			return nil
-		})
+		for _, subject := range []string{letter, secondLetter} {
+			bw.mailBw9(ctx, t, newBw9Letter(bw.Domains.Get(t, "friends.example"), "ada", to, subject, "The teapot is yours."))
+			bw.await(ctx, t, "the model to read the friend's "+subject, func() error {
+				if countUserSpamAsked(model.asked(t), subject) == 0 {
+					return errors.New("it has not")
+				}
+				return nil
+			})
+		}
 
 		// asked holds each question to one message and the words that ask, so no decision of hers is in any
 		asked := model.asked(t)
-		if len(asked) != len(deliveries)+1 {
-			t.Errorf("the model was asked %d times about %d messages: %q", len(asked), len(deliveries)+1, asked)
+		if len(asked) != len(deliveries)+2 {
+			t.Errorf("the model was asked %d times about %d messages: %q", len(asked), len(deliveries)+2, asked)
 		}
 		for index := range issueCount {
 			for _, subject := range []string{fmt.Sprintf("%s %d", newsletter.Name, index+1), fmt.Sprintf("Spin again %d", index+1)} {
@@ -246,8 +249,10 @@ func TestE2eUserBw11Model(t *testing.T) {
 				}
 			}
 		}
-		if len(phone.bw9Messages(ctx, t, "inbox", next)) != 1 || len(phone.bw9Messages(ctx, t, "inbox", letter)) != 1 {
-			t.Error("the kept newsletter's next issue or the friend's letter left her inbox")
+		for _, subject := range []string{next, letter, secondLetter} {
+			if len(phone.bw9Messages(ctx, t, "inbox", subject)) != 1 {
+				t.Errorf("%q left her inbox", subject)
+			}
 		}
 		phone.requireBw9Filter(ctx, t, "once the model read a friend's letter", learned)
 		bw.statements = append(bw.statements, userBwSecretBy(t, bw))
