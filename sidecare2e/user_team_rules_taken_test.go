@@ -97,6 +97,10 @@ func TestE2eUserTeam4RulesTaken(t *testing.T) {
 			if taken = snapshot.Taken; taken == nil {
 				return "", fmt.Errorf("the page says nothing of them, read as %+v", snapshot.Read)
 			}
+			if !taken.Compared {
+				// the computer compares them just after they are in force, and an open page reads again only a minute later
+				page.Refresh()
+			}
 			text, err := json.Marshal(taken)
 			return string(text), err
 		}, `"compared":true`, fmt.Sprint(opened))
