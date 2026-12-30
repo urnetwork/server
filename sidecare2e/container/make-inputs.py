@@ -130,6 +130,12 @@ def native_host(host, part):
     return {"UR_SITE4_UR": folder / "ur"}
 
 
+def release_policy(host, part):
+    sidecar, folder = host.checkout("sidecar"), host.output / part
+    host.run(part, ["sh", RECIPES / "release_policy/build.sh", folder, sidecar, HOST_TABLE, host.go], sidecar / "cli")
+    return {"UR_NET3_UR": folder / "ur"}
+
+
 def go_release(host, part):
     host.tool("rsync")
     folder = host.output / part
@@ -337,6 +343,7 @@ def released_program(host, part):
 PARTS = {
     "page": (page, "go", ("UR_E2E_PAGE",)),
     "native-host": (native_host, "go", ("UR_SITE4_UR",)),
+    "release-policy": (release_policy, "go", ("UR_NET3_UR",)),
     "go-release": (go_release, "go", ("UR_E2E_GO_ROOT",)),
     "wasm14": (agent_go_apps, "go", ("UR_WASM14_APPS",)),
     "life6-older": (lambda host, part: pinned_release(host, part, "older"), "go",

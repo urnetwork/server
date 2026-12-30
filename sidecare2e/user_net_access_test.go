@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -19,6 +20,11 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
+
+// Names the `ur` of both laptops, which carries a compute policy as a release's does (testdata/release_policy/build.sh). The
+// words that a person reads before their computer publishes its list are the policy's (DESIGN-COMPUTE 2.8, 5.4, 26.6). The
+// suite's own `ur` is a source build: it carries none, and fetches none for a person who only looks at the list.
+const userNet3BinaryEnv = "UR_NET3_UR"
 
 // The person's desktop app on their computer, paired with its `ur daemon` as a sign-in in the app does it. Bridge is of the
 // network the app is paired with, and shows nothing in an app that is paired with none. The app has a space of its own,
@@ -99,6 +105,11 @@ func (self *net3AccessPage) reads(ctx context.Context, t testing.TB, port int, s
 // one port. The other she asks for as well, he says no, and the page doesn't let her ask again at once.
 func TestE2eUserNet3Access(t *testing.T) {
 	run := newUserVariantRun(t, "NET-3", userVariantHosted)
+	binary := os.Getenv(userNet3BinaryEnv)
+	if binary == "" {
+		t.Skipf("not run: requires a ur that carries a compute policy via %s (testdata/release_policy/build.sh)", userNet3BinaryEnv)
+	}
+	t.Setenv(nativePublicTlsBinaryEnv, binary)
 	closing := newCaseClose(t, "NET-3", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
 	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
@@ -107,6 +118,9 @@ func TestE2eUserNet3Access(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-3"))
 		defer cancel()
 		acme := newUserNetTeam(ctx, t, world, closing, "acme")
+		// The app on the Owner's phone makes the repo that everybody's lists go to: only who may write the Team's
+		// configuration can (DESIGN-COMPUTE 26.6), and the Owner's desk runs neither an app nor a daemon here.
+		acme.owner(ctx, t, "ana")
 		ben := acme.join(ctx, t, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		dana := acme.join(ctx, t, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		target, laptop := ben.computer(ctx, t, "ben-laptop"), dana.computer(ctx, t, userVariantLaptop)
