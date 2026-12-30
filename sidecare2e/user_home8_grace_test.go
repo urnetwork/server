@@ -267,6 +267,8 @@ func newUserHome8World(t testing.TB, configure ...func(*WorldSettings)) (*World,
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
+		// evs restarts before a network's files are deleted, and the stores are then held to what is left of them
+		settings.EvsPurgeDrainTimeout = 0
 	})...)
 }
 

@@ -120,10 +120,7 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 			models[host.Name] = model
 		}
 		sidecar.UseInferReleaseManifestForTest(t, models[settings.Hosts[0].Name].Manifest())
-		configure := []func(*WorldSettings){func(world *WorldSettings) {
-			// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads
-			world.EvsPurgeDrainTimeout = time.Second
-		}}
+		configure := []func(*WorldSettings){}
 		if settings.Closing != nil {
 			configure = append(configure, settings.Closing.join)
 		}

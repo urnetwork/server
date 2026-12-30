@@ -187,11 +187,7 @@ func newBwWorld(t testing.TB, settings *bwHomeSettings) *userVariantWorld {
 		_, parent, _ := strings.Cut(name, ".")
 		return slices.Contains(settings.Domains, parent)
 	})
-	variant.Configure = append([]func(*WorldSettings){func(world *WorldSettings) {
-		// what the purge has yet to delete at the end is nothing a case of this home reads; one that does says so after this
-		world.EvsPurgeDrainTimeout = time.Second
-	}}, settings.Configure...)
-	variant.Configure = append(variant.Configure, bwZones(topDomains...))
+	variant.Configure = append(slices.Clone(settings.Configure), bwZones(topDomains...))
 	return newUserVariantBase(t, variant)
 }
 

@@ -136,8 +136,6 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		self := &userToolWorld{public: newUserPublicNet(t, settings.Public), closing: closing, qualification: qualification}
 		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) {
 			configureComputeLedgerWorld(world, "")
-			// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads
-			world.EvsPurgeDrainTimeout = time.Second
 		}}
 		computerCount, phoneComponents := settings.ComputerCount, settings.PhoneComponents
 		if settings.Mail {
