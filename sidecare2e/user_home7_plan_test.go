@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,8 +30,9 @@ const (
 )
 
 // HOME-7: Sam's photos are on the NAS his tablet uses, and his phone keeps notes of its own on its island. He buys Pro
-// in the app, which stores on his own devices: nothing moves and nothing offers to. Then he starts a compute plan, and
-// both stores stay where they are and in use, since nobody moved them. The App Store refunds his Pro, and they still do.
+// in the app, which stores on his own devices: nothing moves and nothing offers to, also while our servers take moves.
+// Then he starts a compute plan, and both stores stay where they are and in use, since nobody moved them. The App Store
+// refunds his Pro, and they still do.
 func TestE2eUserHome7(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
@@ -99,6 +101,12 @@ func TestE2eUserHome7(t *testing.T) {
 		}
 		sam.requireAtHome(ctx, t, "on Pro")
 		sam.requireNoOffer(ctx, t, "on Pro")
+		// nor once our servers take moves, which api's setting keeps shut by default: from here on they do
+		worldSettings := world.World.Settings()
+		defer server.Testing_PushSidecarConfig(worldSidecarYaml(world.World.urnetworkEdge, worldSettings.Push, worldSettings.AclContractGate,
+			append(slices.Clone(worldSettings.SidecarYamlLines), "  storage_move: {enabled: true}"))([]string{strconv.Quote(world.Network.NetworkId.String())}))()
+		sam.awaitMoveOpen(ctx, t)
+		sam.requireNoAppOffers(ctx, t, "on Pro, with moves open")
 		photos.saved(ctx, t, photos.repoId, "photo-2.bin")
 		requireUserHome5Local(ctx, t, world)
 		status := photos.status(ctx, t)
@@ -244,8 +252,31 @@ func (self *userHome7Sam) awaitLimits(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Neither app nor the NAS offers to move anything: no migration waits, and the line above the app's tabs is empty.
+// Waits until both apps have heard that our servers take moves, without which none could offer one.
+func (self *userHome7Sam) awaitMoveOpen(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for name, app := range map[string]*sdk.Sidecar{"phone": self.phone.app, "tablet": self.tablet.app} {
+		if err := controlPlaneAwait(ctx, userHome7ShownLimit, time.Second, func() (bool, error) {
+			limits, known := app.Core().StorageLimits()
+			return known && limits.StorageMoveOpen, nil
+		}); err != nil {
+			t.Fatalf("the %s has not heard that our servers take moves: %v", name, err)
+		}
+	}
+}
+
+// Neither app nor the NAS offers to move anything.
 func (self *userHome7Sam) requireNoOffer(ctx context.Context, t testing.TB, step string) {
+	t.Helper()
+	self.requireNoAppOffers(ctx, t, step)
+	words, err := self.world.Nas.run(ctx, "storage", "migrate")
+	if err != nil || !slices.Contains(strings.Split(strings.TrimSpace(words), "\n"), "no migration waits") {
+		t.Fatalf("%s: ur storage migrate on the NAS: %v\n%s", step, err, words)
+	}
+}
+
+// No migration waits in either app, the line above its tabs is empty, and its storage's page offers no move.
+func (self *userHome7Sam) requireNoAppOffers(ctx context.Context, t testing.TB, step string) {
 	t.Helper()
 	for name, app := range map[string]*sdk.Sidecar{"phone": self.phone.app, "tablet": self.tablet.app} {
 		answers := make(chan error, 1)
@@ -275,10 +306,9 @@ func (self *userHome7Sam) requireNoOffer(ctx context.Context, t testing.TB, step
 		}); err != nil || bar.Kind != "none" {
 			t.Fatalf("%s: the %s's bar shows %q: %v", step, name, bar.Kind, err)
 		}
-	}
-	words, err := self.world.Nas.run(ctx, "storage", "migrate")
-	if err != nil || !slices.Contains(strings.Split(strings.TrimSpace(words), "\n"), "no migration waits") {
-		t.Fatalf("%s: ur storage migrate on the NAS: %v\n%s", step, err, words)
+		if status := homeStorageStatus(ctx, t, app); status.CanMoveToHosted {
+			t.Fatalf("%s: the %s's storage's page offers a move: %+v", step, name, status)
+		}
 	}
 }
 
