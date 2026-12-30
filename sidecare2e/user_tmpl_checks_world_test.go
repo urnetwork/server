@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -299,7 +300,35 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		}
 		self.addRunner(ctx, t)
 		body(ctx, t, self)
+		self.tellHostAsked(t)
 	})
+}
+
+// Says how often the case asked the git host's API, what for, and how much of it the host counts against the hourly limit
+// of a person (it answers 304 to the rest, oauth_service_held.go), and its busiest minute.
+func (self *tmplChecksWorld) tellHostAsked(t testing.TB) {
+	t.Helper()
+	asked, counted, times := map[string]int{}, 0, []time.Time{}
+	for _, request := range self.git.Requests() {
+		if strings.HasPrefix(request.Operation, "git.") || request.Token == "" {
+			// git's own protocol and a public page have no such limit
+			continue
+		}
+		asked[request.Operation]++
+		times = append(times, request.At)
+		if request.Status != http.StatusNotModified {
+			counted++
+		}
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	busiest := 0
+	for first, last := 0, 0; last < len(times); last++ {
+		for time.Minute <= times[last].Sub(times[first]) {
+			first++
+		}
+		busiest = max(busiest, last-first+1)
+	}
+	t.Logf("the git host was asked %d times, %d in the busiest minute, and counts %d of them, over %d calls of the models: %v", len(times), busiest, counted, len(self.model.Calls()), asked)
 }
 
 // The schedules and their runs alone move: the world gives each device the servers' time, which its signed writes and
