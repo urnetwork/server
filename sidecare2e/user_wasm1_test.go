@@ -117,7 +117,7 @@ func TestE2eUserWasm1(t *testing.T) {
 	settings.TerminalTimeout = settings.CaseTimeout
 	runUserWebWorld(t, newUserVariantRun(t, "WASM-1", userVariantHosted), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		note := world.privacy.Canary("visitor-note")
-		folder := world.pushUserGoApp(ctx, t, git, userWasm1Name, userWasm1Source)
+		_, folder := world.pushUserGoApp(ctx, t, git, userWasm1Name, userWasm1Source)
 
 		terminal := world.Laptop.Terminal(ctx, t, "go", "run", folder)
 		site := world.runUserWasm1(ctx, t, terminal)
@@ -177,8 +177,8 @@ func requireUserGoCompiler(t *testing.T) string {
 }
 
 // Dana makes a repository on her laptop, writes the Go app name into a folder of its clone and pushes it. Answers the
-// folder.
-func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git string, name string, source string) string {
+// repository, for clones on her other computers, and the folder.
+func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git string, name string, source string) (*userStore1Journey, string) {
 	t.Helper()
 	made := &sidecar.GitRepositoryView{}
 	output, err := self.Laptop.run(ctx, "repo", "create", "Go apps", "--json")
@@ -207,7 +207,7 @@ func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git 
 	clone.run(ctx, t, "add", "--", name)
 	clone.run(ctx, t, "commit", "--quiet", "-m", "A note for whoever comes")
 	clone.run(ctx, t, "push", "--quiet", "origin", "HEAD:refs/heads/main")
-	return folder
+	return journey, folder
 }
 
 // Dana answers what `ur go run` asks: that the file may run, that it may use its folder, and who may open its address,
