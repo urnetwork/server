@@ -244,6 +244,48 @@ func TestComputeDisputeRepeatedAfterItsCreditCameBack(t *testing.T) {
 	}
 }
 
+// The suspension of a chargeback ends by the staff's own act after a review, and by nothing before it: not by credit bought
+// later, nor by the end of an operator's hold.
+func TestComputeDisputeReviewedByTheStaff(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		const disputeId = "dp_synthetic_reviewed"
+		payment := newTestComputePackPaid(t)
+		reviewer := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}
+		previousEnv := abuseComputeHoldDeps.env
+		abuseComputeHoldDeps.env = payment.instance.deps.Env
+		t.Cleanup(func() { abuseComputeHoldDeps.env = previousEnv })
+		act := func(fields string) any {
+			t.Helper()
+			result, err := AbuseStaffAction(payment.ctx, reviewer, []byte(`{"network_id":"`+payment.networkId.String()+`",`+fields+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Result
+		}
+		requireState := func(state sidecarmodel.ComputeAccountState) {
+			t.Helper()
+			got, err := sidecarcontroller.ComputeAccountStateOf(payment.instance.deps.Env(), payment.ctx, payment.networkId)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, got, state)
+		}
+		payment.deliver("charge.dispute.created", payment.dispute(disputeId, "needs_response"))
+		payment.giveBack("case_synthetic_later")
+		act(`"kind":"compute_resume"`)
+		payment.requireSuspended(true)
+		requireState(sidecarmodel.ComputeAccountStateSuspended)
+		connect.AssertEqual(t, act(`"kind":"compute_hold"`).(*AbuseStaffComputeHoldRead).ChargebackSuspended, true)
+
+		review := `"kind":"compute_resume","chargeback":true,"review":"case-17"`
+		connect.AssertEqual(t, *act(review).(*AbuseStaffComputeChargebackView), AbuseStaffComputeChargebackView{NetworkId: payment.networkId, Reviewed: 1, State: "active"})
+		payment.deliver("charge.dispute.funds_withdrawn", payment.dispute(disputeId, "needs_response"))
+		payment.requireSuspended(false)
+		requireState(sidecarmodel.ComputeAccountStateActive)
+		payment.requireBalance(payment.nanoUsd)
+		connect.AssertEqual(t, *act(review).(*AbuseStaffComputeChargebackView), AbuseStaffComputeChargebackView{NetworkId: payment.networkId, State: "active"})
+		connect.AssertEqual(t, act(`"kind":"compute_hold"`).(*AbuseStaffComputeHoldRead).ChargebackSuspended, false)
+	})
+}
+
 // Stripe orders no events. A dispute whose won close is the first to come takes nothing afterwards; another dispute's
 // events, and a refund's, still do.
 func TestComputeDisputeWonBeforeItsOtherEvents(t *testing.T) {

@@ -12,12 +12,17 @@
 //	    is lost with its machine, and compute resume doesn't bring it back. It acts at once, asking nothing
 //	compute resume <network>
 //	    ends the hold; nothing restarts on its own, and the person starts their computers again
+//	compute resume <network> --chargeback --review=<reference>
+//	    ends instead the suspension that a card's chargeback left (§9.11), once a person has looked at it: the network
+//	    can use credit it buys from now on. What the bank took back stays owed, and a hold stands. The lots keep who,
+//	    when and the reference
 //	compute hold <network>
-//	    reads the hold, its reason and since when, for support to answer the person their computer's card sends there;
-//	    it changes nothing. The reason is staff's: a takedown's is never said to the person (§17.3)
+//	    reads the hold, its reason and since when, and whether a chargeback suspends the network, for support to answer
+//	    the person their computer's card sends there; it changes nothing. The reason is staff's: a takedown's is never said to the person (§17.3)
 //
 // The first two print the route's answer as JSON: the hold as it stands, whether this changed it, whether every broker reads it
-// at once (`projected`) and what the enclaves' stop came to; the third the hold alone. All are safe to repeat: a network held for that class,
+// at once (`projected`) and what the enclaves' stop came to; a chargeback's review, how many it ended and the network's
+// state after it; compute hold what stands. All are safe to repeat: a network held for that class,
 // or not held, is answered as it stands. `resume --search --review=<reference>` is how question
 // compute-plan-search-suspension-clear's answer (QD-1374) clears a network's web search suspension once reviewed; it
 // waits for SRCH's compute_search_flag (SRCH-M13-08), so this build refuses it and sends nothing.
@@ -61,8 +66,8 @@ func init() {
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute resume",
-		usage:   "<network id> [--search --review=<reference>] " + computeAbuseClientUsage,
-		summary: "End a network's compute suspension; nothing restarts on its own (§17.2). --search, a web search suspension's clear, waits for SRCH-M13-08 and is refused.",
+		usage:   "<network id> [--chargeback --review=<reference> | --search --review=<reference>] " + computeAbuseClientUsage,
+		summary: "End a network's compute suspension; nothing restarts on its own (§17.2). --chargeback ends instead the suspension that a card's chargeback left, once a person has looked at it (§9.11): credit bought from now on can be used, and what the bank took back stays owed. --search, a web search suspension's clear, waits for SRCH-M13-08 and is refused.",
 		run: func(args []string, out io.Writer) error {
 			return runComputeAbuseCommand(context.Background(), controller.AbuseStaffKindComputeResume, args, out, defaultAbuseStaffKindSettings(), defaultAbuseStaffKindDeps())
 		},
@@ -70,7 +75,7 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute hold",
 		usage:   "<network id> " + computeAbuseClientUsage,
-		summary: "Show a network's compute suspension, its reason and since when, changing nothing (§17.2); the reason is for staff, and a takedown's is never said to the person (§17.3).",
+		summary: "Show a network's compute suspension, its reason and since when, and whether a chargeback suspends it, changing nothing (§17.2); the reason is for staff, and a takedown's is never said to the person (§17.3).",
 		run: func(args []string, out io.Writer) error {
 			return runComputeAbuseCommand(context.Background(), controller.AbuseStaffKindComputeHold, args, out, defaultAbuseStaffKindSettings(), defaultAbuseStaffKindDeps())
 		},
@@ -87,7 +92,8 @@ func parseComputeAbuseArgs(kind string, args []string) (*abuseStaffClientFlags, 
 	flags.String("bearer", "", "refused: the bearer is read from its file")
 	reason := flags.String("reason", "", "the class the hold is for")
 	search := flags.Bool("search", false, "clear the network's web search suspension after review (refused in this build)")
-	review := flags.String("review", "", "the review's reference, with --search")
+	chargeback := flags.Bool("chargeback", false, "end the suspension a card's chargeback left, after review")
+	review := flags.String("review", "", "the review's reference, with --chargeback or --search")
 	positionals, err := parseSidecarctlArgs(flags, args)
 	if err != nil {
 		return nil, nil, err
@@ -110,8 +116,8 @@ func parseComputeAbuseArgs(kind string, args []string) (*abuseStaffClientFlags, 
 	body := map[string]any{"kind": kind, "network_id": networkId.String()}
 	switch kind {
 	case controller.AbuseStaffKindComputeSuspend:
-		if given["search"] || given["review"] {
-			return nil, nil, sidecarctlUsageErrorf("--search and --review are resume's")
+		if given["search"] || given["review"] || given["chargeback"] {
+			return nil, nil, sidecarctlUsageErrorf("--search and --review are resume's, as --chargeback is")
 		}
 		if _, err := sidecarmodel.ParseComputeAbuseHoldReason(*reason); err != nil {
 			return nil, nil, sidecarctlUsageErrorf("--reason must be one of %s", strings.Join(sidecarmodel.ComputeAbuseHoldReasonWords(), ", "))
@@ -121,8 +127,17 @@ func parseComputeAbuseArgs(kind string, args []string) (*abuseStaffClientFlags, 
 		if given["reason"] {
 			return nil, nil, sidecarctlUsageErrorf("--reason is suspend's: a resume ends the hold whatever it was for")
 		}
-		if given["review"] && !*search {
-			return nil, nil, sidecarctlUsageErrorf("--review goes with --search")
+		if *search && *chargeback {
+			return nil, nil, sidecarctlUsageErrorf("--search and --chargeback end one suspension each: run them one after the other")
+		}
+		if given["review"] && !*search && !*chargeback {
+			return nil, nil, sidecarctlUsageErrorf("--review goes with --search or --chargeback")
+		}
+		if *chargeback {
+			if strings.TrimSpace(*review) == "" {
+				return nil, nil, sidecarctlUsageErrorf("--chargeback takes --review=<reference>, the review that cleared the network")
+			}
+			body["chargeback"], body["review"] = true, *review
 		}
 		if *search && strings.TrimSpace(*review) == "" {
 			return nil, nil, sidecarctlUsageErrorf("--search takes --review=<reference>, the review that cleared the network")
@@ -133,7 +148,7 @@ func parseComputeAbuseArgs(kind string, args []string) (*abuseStaffClientFlags, 
 			return nil, nil, errors.New("clearing a web search suspension (--search, QD-1374) waits for SRCH-M13-08's compute_search_flag: nothing was sent")
 		}
 	case controller.AbuseStaffKindComputeHold:
-		if given["reason"] || given["search"] || given["review"] {
+		if given["reason"] || given["search"] || given["review"] || given["chargeback"] {
 			return nil, nil, sidecarctlUsageErrorf("hold only reads: it takes the network's id alone")
 		}
 	default:
