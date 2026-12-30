@@ -1343,8 +1343,8 @@
         {
             "id": 39,
             "type": "timeseries",
-            "title": "request deadlines ended during a check / s, by service and host",
-            "description": "Requests whose own deadline ended while they waited for a check, counted by HandleRequestError1 without an unexpected-error report. Today these are the proxy's checks of a request: the caller, the plan and the pinned exit. The request is answered as before; only the report with its stack is gone. Normally near zero. A rise means that these checks wait too long, usually on the database or Redis. On all hosts at once, read PgBouncer clients waiting and the DB acquire wait at the top; on one host, read that host's CPU and network.",
+            "title": "request deadlines ended during a check or a read / s, by service and host",
+            "description": "Requests whose own deadline ended while they waited for a check, and reads of a request that ran out of a short time of their own, counted by HandleRequestError1 and HandleRequestError2 without an unexpected-error report. On the proxy these are its checks of a request (the caller, the plan and the pinned exit), normally near zero, and its payout group reads; on the api they are payout group reads. After a payout group read that ran out of its time the request goes on without fresh groups; the api dashboard counts those reads by outcome. The request is answered as before; only the report with its stack is gone. A rise means that these checks and reads wait too long, usually on the database or Redis. On all hosts at once, read PgBouncer clients waiting and the DB acquire wait at the top; on one host, read that host's CPU and network.",
             "gridPos": {
                 "h": 8,
                 "w": 24,
