@@ -132,6 +132,19 @@ func checkMailDnsTwins(t testing.TB, mail bool) {
 		return &mailDnsTwin{id: networkId, apex: apex}
 	}
 	faulted, twin := open(), open()
+	if mail {
+		// each zone's policy id is the second its mail went on: the twin takes the faulted one's, and writes its zone again
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_dns_zone SET mail_policy_change =
+					(SELECT mail_policy_change FROM network_dns_zone WHERE root = $1 AND network_id = $2)
+				WHERE root = $1 AND network_id = $3
+			`, root, faulted.id, twin.id))
+		})
+		if _, err := DnsSetMailRecords(ctx, twin.id, root, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	host := &mailDnsTwinHost{late: map[string]string{}, silent: map[string]bool{}}
 	job := NewMailDnsJob(host)
 	// no device of either network is enrolled to be told of a key record

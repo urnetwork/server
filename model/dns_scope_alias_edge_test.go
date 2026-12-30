@@ -169,8 +169,8 @@ func TestSyncDnsEdgeZonesServesATeamScopesEdgeAndMail(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
-		testDnsLogHere(ctx, networkId)
+		// its log at our servers before the label is drawn, so that * and @ follow grants from the draw on
+		networkId, apex := testDnsNetworkLogHere(t, ctx, root)
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
