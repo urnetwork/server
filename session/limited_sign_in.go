@@ -34,6 +34,11 @@ func SignInAgainRequired() error {
 	return sessionError(SignInAgainCode)
 }
 
+// What a person reads of that refusal, for an answer that names it before the act.
+func SignInAgainMessage() string {
+	return sessionErrorMessages[SignInAgainCode]
+}
+
 // Whether the credential is a limited sign-in.
 func (self *ByJwt) LimitedSignIn() bool {
 	if self.StrictExp {

@@ -1046,6 +1046,87 @@ func TestGetNetworkTeamBilling(t *testing.T) {
 	})
 }
 
+// Only the person buys seats, whom the role gate let through: an API key of theirs, with every scope
+// or of the time before scopes, what an auth code made from one signs in, a connected app's token and
+// an identity with no command are refused at the read, the quote, the added and the removed seat. No
+// charge is made, none is left open, and the person then makes the same change.
+func TestTeamSeatsAreThePersonsAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		team := newTestPaidSeats(t, ctx, env, "person", false, 1)
+		now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+		defer testSetTeamSeatsNow(now)()
+		added, removed := team.quote(t, 5).Quote, team.quote(t, 3).Quote
+		argsOf := func(quote *TeamSeatsQuote) *TeamSeatsArgs {
+			return &TeamSeatsArgs{
+				Seats: quote.Seats, FromSeats: quote.FromSeats, FromNextSeats: quote.FromNextSeats,
+				AmountNow: quote.AmountNow, Currency: quote.Currency, ProrationTime: quote.ProrationTime,
+			}
+		}
+
+		keyId := server.NewId()
+		for _, credential := range []struct {
+			name string
+			set  func(clientSession *session.ClientSession)
+		}{
+			{"an API key of before scopes", func(clientSession *session.ClientSession) {
+				clientSession.ApiKeyAuthenticated, clientSession.ApiKeyId = true, &keyId
+			}},
+			{"an API key with every scope", func(clientSession *session.ClientSession) {
+				clientSession.ApiKeyAuthenticated, clientSession.ApiKeyId = true, &keyId
+				clientSession.ApiKeyScopes = []string{model.ApiKeyScopeAll}
+			}},
+			{"a sign-in made from an API key", func(clientSession *session.ClientSession) {
+				clientSession.ByJwt.ApiKeyId = &keyId
+			}},
+			{"a connected app's token", func(clientSession *session.ClientSession) {
+				clientSession.UnsignedIdentity, clientSession.OauthClient = true, &session.OauthClientUse{}
+			}},
+			{"an identity with no command", func(clientSession *session.ClientSession) {
+				clientSession.UnsignedIdentity = true
+			}},
+			{"a device's token", func(clientSession *session.ClientSession) {
+				clientId := server.NewId()
+				clientSession.ByJwt.ClientId = &clientId
+			}},
+		} {
+			byJwt := *team.clientSession.ByJwt
+			clientSession := session.Testing_CreateClientSession(ctx, &byJwt)
+			credential.set(clientSession)
+			for _, call := range []struct {
+				name string
+				run  func() error
+			}{
+				{"reads the seats", func() error { _, err := GetNetworkTeamBilling(clientSession); return err }},
+				{"prices a seat", func() error {
+					_, err := TeamSeatsQuoteOf(&TeamSeatsQuoteArgs{Seats: 5}, clientSession)
+					return err
+				}},
+				{"adds a seat", func() error { _, err := TeamSeatsChange(argsOf(added), clientSession); return err }},
+				{"removes a seat", func() error { _, err := TeamSeatsChange(argsOf(removed), clientSession); return err }},
+			} {
+				if err := call.run(); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+					t.Errorf("%s %s: %v", credential.name, call.name, err)
+				}
+			}
+			clientSession.Cancel()
+		}
+		forms, charges, furtherSeats := env.seatUpdates(team.subscriptionId)
+		if len(forms) != 0 || len(charges) != 0 || furtherSeats != 1 {
+			t.Errorf("Stripe was asked for %v, charged %v and holds %d further seats", forms, charges, furtherSeats)
+		}
+		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(4))
+		requireTeamSeatEvents(t, ctx, team)
+
+		if made := team.change(t, added); made.Error != nil || made.Seats != 5 {
+			t.Fatalf("the person's own change: %+v", made)
+		}
+		requireTeamSeatEvents(t, ctx, team, model.AdminEventActionBillingSeats)
+	})
+}
+
 // A one-command admin token (`ur admin team`): each of the four routes runs its command once, a
 // replay answers the first answer and charges nothing, one whose first use has no answer says so,
 // and a token without the all scope spends nothing.
