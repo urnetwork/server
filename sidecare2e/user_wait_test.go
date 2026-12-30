@@ -20,14 +20,16 @@ func userRecoveryWait(ctx context.Context, t testing.TB, phase string, check fun
 }
 
 // Waits until device's person can begin a chat: the vault that keeps it is finished. Until then nothing is sealed for it
-// (sidecar's record_vault_unfinished.go), and the app answers that the storage is still being set up.
+// (sidecar's record_vault_unfinished.go), and the app answers that the storage is still being set up. A device that asked
+// evs of a vault another one was still making asks again after 5 s, twice that after each further refusal
+// (RecordVaultSettings), which the limit leaves room for.
 func awaitUserVaultReady(ctx context.Context, t testing.TB, device *sidecar.Sidecar) {
 	t.Helper()
 	record, err := device.Record()
 	if err != nil {
 		t.Fatal(err)
 	}
-	userRecoveryWait(ctx, t, "the person's vault to be finished", func() (bool, error) {
+	userRecoveryWaitWithin(ctx, t, time.Minute, "the person's vault to be finished", func() (bool, error) {
 		err := record.VaultReady()
 		return err == nil, err
 	})
