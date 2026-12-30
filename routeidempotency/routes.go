@@ -703,6 +703,12 @@ var byRoute = map[string]Entry{
 			}
 		},
 	},
+	// asks for an early access program, or leaves its waiting list. Each
+	// operation spends one of the network's attempts of the hour
+	// (model.EarlyAccessActionSettings). A second request keeps the place, and a
+	// second leave finds nothing to leave.
+	"POST /early-access/request": {Policy: earlyAccessPolicy},
+	"POST /early-access/leave":   {Policy: earlyAccessPolicy},
 	// end of the routes no group covered
 
 	// The routes that take no keys, listed for their facts: a key added to
@@ -871,4 +877,14 @@ func Policy(route *router.Route) *router.IdempotencyPolicy {
 // and those listed for their facts alone.
 func Entries() map[string]Entry {
 	return maps.Clone(byRoute)
+}
+
+// The two calls of the early access programs. Losing Redis costs a repeat one
+// attempt of the hour and never a place, so its store is enough.
+func earlyAccessPolicy() *router.IdempotencyPolicy {
+	return &router.IdempotencyPolicy{
+		Store:    router.RedisIdempotencyStore(),
+		Scope:    router.IdempotencyScopeCaller,
+		Settings: router.DefaultIdempotencySettings(),
+	}
 }

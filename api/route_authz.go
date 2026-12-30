@@ -184,6 +184,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/embed":                            routeAccessNetwork,   // the network's Embed state; the model refuses a client token too
 	"POST /network/embed/request":                   routeAccessNetwork,   // ask for an Embed starter pack; the model takes the sign-in token only
 	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
+	"GET /early-access":                             routeAccessNetwork,   // where the network stands with a program; the model takes the sign-in token only
+	"POST /early-access/request":                    routeAccessNetwork,   // ask for a program; the model takes the sign-in token only
+	"POST /early-access/leave":                      routeAccessNetwork,   // leave its waiting list; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences

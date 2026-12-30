@@ -147,6 +147,9 @@ func registry() []specEndpoint {
 		{method: "GET", path: "/network/embed", argType: nil, resultType: rt(model.NetworkEmbedResult{})},
 		{method: "POST", path: "/network/embed/request", argType: rt(model.NetworkEmbedRequestArgs{}), resultType: rt(model.NetworkEmbedResult{})},
 		{method: "POST", path: "/network/embed/accept", argType: rt(model.NetworkEmbedAcceptArgs{}), resultType: rt(model.NetworkEmbedResult{})},
+		{method: "GET", path: "/early-access", argType: nil, resultType: rt(model.EarlyAccessResult{})},
+		{method: "POST", path: "/early-access/request", argType: rt(model.EarlyAccessArgs{}), resultType: rt(model.EarlyAccessResult{})},
+		{method: "POST", path: "/early-access/leave", argType: rt(model.EarlyAccessArgs{}), resultType: rt(model.EarlyAccessResult{})},
 		// the public Services contact form (EMBED1.md)
 		{method: "POST", path: "/services/contact-sales", argType: rt(model.ServicesContactSalesArgs{}), resultType: rt(model.ServicesContactSalesResult{})},
 		{method: "POST", path: "/friends/apply", argType: rt(model.FriendsApplyArgs{}), resultType: rt(model.FriendsApplyResult{})},

@@ -256,6 +256,13 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/embed/request", handlers.NetworkEmbedRequest),
 		router.NewRoute("POST", "/network/embed/accept", handlers.NetworkEmbedAccept),
 
+		// the programs that aren't open to everybody yet, the beta of Burner and
+		// Bot: where the network stands, ask, and leave the waiting list. The
+		// network's sign-in token only
+		router.NewRoute("GET", "/early-access", handlers.EarlyAccessGet),
+		router.NewRoute("POST", "/early-access/request", handlers.EarlyAccessRequest),
+		router.NewRoute("POST", "/early-access/leave", handlers.EarlyAccessLeave),
+
 		// the public Services contact form (EMBED1.md)
 		router.NewRoute("POST", "/services/contact-sales", handlers.ServicesContactSales),
 
