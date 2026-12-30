@@ -58,6 +58,21 @@ func deletionPolicy() *router.IdempotencyPolicy {
 	}
 }
 
+// An act on the network's name. Its second run is refused, since the first ended
+// the X sign-in or the claim that it names, so a repeat of a lost answer read as
+// a failure. The answers are the person's own: an X sign-in's handle and proof
+// are of the person who signed in, and only who claims a name reads the X
+// account of the claim. So a key belongs to one member's sign-in, not to the
+// network. Redis: a run again without the record changes nothing.
+func networkNamePolicy() *router.IdempotencyPolicy {
+	return &router.IdempotencyPolicy{
+		Store:          router.RedisIdempotencyStore(),
+		Scope:          router.IdempotencyScopeCaller,
+		BindMembership: true,
+		Settings:       router.DefaultIdempotencySettings(),
+	}
+}
+
 // The table, by "METHOD pattern" (Key). A keyed request to a route with a
 // policy runs at most once per caller and key, and its repeats get its first
 // answer; a request without a key runs as before. The api's
@@ -720,6 +735,23 @@ var byRoute = map[string]Entry{
 		},
 	},
 	// end of the routes no group covered
+
+	// the acts on the network's name (networkNamePolicy). Each names what a
+	// second operation is answered.
+
+	// ends the sign-in at X and makes its proof. Second operation: expired
+	"POST /network/name/x-finish": {Policy: networkNamePolicy},
+	// takes or claims the name, and spends the proof. Second operation: expired
+	"POST /network/name/claim": {Policy: networkNamePolicy},
+	// ends the network's own claim. Second operation: settled
+	"POST /network/name/claim-cancel": {Policy: networkNamePolicy},
+	// renames the network and lets the claimed name go. Second operation:
+	// refused, the claim has ended; with check_only it only reads
+	"POST /network/name/hand-over": {Policy: networkNamePolicy},
+	// objects, and opens a person's case. Second operation: settled, and opens
+	// no other case
+	"POST /network/name/object": {Policy: networkNamePolicy},
+	// end of the acts on the network's name
 
 	// The routes that take no keys, listed for their facts: a key added to
 	// one of them takes the policy they call for.
