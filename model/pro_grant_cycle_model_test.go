@@ -223,23 +223,31 @@ func TestProCyclesStopAtTheEndOfAPaidTerm(t *testing.T) {
 }
 
 // A cycle carries each period's revenue pro-rated to the part of it the cycle
-// covers: twelve cycles carry a year's revenue once, and two markets both count.
+// covers: twelve cycles carry a year's revenue once, to the last nano cent and
+// whatever the amount, and two markets both count.
 func TestProCycleSubsidyNetRevenueCountsEachPeriodOnce(t *testing.T) {
-	yearly := []ProPaidPeriod{paidPeriod("2026-03-15T08:00:00Z", "2027-03-15T08:00:00Z", 28)}
-	total := NanoCents(0)
-	head := time.Time{}
-	now := cycleTime("2026-03-15T08:00:00Z")
-	for {
-		cycle, ok := NextProCycle(yearly, head, now)
-		if !ok {
-			break
+	for _, revenue := range []NanoCents{UsdToNanoCents(28), UsdToNanoCents(36.5), 28_000_000_001, 27_999_999_999, 11, 1} {
+		yearly := []ProPaidPeriod{{StartTime: cycleTime("2026-03-15T08:00:00Z"), EndTime: cycleTime("2027-03-15T08:00:00Z"), NetRevenue: revenue}}
+		total := NanoCents(0)
+		head := time.Time{}
+		now := cycleTime("2026-03-15T08:00:00Z")
+		for {
+			cycle, ok := NextProCycle(yearly, head, now)
+			if !ok {
+				break
+			}
+			total += proCycleSubsidyNetRevenue(yearly, cycle)
+			head = cycle.EndTime
+			now = cycle.EndTime.Add(time.Minute)
 		}
-		total += proCycleSubsidyNetRevenue(yearly, cycle)
-		head = cycle.EndTime
-		now = cycle.EndTime.Add(time.Minute)
+		if total != revenue {
+			t.Fatalf("the year's cycles carry %d, want the year's revenue %d", total, revenue)
+		}
 	}
-	if diff := total - UsdToNanoCents(28); diff < -UsdToNanoCents(0.0001) || UsdToNanoCents(0.0001) < diff {
-		t.Fatalf("the year's cycles carry %d, want the year's revenue %d", total, UsdToNanoCents(28))
+	// a month of 30 days, and an amount whose product with it a float64 rounds down
+	uneven := paidPeriod("2026-11-05T00:00:00Z", "2026-12-05T00:00:00Z", 0.945)
+	if got := proCycleSubsidyNetRevenue([]ProPaidPeriod{uneven}, ProCycle{StartTime: uneven.StartTime, EndTime: uneven.EndTime}); got != uneven.NetRevenue {
+		t.Fatalf("a monthly cycle carries %d, want its period's %d", got, uneven.NetRevenue)
 	}
 
 	monthly := paidPeriod("2026-11-05T00:00:00Z", "2026-12-05T00:00:00Z", 3.5)
@@ -250,6 +258,62 @@ func TestProCycleSubsidyNetRevenueCountsEachPeriodOnce(t *testing.T) {
 	both := []ProPaidPeriod{monthly, paidPeriod("2026-11-05T00:00:00Z", "2027-11-05T00:00:00Z", 36.5)}
 	if got := proCycleSubsidyNetRevenue(both, cycle); got <= UsdToNanoCents(3.5) {
 		t.Fatalf("two markets carry %d, want both", got)
+	}
+}
+
+// A Team paid by the month carries its whole payment in that month's grant, at
+// whichever second it was paid: a first period runs from the payment to the next
+// 00:00 UTC. Five seats bought at 09:19:04 for 59 cents carried a nano cent less
+// than the 41.3 that stay after fees, as one second in 26 of a day did (PAY-6).
+func TestTeamMonthCarriesItsWholePayment(t *testing.T) {
+	midnight := cycleTime("2026-12-31T00:00:00Z")
+	paid := func(seat *TeamSeat, revenue NanoCents) {
+		t.Helper()
+		start, end, ok := teamSeatMonth(seat, seat.PeriodStartTime)
+		if !ok || !start.Equal(seat.PeriodStartTime) || !end.Equal(seat.PeriodEndTime) {
+			t.Fatalf("the month paid at %s is [%s, %s)", seat.PeriodStartTime, start, end)
+		}
+		if got := paidPeriodRevenue(revenue, seat.PeriodStartTime, seat.PeriodEndTime, start, end); got != revenue {
+			t.Fatalf("the month paid at %s for %d seats carries %d of %d", seat.PeriodStartTime.Format(time.RFC3339), seat.SeatCount, got, revenue)
+		}
+	}
+	paid(&TeamSeat{SeatCount: 5, PeriodStartTime: cycleTime("2026-12-30T09:19:04Z"), PeriodEndTime: midnight}, 413_000_000)
+	const month = 31 * 24 * 60 * 60
+	for seconds := int64(1); seconds <= 24*60*60; seconds++ {
+		start := midnight.Add(-time.Duration(seconds) * time.Second)
+		// the first three seats cost 10 USD a month together, each further one 10 USD
+		for _, seatCount := range []int64{3, 5, 10} {
+			cents := max(1, 1000*(seatCount-2)*seconds/month)
+			seat := &TeamSeat{SeatCount: seatCount, PeriodStartTime: start, PeriodEndTime: midnight}
+			paid(seat, cents*7_000_000)
+			// an amount that no number of seats or cents divides
+			paid(seat, cents*7_000_000+1)
+		}
+	}
+}
+
+// A Team's year carries its payment once over its twelve months, each month by
+// its length, and nothing is lost where the amount divides by neither the months
+// nor the seats.
+func TestTeamYearCarriesItsPaymentOnce(t *testing.T) {
+	for _, revenue := range []NanoCents{UsdToNanoCents(560), 413_000_000, 413_000_001, 412_999_999, 11, 1, 0} {
+		seat := &TeamSeat{SeatCount: 7, YearTerm: true, PeriodStartTime: cycleTime("2026-12-31T09:18:27Z"), PeriodEndTime: cycleTime("2027-12-31T09:18:27Z")}
+		total, months := NanoCents(0), 0
+		for at := seat.PeriodStartTime; at.Before(seat.PeriodEndTime); months++ {
+			start, end, ok := teamSeatMonth(seat, at)
+			if !ok || !start.Equal(at) {
+				t.Fatalf("no month begins at %s", at)
+			}
+			got := paidPeriodRevenue(revenue, seat.PeriodStartTime, seat.PeriodEndTime, start, end)
+			if share := prorateNetRevenue(revenue, end.Sub(start), seat.PeriodEndTime.Sub(seat.PeriodStartTime)); got < share || share+1 < got {
+				t.Fatalf("the month from %s carries %d of %d, want %d or one more", start.Format(time.RFC3339), got, revenue, share)
+			}
+			total += got
+			at = end
+		}
+		if months != 12 || total != revenue {
+			t.Fatalf("a year's %d months carry %d, want its %d once", months, total, revenue)
+		}
 	}
 }
 
