@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -49,8 +50,9 @@ func TestAnEndedMembershipEndsItsApplications(t *testing.T) {
 		held := func(networkId server.Id, userId server.Id) int {
 			return len(ListOauthApplications(ctx, networkId, []server.Id{userId}, server.NowUtc()))
 		}
-		ended := func(networkId server.Id, userId server.Id) bool {
-			ended, err := OauthApplicationEnded(ctx, networkId, userId, testOauthApplicationClientId, server.NowUtc())
+		// whether the token that the application was issued at issueTime is refused
+		ended := func(networkId server.Id, userId server.Id, issueTime time.Time) bool {
+			ended, err := OauthApplicationEnded(ctx, networkId, userId, testOauthApplicationClientId, issueTime)
 			connect.AssertEqual(t, err, nil)
 			return ended
 		}
@@ -58,6 +60,7 @@ func TestAnEndedMembershipEndsItsApplications(t *testing.T) {
 		// a network's own person keeps what it approved when the network becomes a team, as its first Owner
 		network := newTestConvertNetwork(t, ctx, "apps-revoke")
 		testHoldOauthApplication(ctx, network.networkId, network.userId)
+		issueTime := server.NowUtc()
 		connect.AssertEqual(t, testOauthApproverStands(ctx, network.networkId, network.userId), true)
 		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
 		connect.AssertEqual(t, testOauthApproverStands(ctx, network.networkId, network.userId), true)
@@ -80,17 +83,40 @@ func TestAnEndedMembershipEndsItsApplications(t *testing.T) {
 			}))
 		})
 		connect.AssertEqual(t, held(network.networkId, network.userId), 0)
-		connect.AssertEqual(t, ended(network.networkId, network.userId), true)
+		connect.AssertEqual(t, ended(network.networkId, network.userId, issueTime), true)
 		connect.AssertEqual(t, testOauthApproverStands(ctx, network.networkId, network.userId), false)
 
 		deleted := newTestConvertNetwork(t, ctx, "apps-deleted")
 		deleted.convert(t, ctx, testNetworkTeams(server.NowUtc))
 		testHoldOauthApplication(ctx, deleted.networkId, deleted.userId)
+		issueTime = server.NowUtc()
 		if removed, _ := RemoveNetwork(ctx, deleted.networkId, nil); !removed {
 			t.Fatal("the team was not deleted")
 		}
 		connect.AssertEqual(t, held(deleted.networkId, deleted.userId), 0)
-		connect.AssertEqual(t, ended(deleted.networkId, deleted.userId), true)
+		connect.AssertEqual(t, ended(deleted.networkId, deleted.userId, issueTime), true)
+	})
+}
+
+// A member's end is asked before its transaction commits, and until then the approver still stands to an approval and an
+// exchange beside it. Their token is refused too, though its second is later than the one the end was asked in, and the
+// token of a later approval is taken.
+func TestATokenIssuedBesideAMembersEndIsEnded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, userId := server.NewId(), server.NewId()
+		issueTime := time.Time{}
+		server.Tx(ctx, func(tx server.PgTx) {
+			// the transaction waited three seconds past its end
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, userId, server.NowUtc().Add(-3*time.Second))
+			issueTime = server.NowUtc()
+		})
+		ended, err := OauthApplicationEnded(ctx, networkId, userId, testOauthApplicationClientId, issueTime)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, ended, true)
+		ended, err = OauthApplicationEnded(ctx, networkId, userId, testOauthApplicationClientId, server.NowUtc().Add(2*time.Second))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, ended, false)
 	})
 }
 

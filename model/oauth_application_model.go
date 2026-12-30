@@ -15,7 +15,9 @@ package model
 //	mark     {oauth_end_<network_id>_<user_id>} for every application of the person in the network, and the same with
 //	         _<sha256 of the client id> for one: the second of the end, as Unix time. A token issued in that second or
 //	         before it is refused, and one issued after a new approval is taken, since an approval takes a person
-//	         longer than the second. The mark goes only forwards, and lives a little longer than the longest token
+//	         longer than the second. The mark goes only forwards, and lives a little longer than the longest token. An
+//	         ended membership's is set past its commit and holds that second, since until then an approval and its
+//	         exchange can both pass beside the end
 //	stands   the second line, for a path that forgets the end or a network that was deleted: an
 //	         approval, a code's exchange and a renewal each ask, in their own transaction, whether the approver may
 //	         still approve an application for the network (OauthApproverStandsInTx)
@@ -481,8 +483,15 @@ func OweOauthApplicationsEndMarkInTx(ctx context.Context, tx server.PgTx, end *O
 		}
 		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
 		defer cancel()
-		// a failure is left to the task
-		SetOauthApplicationsEndMark(markCtx, end)
+		// The end is asked before the commit, and until the commit the approver still stands to every other transaction.
+		// An approval and its exchange that both began past the end's statements were not waited for, and their token can
+		// be of a later second than the end. So the mark holds this one, by the clock the token was signed by
+		committed := *end
+		if now := server.NowUtc(); committed.EndTime.Before(now) {
+			committed.EndTime = now
+		}
+		// a failure is left to the task, whose mark holds the end's own second
+		SetOauthApplicationsEndMark(markCtx, &committed)
 		return nil
 	})
 }
