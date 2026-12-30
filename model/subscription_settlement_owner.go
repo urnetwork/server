@@ -33,13 +33,16 @@ type contractSettlementReport struct {
 // The caller keeps this owner local to one transaction and never returns it in
 // a post. A rollback, retry or another contract always performs a new read.
 type contractSettlementOwner struct {
-	participants        contractParticipantOwner
-	usageOriginIsSource *bool
-	priorOutcome        *ContractOutcome
-	capacity            ByteCount
-	unverified          bool
-	retained            []byte
-	reports             []contractSettlementReport
+	participants contractParticipantOwner
+	// the payer as the row stores it, before resolveContractSettlementOwnerInTx
+	// resolves one the row lacks
+	storedPayerNetworkId *server.Id
+	usageOriginIsSource  *bool
+	priorOutcome         *ContractOutcome
+	capacity             ByteCount
+	unverified           bool
+	retained             []byte
+	reports              []contractSettlementReport
 }
 
 // Keep the row lock and report read as successive statements: Read Committed
@@ -81,10 +84,14 @@ func readContractSettlementRowsInTx(ctx context.Context, tx server.PgTx, contrac
 // batch that may carry other statements before them.
 func queueContractSettlementRows(batch *pgx.Batch, contractId server.Id, owner *contractSettlementOwner) {
 	batch.Queue(renderContractIdDays(contractSettlementRowsLockSql, contractId), contractId).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&owner.participants.sourceNetworkId, &owner.participants.sourceId,
+		if err := row.Scan(&owner.participants.sourceNetworkId, &owner.participants.sourceId,
 			&owner.participants.destinationNetworkId, &owner.participants.destinationId,
 			&owner.participants.payerNetworkId, &owner.participants.companionContractId, &owner.participants.streamId,
-			&owner.usageOriginIsSource, &owner.priorOutcome, &owner.capacity, &owner.unverified, &owner.retained)
+			&owner.usageOriginIsSource, &owner.priorOutcome, &owner.capacity, &owner.unverified, &owner.retained); err != nil {
+			return err
+		}
+		owner.storedPayerNetworkId = owner.participants.payerNetworkId
+		return nil
 	})
 	batch.Queue(renderContractIdDays(contractSettlementClosesSql, contractId), contractId).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
@@ -127,7 +134,31 @@ func (self *contractSettlementOwner) usageSnapshotInTx(ctx context.Context, tx s
 	if err != nil {
 		return nil, err
 	}
-	return newContractUsageSnapshot(byteCount, participants)
+	return self.newUsageSnapshot(byteCount, participants)
+}
+
+// The even split of byteCount among participants, with what the close answers
+// the settlement's questions from.
+func (self *contractSettlementOwner) newUsageSnapshot(byteCount ByteCount, participants []ContractParticipant) (*contractUsageSnapshot, error) {
+	snapshot, err := newContractUsageSnapshot(byteCount, participants)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.origin = self.usageOrigin()
+	return snapshot, nil
+}
+
+// The names the epoch reader would read from the contract's row; nil for a
+// legacy direction, which has no usage origin.
+func (self *contractSettlementOwner) usageOrigin() *contractUsageOrigin {
+	if self.usageOriginIsSource == nil {
+		return nil
+	}
+	networkId := self.participants.destinationNetworkId
+	if *self.usageOriginIsSource {
+		networkId = self.participants.sourceNetworkId
+	}
+	return &contractUsageOrigin{networkId: networkId, payerNetworkId: self.storedPayerNetworkId}
 }
 
 // What the usage snapshot takes from its owner alone. Either the snapshot and
@@ -139,6 +170,9 @@ func (self *contractSettlementOwner) usageSnapshotPlan(outcome ContractOutcome) 
 	}
 	if self.unverified {
 		snapshot, err = retainedContractExpiryUsage(self.retained)
+		if snapshot != nil {
+			snapshot.origin = self.usageOrigin()
+		}
 		return snapshot, 0, false, err
 	}
 	if self.usageOriginIsSource == nil {
@@ -162,5 +196,5 @@ func (self *contractSettlementOwner) usageSnapshotFromRows(contractId server.Id,
 	if err != nil {
 		return nil, err
 	}
-	return newContractUsageSnapshot(byteCount, participants)
+	return self.newUsageSnapshot(byteCount, participants)
 }

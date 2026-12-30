@@ -1327,6 +1327,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the usage archive's capture leaves no copy of final usage, versioned by
 		// its position
 		[]snMainnetMigrationContract{providerUsageFinalSkipMigrationContract()},
+		// the settlement's answers about a contract's user and the payers a
+		// close leaves out of the pool, versioned by position
+		contractUsageAnswerMigrationContracts(),
 	))
 })
 

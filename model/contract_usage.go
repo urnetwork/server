@@ -25,6 +25,11 @@ type contractUsageSnapshot struct {
 	ExcludedReason  string                        `json:"excluded_reason,omitempty"`
 	Expiry          *contractUsageExpiry          `json:"expiry,omitempty"`
 	LegacyExclusion *contractUsageLegacyExclusion `json:"legacy_exclusion,omitempty"`
+
+	// what the close answers the settlement's questions from
+	// (contract_usage_answer.go); never part of the stored snapshot, nil in one
+	// that was read back
+	origin *contractUsageOrigin
 }
 
 // An explicitly reviewed repair retains missing historical usage as debt.

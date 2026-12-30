@@ -4202,7 +4202,8 @@ var (
             SET
                 outcome = $2,
                 close_time = clock_timestamp() AT TIME ZONE 'UTC',
-                provider_usage = $3
+                provider_usage = $3,
+                usage_answer = $4
             WHERE
                 contract_id = $1 AND
                 outcome IS NULL
@@ -4215,9 +4216,10 @@ var (
                 outcome = $2,
                 close_time = clock_timestamp() AT TIME ZONE 'UTC',
                 provider_usage = $3,
+                usage_answer = $4,
                 dispute = false,
                 usage_unverified = true,
-                expiration_time = LEAST(COALESCE(expiration_time, $4), $4)
+                expiration_time = LEAST(COALESCE(expiration_time, $5), $5)
             WHERE
                 contract_id = $1 AND
                 outcome IS NULL
@@ -4255,8 +4257,12 @@ func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx,
 func claimContractOutcomeRowInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, usage any, retirementTime *time.Time) (claimed bool, closedAt time.Time, sourceId server.Id, destinationId server.Id, returnErr error) {
 	// Return the database clock from the outcome write, avoiding another round
 	// trip while grants are held. The signed original uses this exact stored time.
+	//
+	// The settlement's answers about the contract's user are written with the
+	// snapshot they belong to (contract_usage_answer.go).
+	usage, usageAnswer := contractUsageArgsInTx(ctx, tx, usage)
 	claimSql := claimContractOutcomeSql
-	claimArgs := []any{contractId, outcome, usage}
+	claimArgs := []any{contractId, outcome, usage, usageAnswer}
 	if retirementTime != nil {
 		claimSql = claimRetiredContractOutcomeSql
 		claimArgs = append(claimArgs, *retirementTime)
@@ -5493,6 +5499,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			if !admitted {
 				server.Raise(errTransferBalanceOwnershipBusy)
 			}
+			usageArg, usageAnswer := contractUsageArgsInTx(ctx, tx, usage)
 			commandTag := server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -5501,7 +5508,8 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
                         outcome = $2,
                         close_time = $3,
                         usage_unverified = true,
-                        provider_usage = $4
+                        provider_usage = $4,
+                        usage_answer = $5
                     WHERE
                         contract_id = $1 AND
                         outcome IS NULL AND
@@ -5510,7 +5518,8 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 				openContract.contractId,
 				ContractOutcomeSettled,
 				server.NowUtc(),
-				usage,
+				usageArg,
+				usageAnswer,
 			))
 			claimed = commandTag.RowsAffected() == 1
 			if claimed {

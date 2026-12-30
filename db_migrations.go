@@ -12640,6 +12640,15 @@ var migrations = []any{
 	// running release says nothing and keeps copying as before. CREATE OR REPLACE
 	// FUNCTION locks no table and rewrites nothing.
 	newSqlMigration(providerUsageFinalSkipSql),
+
+	// The weekly settlement's answers about a contract's user, given at its close,
+	// and the payer networks a close leaves out of the pool
+	// (contract_usage_answer_schema.go): a nullable column without a default,
+	// under bounded locks that are tried again (db_contract_column_add.go), and a
+	// new table of at most one row, one table a migration. Nothing is rewritten, and a running release reads and
+	// writes neither. Apply before deploying the api, connect and the taskworker.
+	newContractColumnAddMigration(contractUsageAnswerMigrationId, contractUsageAnswerColumn, ""),
+	newSqlMigration(stMeasurementNetworksSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
