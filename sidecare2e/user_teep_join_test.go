@@ -507,7 +507,7 @@ func runUserTeep11(t *testing.T) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		service, own := world.seller.service, userTeeSlug+"-"+userTeeModelPart
-		text := userTeePublishedText(t, userTeeDisclosure)
+		text := userTeepPublishedText(t)
 		ptest := world.addBeside(text)
 		line := world.verified.Load().Provider(userTeeSlug)
 		rota := newUserTeepRota(world)
@@ -882,7 +882,7 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 	runUserTeeCaseOf(t, "TEEP-11", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
-		ptest := world.addBeside(userTeePublishedText(t, userTeeDisclosure))
+		ptest := world.addBeside(userTeepPublishedText(t))
 		rota := newUserTeepRota(world)
 		gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
 		clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Millisecond))

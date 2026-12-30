@@ -87,7 +87,7 @@ func runUserTeep10(t *testing.T) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		codenames := newUserTeepCodenames(t)
-		pending := userTeePublishedText(t, userTeeDisclosure)
+		pending := userTeepPublishedText(t)
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			policy.Disclosure(userTeeDisclosure).Locales = []*sidecar.ComputePolicyDisclosureText{pending}
 		})
