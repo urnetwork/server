@@ -45,9 +45,29 @@ func TestTestBinaryReadsOnlyAFixtureVault(t *testing.T) {
 	}
 }
 
+// Names the checked-in fixture for one test in a -trimpath build, which cannot locate it from its own file names: a
+// package's tests run in its directory, where the fixture is.
+func locateSyntheticTestResources(t *testing.T) {
+	t.Helper()
+	if syntheticTestResourceRoot != "" {
+		return
+	}
+	directory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(directory, "local", "testdata")
+	if _, err := os.Stat(filepath.Join(root, "vault")); err != nil {
+		t.Fatal(err)
+	}
+	syntheticTestResourceRoot = root
+	t.Cleanup(func() { syntheticTestResourceRoot = "" })
+}
+
 // The release gate's private fixture, the repository's synthetic testdata and
 // a vault a test writes below the temp directory stay readable.
 func TestTestBinaryReadsFixtureVaults(t *testing.T) {
+	locateSyntheticTestResources(t)
 	t.Setenv("WARP_ENV", "local")
 	t.Setenv(TestRealVaultEnv, "")
 
