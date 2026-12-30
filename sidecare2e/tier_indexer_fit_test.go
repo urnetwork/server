@@ -638,6 +638,7 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 	errs := make([]error, count)
 	took := make([]time.Duration, count)
 	edgeBefore := offlineMailWakeCounters()
+	processorBefore, waitBefore := tierProcessorTimes(t)
 	// One private MTA uses the stock simultaneous-session limit for its /24.
 	// Time queued at the sender still counts against the one-minute deadline.
 	sessions := min(count, mxedgeservice.DefaultMxEdgeSettings().NetworkSenderSessionCount)
@@ -648,7 +649,7 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 				at := start.Add(time.Duration(i) * 550 * time.Millisecond)
 				select {
 				case <-window.Done():
-					errs[i] = window.Err()
+					errs[i] = fmt.Errorf("never begun, the sender's sessions were at earlier ones until the minute ended: %w", window.Err())
 				case <-time.After(time.Until(at)):
 					began := time.Now()
 					messages[i], errs[i] = sendTierMessage(window, world, mail, settings, i, at, false)
@@ -674,6 +675,9 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 	sorted := slices.Sorted(slices.Values(took))
 	t.Logf("%d of %d first-attempt SMTP transactions accepted in %v, each in %v at the median and %v at the most",
 		count-failed, count, time.Since(start), sorted[count/2], sorted[count-1])
+	// cpu-1's processor is the indexer's own, and here the machine shares its processors with whatever else runs
+	processor, wait := tierProcessorTimes(t)
+	t.Logf("in the burst the process ran for %v, and its threads waited %v for a processor", processor-processorBefore, wait-waitBefore)
 	if 0 < failed {
 		// the edge closes a handshake for its own reasons too, which only its counts tell from the indexer's
 		for name, now := range offlineMailWakeCounters() {
@@ -684,6 +688,34 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 		t.FailNow()
 	}
 	return messages
+}
+
+// The processor time this process has had, and how long its live threads were ready to run and had no processor, which
+// tells a machine that was too busy from an indexer that is too slow. The wait is 0 where the system doesn't count it.
+func tierProcessorTimes(t testing.TB) (processor time.Duration, wait time.Duration) {
+	t.Helper()
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatal(err)
+	}
+	processor = time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+	threads, err := filepath.Glob("/proc/self/task/*/schedstat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, thread := range threads {
+		data, err := os.ReadFile(thread)
+		if err != nil {
+			// it has ended
+			continue
+		}
+		var ran, waited, slices int64
+		if _, err := fmt.Sscan(string(data), &ran, &waited, &slices); err != nil {
+			t.Fatalf("the scheduler's counts read %q: %v", data, err)
+		}
+		wait += time.Duration(waited)
+	}
+	return
 }
 
 // What the indexer's receiver says of itself, which tells a refusal by an indexer that stopped serving from the rest.
