@@ -263,9 +263,9 @@ func (self *t3WorldKeys) groupClient() (*sidecar.GkmGroupClient, error) {
 		defer self.stateLock.Unlock()
 		return self.upkeep
 	}
-	groupArgs.ReaderKeySha256 = func() []byte {
+	groupArgs.ReaderKeySha256 = func(repoId sidecar.Id) []byte {
 		if upkeep := upkeep(); upkeep != nil {
-			return upkeep.CurrentReaderKeySha256()
+			return upkeep.RepoReaderKeySha256(repoId)
 		}
 		return nil
 	}
