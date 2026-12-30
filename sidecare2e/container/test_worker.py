@@ -702,6 +702,9 @@ class BuildTest(unittest.TestCase):
         self.assertIn("-tags sidecar_page", command)
 
     def test_a_program_for_a_page_that_is_a_module_of_its_own_is_built_in_its_folder(self):
+        # the stand-in checkout has the folder without its module
+        nested = self.build.paths["sdk"] / "js"
+        (nested / "go.mod").write_text("module example.test/sdk/js\n", encoding="utf-8")
         self.build.needs["TestE2eUserSite11"] = [("js-program", "UR_SITE11_SDK=sdk/js", "")]
         self.phases("TestE2eUserSite11")
         self.assertEqual("js.wasm", self.build.manifest["inputs"]["TestE2eUserSite11"]["UR_SITE11_SDK"]["file"])
