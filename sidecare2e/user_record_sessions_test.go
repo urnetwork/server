@@ -151,15 +151,17 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		}
 		removing.Answer("y")
 		removing.Finish()
-		// all but the pair of a port and a token that Claude Code's exporter reports its model calls with: it is the
-		// instance's, for every harness, and stays as the install drew it for the next one (DESIGN §16.7)
+		// the port and the token that Claude Code's exporter reports its model calls with go too, since no other harness
+		// uses them (DESIGN §16.7: exactly what `ur install` wrote)
 		pair, err := filepath.Rel(laptop.profile.dir, mcp.HarnessTelemetryPath(filepath.Join(laptop.profile.dir, "ur", "s5")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		uninstalled := userRecInstallFiles(t, laptop)
-		if changed := inst7Changed(clean, uninstalled); !slices.Equal(changed, []string{pair}) || uninstalled[pair] != installed[pair] {
-			t.Errorf("after ur uninstall %v is not as Dana had it, want the instance's own %s alone, as it was", changed, pair)
+		if installed[pair] == "" {
+			t.Errorf("ur install drew no port and token for Claude Code's model calls in %s", pair)
+		}
+		if changed := inst7Changed(clean, userRecInstallFiles(t, laptop)); len(changed) != 0 {
+			t.Errorf("after ur uninstall %v is not as Dana had it", changed)
 		}
 
 		// Also: no daemon for a whole session. It works, and the record says what it missed once one is back.
