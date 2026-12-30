@@ -165,12 +165,14 @@ func (self *home4Walk) resolve(ctx context.Context, t testing.TB, id *sdk.Id, ch
 // Answers for the phone's list of what listens on it, where the wizard asks: a device makes one by itself ten seconds in
 // (DESIGN-COMPUTE 26.6), which on a slow machine is before it moves, and of what a network has one of the wizard asks
 // (DESIGN 11.12). Sam merges it where that is offered, and else leaves it, which is all that is offered into a store with
-// a log of its own: each device writes its own list again there. It answers whether the wizard asked.
+// a log of its own: each device writes its own list again there. Where another device makes the store's list only once
+// the move runs, the wizard asks then, beside what else waits (11.13.1's create row). It answers whether the wizard asked
+// and Sam hadn't answered before.
 func (self *home4Walk) mergesListeners(ctx context.Context, t testing.TB) bool {
 	t.Helper()
 	for i := range self.last.Clashes.Len() {
 		clash := self.last.Clashes.Get(i)
-		if clash.Kind != protocol.RepoKind_REPO_KIND_LISTENERS.String() {
+		if clash.Kind != protocol.RepoKind_REPO_KIND_LISTENERS.String() || !clash.Detected || clash.Choice != "" {
 			continue
 		}
 		choices := []string{}
@@ -767,6 +769,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 			closing.Screens().Showed("phone", "the wizard with the NAS full", clash.Name+": "+clash.Reason)
 			closing.Screens().Says("phone", "the wizard with the NAS full", clash.Name, sidecar.SidecarMigrationClashNoRoom)
 		}
+		walk.mergesListeners(ctx, t)
 		walk.unfinished(ctx, t, "with the NAS full")
 		if run.Chaos {
 			// it waits over a restart of either, and the app opened again shows the same question before he answers it
@@ -791,12 +794,13 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 					raised = i
 				}
 			}
-			if raised < 0 {
+			if 0 <= raised {
+				if answer := walk.resolve(ctx, t, walk.last.Clashes.Get(raised).ClashId, sidecar.SidecarMigrationRetry); !answer.Ok {
+					t.Fatalf("try again with room: %+v", answer)
+				}
+			} else if !walk.mergesListeners(ctx, t) {
 				walk.log(t)
 				t.Fatal("with room again the move waits for something else")
-			}
-			if answer := walk.resolve(ctx, t, walk.last.Clashes.Get(raised).ClashId, sidecar.SidecarMigrationRetry); !answer.Ok {
-				t.Fatalf("try again with room: %+v", answer)
 			}
 			walk.await(ctx, t, "the move to go on with room again", func(migration *sdk.SidecarMigration) bool {
 				return !migration.Running && migration.State != string(sidecar.SidecarMigrationRunning)
