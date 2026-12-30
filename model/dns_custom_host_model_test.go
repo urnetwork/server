@@ -345,7 +345,7 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 			if !available || networkId != world.networkId {
 				return nil, ErrTlsPublishedNamesUnavailable
 			}
-			return []string{"tls/443/shop", "tls/443/wiki", "tls/443/mta-sts"}, nil
+			return []string{"tls/443/shop", "tls/443/mta-sts"}, nil
 		})
 		defer SetTlsLiveNamesSource(nil)
 

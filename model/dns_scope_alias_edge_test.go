@@ -672,6 +672,7 @@ func testDnsEnabledMail(t *testing.T, run func(t testing.TB, ctx context.Context
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		world, networkId, sequencer := testDnsEdgeLogWorld(t, ctx)
 		testDnsEndNetworkVerification(t, ctx, networkId)
+		testDnsLogHere(ctx, networkId)
 		receiverListen := &protocol.AclRule{
 			RuleId:  sidecar.NewId().Bytes(),
 			Targets: []*protocol.AclTarget{{PublicName: "smtp/25/mx"}},

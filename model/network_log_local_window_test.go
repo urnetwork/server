@@ -249,8 +249,8 @@ func TestAComputePlanInAPlanChangeStopsNoLog(t *testing.T) {
 }
 
 // A network whose own store took its log over keeps its zone on its verification when its Pro lapses, beside the head
-// row of api's stopped copy: the hourly pass asks nobody what that copy published. A lapse whose log no store took goes
-// on by its grants, as does one a compute plan hosts.
+// row of api's stopped copy, also once it pays again and until its log is handed back: the hourly pass asks nobody what
+// that copy published. A lapse whose log no store took goes on by its grants, as does one a compute plan hosts.
 func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -283,7 +283,9 @@ func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 		}
 		home := network(true, false)
 		lapsed := network(false, false)
-		hosted := network(true, true)
+		hosted := network(false, true)
+		// its log went home and it pays again, its log not handed back yet: its storage stays at home until then
+		paidAgain := network(true, true)
 		// read without NetworkTierOfFresh's refresh of network_verified, which writes a Community zone itself
 		_, tier := loadNetworkTierInConn(nil, ctx, home)
 		connect.AssertEqual(t, tier.tier, NetworkTierFree)
@@ -295,14 +297,15 @@ func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 			return &DnsEdgePublished{Names: []*sidecar.AclPublishedName{{Host: "web", Port: 443}, {Host: "@", Port: 443}}}, nil
 		})()
 		result, err := ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
-		if err != nil || result.NetworkCount != 3 || result.WriteCount != 1 || result.FailedCount != 0 {
-			t.Errorf("the pass did %+v, %v, want one write of three networks", result, err)
+		if err != nil || result.NetworkCount != 4 || result.WriteCount != 2 || result.FailedCount != 0 {
+			t.Errorf("the pass did %+v, %v, want two writes of four networks", result, err)
 		}
-		if slices.Contains(asked, home) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, hosted) || len(asked) != 2 {
-			t.Errorf("the source was asked for %v, want all but %s", asked, home)
+		if slices.Contains(asked, home) || slices.Contains(asked, paidAgain) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, hosted) || len(asked) != 2 {
+			t.Errorf("the source was asked for %v, want all but %s and %s", asked, home, paidAgain)
 		}
 		testDnsCommunityRequireFlags(t, ctx, root, home, false, false)
 		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
 		testDnsCommunityRequireFlags(t, ctx, root, hosted, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, paidAgain, false, false)
 	})
 }
