@@ -307,6 +307,8 @@ func TestE2eUserMail6Model(t *testing.T) {
 		// Nobody reads mail for spam but the checks and the filter. Then Sam downloads the model and picks it on his phone,
 		// for all of his devices. The laptop has none, and says so.
 		home.mailBw9(ctx, t, letter(before))
+		// the laptop let the phone in a moment ago, and hands it the keys of the mail by itself
+		phone.awaitMailKeys(ctx, t)
 		awaitUserSpamFolder(ctx, t, phone, "inbox", before)
 		engine.install(ctx, t, phone, ownPhone)
 		ownLaptop.await(ctx, t, "the choice Sam made on his phone", sdk.SidecarMailSpamModelDevice, func(snapshot *sdk.SidecarMailSpamSnapshot, row *sdk.SidecarMailSpamChoice) bool {
