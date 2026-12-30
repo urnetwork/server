@@ -291,15 +291,16 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if _, err := team.AdmitMember(ctx, desktop, ben); err != nil {
 		t.Fatal(err)
 	}
+	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
+	defer closeBen()
+	// his phone is in before the role, since no device lets in an admin's first one
+	admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone)
 	if _, err := team.SetAdmins(ctx, desktop, []*WorldTeamMember{ben}); err != nil {
 		t.Fatal(err)
 	}
 	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
-	defer closeBen()
-	admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone)
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.app, "Ben's phone": benPhone.app}
 
 	// 2. Ana names a key on her phone. Ben's phone shows the name from the config it follows.
@@ -454,7 +455,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
-				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop", "admin_set by Ana's desktop",
 				// Cleo, by the link that Ben's phone made, and Dee, by Ana's
 				"member_admit by Ben's phone", "sidecar_admit by Ben's phone",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
