@@ -156,7 +156,8 @@ func (self *siteKeys) openCard(ctx context.Context, t testing.TB) {
 		}{}
 		last = self.read(ctx, t, &shown)
 		for _, row := range shown.View.Snapshot.DeviceRows {
-			if row.Name == siteKeysEnclave && row.EnclaveStateId != "" {
+			// the one enclave there is: this network's list has no names for devices
+			if row.EnclaveStateId != "" {
 				key = row.Key
 			}
 		}
