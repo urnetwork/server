@@ -1,6 +1,17 @@
 // What the providers' downloads (provider_download_figures.go) say of the
-// providers on offer: which are slow, and how much of its weight each would
-// keep if it were drawn by its speed. Each score export counts both by country.
+// providers on offer, and the share of its weight that each keeps for it.
+//
+// The score export draws Quality and Speed by speed (owner decision
+// 2026-12-30; FP2FIX.md, "The draw by measured speed"): a provider's weight in
+// both lists is multiplied by its share (scale), so a slow one is answered less
+// often, the slower the rarer. Nobody leaves a list by it. The share touches the
+// drawn weights alone: not the tiers an answer is ordered by, not Online, and
+// not the order of the Online fallback, which comes after every native whatever
+// its share. Weights are relative, so a country whose providers are all slow is
+// drawn as before, and an only provider is still always the one.
+//
+// Which providers are slow by a bar is counted besides, by country, and no list
+// follows it:
 //
 //   - A provider is slow when its last two downloads, from two sites, were both
 //     under the bar (SlowDownloadBytesPerSecond). Two sites, since a provider
@@ -22,16 +33,20 @@
 //
 // Nothing is judged before nearly all providers on offer had their full test,
 // or across two methods of the prober (providerDownload.Method): only the
-// downloads of the newest method that nearly all have count.
+// downloads of the newest method that nearly all have count. And no weight is
+// scaled while the measuring says more of itself than of the providers
+// (drawScales).
 package model
 
 import (
 	"cmp"
 	"context"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/glog"
 
@@ -78,6 +93,14 @@ const (
 	// is in it, so without an end a slow provider would look fast by answering
 	// late.
 	providerDownloadMaxRoundTripMillis = 600
+
+	// The share of the native providers whose speed must be known before any
+	// weight is scaled, and the share that must keep half of theirs. Below the
+	// first, tests fail or have stopped, and the few with a figure would take the
+	// shares of all others. Below the second, that many slow providers at once are
+	// a slow prober.
+	providerDownloadDrawMinKnown = 0.9
+	providerDownloadDrawMinHalf  = 0.75
 )
 
 type providerDownloadSpeed int
@@ -188,38 +211,53 @@ func newClientScoreDownloads(
 	return self
 }
 
-// Reads the downloads of an export and counts its lists by them. It runs once
-// the lists are published and changes none of them, so nothing here may fail
-// or hold up the export: the read has a deadline of its own, and whatever goes
-// wrong is a pass without the count.
-func runClientScoreDownloadCount(
-	ctx context.Context,
-	now time.Time,
-	offerClientIds []server.Id,
-	locationClientScores map[server.Id]map[server.Id]*ClientScore,
-	countryCodes map[server.Id]string,
-	settings *EgressIndexSettings,
-) {
+// The downloads of an export, read before it ranks its providers. Nothing here
+// may fail or hold up the export: the read has a deadline of its own, and
+// whatever goes wrong is nil, an export whose weights no speed scales.
+func readClientScoreDownloads(ctx context.Context, now time.Time, offerClientIds []server.Id, settings *EgressIndexSettings) (downloads *clientScoreDownloads) {
 	outcome := clientScoreDownloadReadFailed
 	server.HandleError(func() {
-		downloads, malformedCount, err := loadClientScoreDownloads(ctx, now, offerClientIds, settings)
+		readDownloads, malformedCount, err := loadClientScoreDownloads(ctx, now, offerClientIds, settings)
 		if err != nil {
 			glog.Errorf("[nclm]read provider downloads: %s\n", err)
 			return
 		}
-		publishClientScoreDownloadCounts(downloads, countClientScoreDownloads(downloads, locationClientScores, countryCodes))
+		downloads = readDownloads
 		outcome = clientScoreDownloadReadComplete
 		if 0 < malformedCount {
 			glog.Errorf("[nclm]%d entries of the providers' downloads and full tests cannot be read\n", malformedCount)
 			outcome = clientScoreDownloadReadPartial
 		}
 	})
-	if outcome == clientScoreDownloadReadFailed {
-		// no figure is better than the last pass's
-		clientScoreDownloadMethod.Set(0)
-		clientScoreDownloadProviders.Reset()
-	}
 	clientScoreDownloadReads.WithLabelValues(outcome).Inc()
+	return
+}
+
+// Counts an export's lists by its downloads, nil for a failed read, once the
+// lists are published. drawScales is what their weights were scaled by.
+func publishClientScoreDownloads(
+	downloads *clientScoreDownloads,
+	drawScales map[server.Id]float64,
+	locationClientScores map[server.Id]map[server.Id]*ClientScore,
+	countryCodes map[server.Id]string,
+) {
+	// no figure is better than the last pass's
+	clientScoreDownloadMethod.Set(0)
+	clientScoreDownloadProviders.Reset()
+	clientScoreDrawWeights.Reset()
+	clientScoreDrawScaled.Set(0)
+	if drawScales != nil {
+		clientScoreDrawScaled.Set(1)
+	}
+	if downloads == nil {
+		return
+	}
+	server.HandleError(func() {
+		publishClientScoreDownloadCounts(downloads, countClientScoreDownloads(downloads, locationClientScores, countryCodes))
+		for part, weight := range sumClientScoreDrawWeights(downloads, drawScales, locationClientScores, countryCodes) {
+			clientScoreDrawWeights.WithLabelValues(part.countries, part.rankMode, part.stage, part.outcome).Set(weight)
+		}
+	})
 }
 
 func loadClientScoreDownloads(ctx context.Context, now time.Time, offerClientIds []server.Id, settings *EgressIndexSettings) (downloads *clientScoreDownloads, malformedCount int, returnErr error) {
@@ -340,7 +378,7 @@ func (self *clientScoreDownloads) lastReserve(clientScores map[server.Id]*Client
 // providerDownloadFullBytesPerSecond or within the round trips of a fast path,
 // and less as its best download falls short of the nearer of the two.
 func (self *clientScoreDownloads) scale(clientId server.Id) (float64, bool) {
-	if !self.judged || self.method != egresshealth.UrlProbeDownloadMethodFirst {
+	if !self.scales() {
 		return 0, false
 	}
 	known := false
@@ -362,7 +400,103 @@ func (self *clientScoreDownloads) scale(clientId server.Id) (float64, bool) {
 	return max(providerDownloadMinScale, best), true
 }
 
-// The parts of the count: what each step would do with the native providers.
+func (self *clientScoreDownloads) scales() bool {
+	return self.judged && self.method == egresshealth.UrlProbeDownloadMethodFirst
+}
+
+// The share of its weight that each of the native providers keeps, without the
+// ones that keep all of it. Nil scales nothing: the read failed, the setting is
+// off, nothing is judged, or the measuring does not tell the providers apart
+// (providerDownloadDrawMinKnown, providerDownloadDrawMinHalf).
+func (self *clientScoreDownloads) drawScales(nativeClientIds []server.Id, settings *EgressIndexSettings) map[server.Id]float64 {
+	if self == nil || !settings.DrawByDownloadSpeed || !self.scales() || len(nativeClientIds) == 0 {
+		return nil
+	}
+	drawScales := map[server.Id]float64{}
+	knownCount := 0
+	halfCount := 0
+	for _, clientId := range nativeClientIds {
+		scale, _ := self.scale(clientId)
+		if slices.ContainsFunc(self.clientIdDownloads[clientId], providerDownload.judged) {
+			knownCount += 1
+			if 0.5 <= scale {
+				halfCount += 1
+			}
+		}
+		if scale < 1 {
+			drawScales[clientId] = scale
+		}
+	}
+	if float64(knownCount) < providerDownloadDrawMinKnown*float64(len(nativeClientIds)) ||
+		float64(halfCount) < providerDownloadDrawMinHalf*float64(len(nativeClientIds)) {
+		glog.Errorf(
+			"[nclm]no weight follows the measured speed: of %d native providers it is known of %d, and %d keep half of their weight by it\n",
+			len(nativeClientIds), knownCount, halfCount,
+		)
+		return nil
+	}
+	return drawScales
+}
+
+// The shares of the last export, client id to share, without the providers that
+// keep all of their weight: provider status ranks by them as the export did.
+const clientScoreDrawScalesKey = "{client_score_draw_scales}"
+
+// Replaces the published shares, waiting at most timeout.
+func publishClientScoreDrawScales(ctx context.Context, drawScales map[server.Id]float64, ttl time.Duration, timeout time.Duration) error {
+	values := []any{}
+	for clientId, scale := range drawScales {
+		values = append(values, clientId.String(), strconv.FormatFloat(scale, 'g', -1, 64))
+	}
+	redisCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return server.RedisWithDeadline(redisCtx, func(r server.RedisClient) error {
+		_, err := r.TxPipelined(redisCtx, func(pipe redis.Pipeliner) error {
+			pipe.Del(redisCtx, clientScoreDrawScalesKey)
+			if 0 < len(values) {
+				pipe.HSet(redisCtx, clientScoreDrawScalesKey, values...)
+				pipe.Expire(redisCtx, clientScoreDrawScalesKey, ttl)
+			}
+			return nil
+		})
+		return err
+	})
+}
+
+// The published shares of clientIds, waiting at most timeout. None is published
+// for a provider that keeps all of its weight.
+func readClientScoreDrawScales(ctx context.Context, clientIds []server.Id, timeout time.Duration) (map[server.Id]float64, error) {
+	fields := []string{}
+	for _, clientId := range clientIds {
+		fields = append(fields, clientId.String())
+	}
+	var values []any
+	redisCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := server.RedisWithDeadline(redisCtx, func(r server.RedisClient) (err error) {
+		values, err = r.HMGet(redisCtx, clientScoreDrawScalesKey, fields...).Result()
+		return
+	})
+	if err != nil {
+		return nil, err
+	}
+	drawScales := map[server.Id]float64{}
+	for i, value := range values {
+		text, ok := value.(string)
+		if !ok {
+			continue
+		}
+		scale, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return nil, err
+		}
+		drawScales[clientIds[i]] = scale
+	}
+	return drawScales, nil
+}
+
+// The parts of the count: what each step does with the native providers, the
+// last reserve in the count alone.
 const (
 	clientScoreDownloadStepLastReserve         = "last_reserve"
 	clientScoreDownloadStepLastReserveBarAlone = "last_reserve_bar_alone"
@@ -414,21 +548,79 @@ func countClientScoreDownloads(
 			if clientScore.NetworkOnly || !clientScoreNative(clientScore) {
 				continue
 			}
-			outcome := ""
-			scale, ok := downloads.scale(clientId)
-			switch {
-			case !ok:
-				outcome = "unknown"
-			case scale <= providerDownloadMinScale:
-				outcome = "lowest"
-			case scale < 0.5:
-				outcome = "under_half"
-			case scale < 1:
-				outcome = "from_half"
-			default:
-				outcome = "full"
+			counts[clientScoreDownloadCount{countryCode, clientScoreDownloadStepPreference, downloads.scaleOutcome(clientId)}] += 1
+		}
+	}
+	return
+}
+
+func (self *clientScoreDownloads) scaleOutcome(clientId server.Id) string {
+	scale, ok := self.scale(clientId)
+	switch {
+	case !ok:
+		return "unknown"
+	case scale <= providerDownloadMinScale:
+		return "lowest"
+	case scale < 0.5:
+		return "under_half"
+	case scale < 1:
+		return "from_half"
+	default:
+		return "full"
+	}
+}
+
+const (
+	clientScoreDrawStageBefore = "before"
+	clientScoreDrawStageAfter  = "after"
+)
+
+type clientScoreDrawWeight struct {
+	// the countries by the length of their list
+	countries string
+	rankMode  RankMode
+	stage     string
+	outcome   string
+}
+
+// The weights of the native lists of the countries before and after the shares,
+// by the share a provider's speed has.
+func sumClientScoreDrawWeights(
+	downloads *clientScoreDownloads,
+	drawScales map[server.Id]float64,
+	locationClientScores map[server.Id]map[server.Id]*ClientScore,
+	countryCodes map[server.Id]string,
+) (weights map[clientScoreDrawWeight]float64) {
+	weights = map[clientScoreDrawWeight]float64{}
+	for countryLocationId := range countryCodes {
+		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
+			listed := []*ClientScore{}
+			for _, clientScore := range locationClientScores[countryLocationId] {
+				if clientScore.NetworkOnly || !clientScoreNativeIn(clientScore, rankMode) {
+					continue
+				}
+				if !clientScore.PassesMinimums[rankMode] {
+					clientScore = clientScore.capabilityCopy
+				}
+				listed = append(listed, clientScore)
 			}
-			counts[clientScoreDownloadCount{countryCode, clientScoreDownloadStepPreference, outcome}] += 1
+			countries := "from_100"
+			switch {
+			case len(listed) < 10:
+				countries = "under_10"
+			case len(listed) < 100:
+				countries = "10_to_99"
+			}
+			for _, clientScore := range listed {
+				outcome := downloads.scaleOutcome(clientScore.ClientId)
+				after := float64(clientScore.ScaledWeights[rankMode])
+				before := after
+				if scale, ok := drawScales[clientScore.ClientId]; ok {
+					before = after / scale
+				}
+				weights[clientScoreDrawWeight{countries, rankMode, clientScoreDrawStageBefore, outcome}] += before
+				weights[clientScoreDrawWeight{countries, rankMode, clientScoreDrawStageAfter, outcome}] += after
+			}
 		}
 	}
 	return
@@ -436,12 +628,22 @@ func countClientScoreDownloads(
 
 var clientScoreDownloadProviders = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "urnetwork_client_score_download_providers",
-	Help: "Native providers of a country by what their downloads say, in this process's last score export; a count alone, no list follows it. last_reserve: at_bar; slow, the last two downloads under the bar; slow_kept, slow and kept by a list of the country all the same; no_download, a full test that brought none; unknown. last_reserve_bar_alone: the same without regard to the round trip, which excuses a download that is as fast as its distance allows. preference: the share of its weight a provider would keep if drawn by its speed: lowest, under_half, from_half (a provider of unknown speed among them) or full; unknown while the download method has no figure to judge by",
+	Help: "Native providers of a country by what their downloads say, in this process's last score export. last_reserve, a count alone, no list follows it: at_bar; slow, the last two downloads under the bar; slow_kept, slow and kept by a list of the country all the same; no_download, a full test that brought none; unknown. last_reserve_bar_alone: the same without regard to the round trip, which excuses a download that is as fast as its distance allows. preference: the share of its weight a provider keeps in the draw by its speed (urnetwork_client_score_draw_scaled): lowest, under_half, from_half (a provider of unknown speed among them) or full; unknown while the download method has no figure to judge by",
 }, []string{"country", "step", "outcome"})
 
 var clientScoreDownloadMethod = prometheus.NewGauge(prometheus.GaugeOpts{
 	Name: "urnetwork_client_score_download_method",
 	Help: "The prober's download method whose figures this process's last score export judged, 0 while too few providers were tested by one",
+})
+
+var clientScoreDrawWeights = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "urnetwork_client_score_draw_weight",
+	Help: "The weights that Quality and Speed are drawn by, summed over the native providers of the countries in this process's last score export, before and after each is scaled by the provider's measured speed. countries: by the length of a country's list, under_10, 10_to_99 or from_100. outcome: the share the provider's speed has, as in urnetwork_client_score_download_providers",
+}, []string{"countries", "mode", "stage", "outcome"})
+
+var clientScoreDrawScaled = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "urnetwork_client_score_draw_scaled",
+	Help: "1 while this process's last score export scaled the weights of Quality and Speed by the providers' measured speed; 0 with draw_by_download_speed off, a failed read, or too few providers with a known speed or too many slow ones to tell them apart",
 })
 
 const (
@@ -453,16 +655,15 @@ const (
 
 var clientScoreDownloadReads = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_client_score_download_reads_total",
-	Help: "Score exports by how they read the providers' downloads: complete, partial (some entries cannot be read and are left out) or failed (nothing is counted; the export stands)",
+	Help: "Score exports by how they read the providers' downloads: complete, partial (some entries cannot be read and are left out) or failed (nothing is counted and no weight follows the speed; the export stands)",
 }, []string{"outcome"})
 
 func init() {
-	prometheus.MustRegister(clientScoreDownloadProviders, clientScoreDownloadMethod, clientScoreDownloadReads)
+	prometheus.MustRegister(clientScoreDownloadProviders, clientScoreDownloadMethod, clientScoreDownloadReads, clientScoreDrawWeights, clientScoreDrawScaled)
 }
 
 func publishClientScoreDownloadCounts(downloads *clientScoreDownloads, counts map[clientScoreDownloadCount]int) {
 	clientScoreDownloadMethod.Set(float64(downloads.method))
-	clientScoreDownloadProviders.Reset()
 	totals := map[string]int{}
 	for count, providers := range counts {
 		clientScoreDownloadProviders.WithLabelValues(count.countryCode, count.step, count.outcome).Set(float64(providers))

@@ -4116,6 +4116,10 @@ type providerCountFilter struct {
 	// The providers whose pings rule out their country and name no other, dropped
 	// by the last score export (provider_country_verdict.go).
 	countryDrops map[server.Id]bool
+	// The share of its weight that a provider keeps in the draw by its measured
+	// speed (network_client_score_download.go), of the last score export. One
+	// without a share here keeps all of it.
+	drawScales map[server.Id]float64
 	// The URL-success rule's country guard with the kill switch and floor it
 	// was decided under, set by each consumer after the filter loads: a fleet
 	// pass counts its own population under its own settings, a scoped reader
@@ -6196,6 +6200,23 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 			postQuantumPositiveCount += 1
 		}
 	}
+	// The providers on offer and, of them, the ones a native list holds, by the
+	// strict decision or the classified one. Their downloads give the share of
+	// its weight that each keeps (network_client_score_download.go).
+	offerClientIds := []server.Id{}
+	nativeClientIds := []server.Id{}
+	for clientId, decision := range clientIdEgressDecisions {
+		if decision.quality || decision.speed || decision.online {
+			offerClientIds = append(offerClientIds, clientId)
+		}
+		classified := clientIdCapabilities[clientId].decision
+		if decision.quality || decision.speed || classified.quality || classified.speed {
+			nativeClientIds = append(nativeClientIds, clientId)
+		}
+	}
+	downloads := readClientScoreDownloads(ctx, countFilter.now, offerClientIds, egressSettings)
+	countFilter.drawScales = downloads.drawScales(nativeClientIds, egressSettings)
+	glog.Infof("[nclm]draw by measured speed: %t, %d of %d native providers keep a part of their weight\n", countFilter.drawScales != nil, len(countFilter.drawScales), len(nativeClientIds))
 	// Strict post-quantum readers use the measured signal once the URL
 	// probe has measured a whole evidence window, and today's sources until
 	// then (§10 step 3): ClientScore.Modern follows the same marker, read
@@ -6542,12 +6563,6 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		// The providers on offer, which the full test's first stages cover
 		// (provider_url_probe_full_test_turns.go). It serves no request, so a
 		// failure here leaves the export standing.
-		offerClientIds := []server.Id{}
-		for clientId, decision := range clientIdEgressDecisions {
-			if decision.quality || decision.speed || decision.online {
-				offerClientIds = append(offerClientIds, clientId)
-			}
-		}
 		if err := publishProviderFullTestOffer(ctx, offerClientIds, ttl, DefaultProviderFullTestSettings()); err != nil {
 			glog.Errorf("[nclm]publish full test offer: %s\n", err)
 		}
@@ -6560,10 +6575,14 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		} else if postQuantumMarked != postQuantumReady {
 			glog.Infof("[nclm]client score post-quantum marker now %t\n", postQuantumMarked)
 		}
-		// What the providers' downloads say of the native lists of each country
-		// (network_client_score_download.go), as metrics only: no list, order
-		// or weight follows them.
-		runClientScoreDownloadCount(ctx, countFilter.now, offerClientIds, locationClientScores, countryCodes, egressSettings)
+		// The shares these lists were weighted by, for provider status. Without
+		// them it shows a slow provider's whole weight, so a failure here leaves
+		// the export standing.
+		if err := publishClientScoreDrawScales(ctx, countFilter.drawScales, ttl, egressSettings.CountryFloorRedisTimeout); err != nil {
+			glog.Errorf("[nclm]publish draw scales: %s\n", err)
+		}
+		// what the providers' downloads say of these lists, as metrics
+		publishClientScoreDownloads(downloads, countFilter.drawScales, locationClientScores, countryCodes)
 		glog.Infof(
 			"[nclm]update %d client locations x %d location scores, %d location group scores, %d of them empty, %d departed targets cleared\n",
 			len(clientLocationIds),

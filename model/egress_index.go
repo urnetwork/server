@@ -280,6 +280,15 @@ type EgressIndexSettings struct {
 	// (network_client_score_download.go). Zero is none.
 	// `slow_download_bytes_per_second` in the block.
 	SlowDownloadBytesPerSecond ByteCount
+	// Whether the weights that Quality and Speed are drawn by follow the
+	// providers' measured speed (network_client_score_download.go, owner decision
+	// 2026-12-30): full from 2 MB/s or as fast as the distance allows, less in
+	// proportion below, never under a tenth, and half without a figure. Nobody
+	// leaves a list. The taskworker's score export reads it, so a change is a
+	// config release and a taskworker restart. Off, the kill switch, the next
+	// export's weights are the ones without it. `draw_by_download_speed` in the
+	// egress_index block.
+	DrawByDownloadSpeed bool
 	// The most discovered exits of one payout group that FindProviders2
 	// answers a client's window with (provider_payout_diversity.go), counted
 	// across the request's window destinations and the answer as each pool is
@@ -470,6 +479,7 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		CountryVerdictsPerRound: 25,
 		// 3.2 Mbit/s
 		SlowDownloadBytesPerSecond: 400_000,
+		DrawByDownloadSpeed:        true,
 		// as long as the online url-success guard's reads and writes wait
 		CountryFloorRedisTimeout: 2 * time.Second,
 		// one slot of a window per party (see the field)
@@ -528,7 +538,8 @@ type egressIndexSettingsBlock struct {
 	CountryVerdictsPerRound *int  `yaml:"country_verdicts_per_round"`
 	TypedScorePages         *bool `yaml:"typed_score_pages"`
 	// zero is no bar
-	SlowDownloadBytesPerSecond *int `yaml:"slow_download_bytes_per_second"`
+	SlowDownloadBytesPerSecond *int  `yaml:"slow_download_bytes_per_second"`
+	DrawByDownloadSpeed        *bool `yaml:"draw_by_download_speed"`
 	// zero turns the payout rule off
 	MaxProvidersPerPayoutGroup *int `yaml:"max_providers_per_payout_group"`
 }
@@ -801,6 +812,9 @@ func egressIndexSettings() *EgressIndexSettings {
 	slowDownloadBytesPerSecond := int(settings.SlowDownloadBytesPerSecond)
 	setInt("slow_download_bytes_per_second", overrides.SlowDownloadBytesPerSecond, 0, &slowDownloadBytesPerSecond)
 	settings.SlowDownloadBytesPerSecond = ByteCount(slowDownloadBytesPerSecond)
+	if overrides.DrawByDownloadSpeed != nil {
+		settings.DrawByDownloadSpeed = *overrides.DrawByDownloadSpeed
+	}
 	return settings
 }
 

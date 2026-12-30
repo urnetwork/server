@@ -431,9 +431,9 @@ func (self *testingDownloadReadHook) ProcessPipelineHook(next redis.ProcessPipel
 	return next
 }
 
-// The count follows the published lists and has no hold on them: its read ends
-// by a deadline of its own, an error or a raise in it leaves the export
-// standing, and an entry that cannot be read is left out alone.
+// The read of the downloads has no hold on the export: it ends by a deadline of
+// its own, an error or a raise in it leaves the export standing, with whole
+// weights and no count, and an entry that cannot be read is left out alone.
 func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -442,15 +442,17 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 		settings := testingProviderFullTestSettings()
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
 		now := server.NowUtc()
+		clientIds := []server.Id{}
 		for range 3 {
 			provider := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+			clientIds = append(clientIds, provider.clientId)
 			egressTestHealth(ctx, provider.clientId, now, 60, 0)
 			for lookbackIndex := range ClientLookbacks {
 				egressTestReliability(ctx, provider.clientId, lookbackIndex, 1, 0.5)
 			}
 			for i, host := range []string{"a.example", "b.example"} {
 				connect.AssertEqual(t, recordProviderDownload(ctx, provider.clientId, providerDownload{
-					At: now.Add(time.Duration(i-8) * time.Hour), Host: host, BytesPerSecond: 1_500_000, Method: 1, PartMillis: 700, RoundTripMillis: 100,
+					At: now.Add(time.Duration(i-8) * time.Hour), Host: host, BytesPerSecond: 1_500_000, Method: 1, PartMillis: 800, RoundTripMillis: 100,
 				}, settings), nil)
 			}
 			server.Redis(ctx, func(r server.RedisClient) {
@@ -464,8 +466,18 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 			return nil
 		}))
 		cancelInstall()
-		listed := func() int {
-			return len(egressTestCachedScores(ctx, t, city, RankModeQuality, false))
+		weights := func() (weights map[server.Id]float32) {
+			weights = map[server.Id]float32{}
+			for clientId, clientScore := range egressTestCachedScores(ctx, t, city, RankModeQuality, false) {
+				weights[clientId] = clientScore.ScaledWeights[RankModeQuality]
+			}
+			return
+		}
+		// the shares that provider status reads
+		publishedShares := func() int {
+			drawScales, err := readClientScoreDrawScales(ctx, clientIds, time.Second)
+			connect.AssertEqual(t, err, nil)
+			return len(drawScales)
 		}
 		export := func(outcome string) {
 			before := testutil.ToFloat64(clientScoreDownloadReads.WithLabelValues(outcome))
@@ -478,7 +490,7 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 				}
 			})
 			egressTestPasses(ctx, t)
-			connect.AssertEqual(t, listed(), 3)
+			connect.AssertEqual(t, len(weights()), 3)
 			connect.AssertEqual(t, testutil.ToFloat64(clientScoreDownloadReads.WithLabelValues(outcome)), before+1)
 		}
 		atBar := func() float64 {
@@ -487,6 +499,9 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 
 		export(clientScoreDownloadReadComplete)
 		connect.AssertEqual(t, atBar(), float64(3))
+		scaledWeights := weights()
+		connect.AssertEqual(t, publishedShares(), 3)
+		connect.AssertEqual(t, testutil.ToFloat64(clientScoreDrawScaled), float64(1))
 		for _, end := range []func(){
 			func() {},
 			// as a lost connection does
@@ -499,9 +514,6 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 				if remaining := time.Until(deadline); !ok || clientScoreDownloadReadTimeout < remaining {
 					t.Errorf("the read may hold the export up for %s", remaining)
 				}
-				if got := listed(); got != 3 {
-					t.Errorf("%d providers are listed when the count reads, want 3", got)
-				}
 				end()
 				return errors.New("synthetic redis error")
 			}
@@ -509,8 +521,16 @@ func TestUpdateClientScoresCountsTheDownloadsBehindItsLists(t *testing.T) {
 			export(clientScoreDownloadReadFailed)
 			hook.read.Store(nil)
 			connect.AssertEqual(t, reads, 1)
-			// no figure of an earlier export is left
+			// no figure and no share of an earlier export is left
 			connect.AssertEqual(t, atBar(), float64(0))
+			connect.AssertEqual(t, publishedShares(), 0)
+			connect.AssertEqual(t, testutil.ToFloat64(clientScoreDrawScaled), float64(0))
+			for clientId, weight := range weights() {
+				// 700 of the 800 ms are what the round trip takes
+				if share := scaledWeights[clientId] / weight; math.Abs(float64(share)-0.875) > 0.001 {
+					t.Errorf("a failed read leaves a weight of %f, the export before had %f of it", weight, share)
+				}
+			}
 		}
 
 		server.Redis(ctx, func(r server.RedisClient) {

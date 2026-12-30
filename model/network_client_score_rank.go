@@ -251,6 +251,13 @@ func rankClientScoreWithCounts(
 	// a provider that passes them
 	clientScore.passesReliability = passesReliability
 
+	// by its measured speed (network_client_score_download.go): in the drawn
+	// weights alone, so Online and its order keep theirs
+	drawScale, ok := countFilter.drawScales[clientScore.ClientId]
+	if !ok {
+		drawScale = 1
+	}
+
 	for _, rankMode := range slices.Collect(maps.Keys(clientScore.Scores)) {
 		passesMinimum := rankModePassesBucket[rankMode] && passesReliability
 
@@ -259,7 +266,7 @@ func rankClientScoreWithCounts(
 			reliabilityWeightScale := (1-u)*clientScoreMinReliabilityWeightScale + u*clientScoreMaxReliabilityWeightScale
 			v := max(0.0, min(1.0, float64(clientScoreMinimumMaxScore-clientScore.minimumScores[rankMode])/float64(clientScoreMinimumMaxScore)))
 			scoreScale := (1-v)*clientScoreMinScoreScale + v*clientScoreMaxScoreScale
-			clientScore.ScaledWeights[rankMode] = float32(reliabilityWeightScale * clientScore.ReliabilityWeight * scoreScale * clientScore.UrlProbeSuccessWeight)
+			clientScore.ScaledWeights[rankMode] = float32(reliabilityWeightScale * clientScore.ReliabilityWeight * scoreScale * clientScore.UrlProbeSuccessWeight * drawScale)
 			clientScore.PassesMinimums[rankMode] = true
 		}
 	}
