@@ -1078,7 +1078,8 @@ Location and score publications are written by separate tasks: the normal
 location task writes `{cl}i` and per-location values; the score task writes the
 `ClientFilter` values used by `loadLocationStables`. Both last 300 minutes (the
 locations 30 minutes in releases before `providerPublicationTtl`), so a present
-list can be hours old: its remaining lifetime tells when it was written.
+list can be hours old: its remaining lifetime tells when it was written. The
+hard exclusions the location task publishes still last 30 minutes.
 Refreshing locations does not refresh those filters. Missing selected
 filter bytes or a nonpositive decoded `Count` omit a location while the API
 returns a successful response. Check the selected caller/alias/baseline filter

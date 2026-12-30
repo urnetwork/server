@@ -22,7 +22,8 @@ type UpdateClientScoresResult struct {
 // stand still, and an older location list is better then than none: without it
 // no location can be picked, while the providers of its places are still found
 // by their scores. So both last equally long. A run removes the locations that
-// no longer have a provider by itself, whatever their lifetime.
+// no longer have a provider by itself, whatever their lifetime. The hard
+// exclusions a location run publishes keep their own, shorter lifetime.
 const providerPublicationTtl = 300 * time.Minute
 
 func ScheduleUpdateClientScores(clientSession *session.ClientSession, tx server.PgTx) {
