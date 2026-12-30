@@ -213,8 +213,9 @@ func TestE2eUserInst24(t *testing.T) {
 		if screen = work.StartOver(ctx, t); !strings.Contains(screen, "ur devices revoke "+first.SidecarId.String()+"\n") {
 			t.Errorf("ur keychain start-over does not say how to remove the old device:\n%s", screen)
 		}
+		// the old device's key file is gone from the disk, so nothing could bring it back, and ur doctor doesn't offer it
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), "This computer started over in network "+networkId+" and isn't in it yet. Run ur --instance=work login --network="+
-			networkId+", or ur --instance=work keychain start-over --undo to bring the old device back.")
+			networkId+".")
 		work.approveLogin(ctx, t, work.OpenAtScreen(ctx, t, work.urCommand("login", "--network="+networkId)...))
 		work.Binding = awaitUserStartSelectionBinding(ctx, t, work.networks, world.Network.NetworkId, work.Name)
 		if work.Binding.SidecarId == first.SidecarId {
