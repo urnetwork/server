@@ -7,12 +7,12 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -29,64 +29,23 @@ const (
 	wasm14Orders = "Forty paper lanterns for the courtyard.\nTen lanterns for the harbor.\n"
 	// what one run adds to the count
 	wasm14Count = "2 lanterns\n"
-	// what the program and the changed one say at their end
-	wasm14Said  = "The orders are counted."
-	wasm14Again = "The orders are counted anew."
 )
 
-// Counts the orders beside it, and tries the internet and the computer's own files. SAID is filled in.
-const wasm14Program = `package main
+// Names the folder with the files of the programs that the agent writes, which container/make-inputs.py's part wasm14
+// compiles before the run: the worker has neither Go nor Sidecar's Go source.
+const wasm14AppsEnv = "UR_WASM14_APPS"
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"strings"
-	"time"
-
-	"github.com/urnetwork/sidecar/ur"
+var (
+	// The agent's program: it counts the orders beside it, and tries the internet and the computer's own files. SAID is
+	// filled in.
+	//go:embed testdata/wasm14/main.go
+	wasm14Program string
+	// a line for each program: what it says at its end
+	//go:embed testdata/wasm14/said.txt
+	wasm14Words string
+	// what the program and the changed one say
+	wasm14Said, wasm14Again, _ = strings.Cut(strings.TrimSpace(wasm14Words), "\n")
 )
-
-//go:wasmexport ur_start
-func urStart() { ur.StandinStart(count) }
-
-func main() {}
-
-func came(err error) string {
-	switch {
-	case err == nil:
-		return "yes"
-	case errors.Is(err, ur.ErrRefused):
-		return "refused"
-	}
-	return "no"
-}
-
-func count() {
-	orders, _, err := ur.ReadFile("orders.txt")
-	if err != nil {
-		fmt.Println("no orders:", err)
-		return
-	}
-	counts, version, err := ur.ReadFile("count.txt")
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		fmt.Println("no counts:", err)
-		return
-	}
-	counts = fmt.Appendf(counts, "%d lanterns\n", strings.Count(string(orders), "lanterns"))
-	_, err = ur.WriteFile("count.txt", counts, version)
-	fmt.Println("kept:", came(err))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	_, err = ur.DialContext(ctx, "tcp", "203.0.113.72:80")
-	fmt.Println("dialled:", came(err))
-	_, err = os.ReadFile("/etc/passwd")
-	fmt.Println("read the computer:", came(err))
-	fmt.Println("SAID")
-}
-`
 
 var wasm14Built = regexp.MustCompile(`sha256: ([0-9a-f]{64})`)
 
@@ -95,53 +54,36 @@ func wasm14Source(said string) string {
 	return strings.Replace(wasm14Program, "SAID", said, 1)
 }
 
-// Compiles the main.go of the folder it is given with the installed Go, in the place of the apps' own compiler. Safe for
-// concurrent use.
+// Answers a build with the file that was compiled from the very main.go it is given, in the place of the apps' own compiler,
+// and with an error where that source is none of the compiled ones. Safe for concurrent use.
 type wasm14Builder struct {
-	// Sidecar's own module, which has the ur that the program imports
-	root       string
+	// a file for each program, by its source's SHA-256
+	folder     string
 	buildCount atomic.Int64
 }
 
-// A builder whose first build is behind it: that one compiles Go's library, for longer than an agent's turn.
+// Reports the case as not run without the compiled programs.
 func newWasm14Builder(t *testing.T) *wasm14Builder {
 	t.Helper()
-	locate := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
-	locate.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
-	root, err := locate.Output()
-	if err != nil {
-		t.Fatalf("locate Sidecar's source: %v", err)
+	folder := os.Getenv(wasm14AppsEnv)
+	if folder == "" {
+		t.Skipf("not run: requires the agent's Go programs, compiled by container/make-inputs.py --part wasm14, via %s", wasm14AppsEnv)
 	}
-	// the go command knows a folder by its real path, and passes over an overlay that names another
-	resolved, err := filepath.EvalSymlinks(strings.TrimSpace(string(root)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	self := &wasm14Builder{root: resolved}
-	if _, err := self.compile(t.Context(), []byte(wasm14Source("The first build."))); err != nil {
-		t.Fatal(err)
+	self := &wasm14Builder{folder: folder}
+	for _, said := range []string{wasm14Said, wasm14Again} {
+		if _, err := self.compiled([]byte(wasm14Source(said))); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return self
 }
 
-func (self *wasm14Builder) compile(ctx context.Context, source []byte) ([]byte, error) {
-	directory, err := os.MkdirTemp("", "ur-wasm14-")
+func (self *wasm14Builder) compiled(source []byte) ([]byte, error) {
+	file, err := os.ReadFile(filepath.Join(self.folder, fmt.Sprintf("%x.wasm", sha256.Sum256(source))))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s names no file that make-inputs.py --part wasm14 compiled from this source: %w", wasm14AppsEnv, err)
 	}
-	defer os.RemoveAll(directory)
-	program, overlayPath, built := filepath.Join(directory, "main.go"), filepath.Join(directory, "overlay.json"), filepath.Join(directory, "app.wasm")
-	// the program stands in Sidecar's module for the compiler alone
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(self.root, "goapptestprogram", "main.go"): program}})
-	if err := errors.Join(err, os.WriteFile(program, source, 0o600), os.WriteFile(overlayPath, overlay, 0o600)); err != nil {
-		return nil, err
-	}
-	command := exec.CommandContext(ctx, "go", "build", "-overlay", overlayPath, "-tags", "ur_standin", "-buildmode", "c-shared", "-ldflags", "-s -w", "-o", built, "./goapptestprogram")
-	command.Dir, command.Env = self.root, append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0")
-	if output, err := command.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("compile the Go app: %w\n%s", err, output)
-	}
-	return os.ReadFile(built)
+	return file, nil
 }
 
 // See sidecar.GoAppBuilder.
@@ -151,7 +93,7 @@ func (self *wasm14Builder) BuildGoApp(ctx context.Context, run *sidecar.GoAppBui
 	if err != nil {
 		return nil, err
 	}
-	file, err := self.compile(ctx, source)
+	file, err := self.compiled(source)
 	if err != nil {
 		return nil, err
 	}
