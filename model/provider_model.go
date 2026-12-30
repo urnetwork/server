@@ -1068,14 +1068,16 @@ func anyActive(intervals []*connectionInterval) bool {
 	return false
 }
 
-// uptimeSpan is a stretch of time in which a provider had a connection.
+// uptimeSpan is a stretch of time in which a provider had one of the
+// connections the statistics know: the open ones (connectionInterval).
 type uptimeSpan struct {
 	start time.Time
 	end   time.Time
 }
 
 // uptimeSpans returns the stretches of [windowStart, now] in which at least one
-// of a provider's connections was up, in time order and apart from each other.
+// of these connections of a provider was up, in time order and apart from each
+// other. The time of a connection that has closed since is in none of them.
 // A provider holds several connections at once, so their own spans overlap:
 // every uptime is counted over these, where each moment counts once.
 func uptimeSpans(intervals []*connectionInterval, windowStart time.Time, now time.Time) []uptimeSpan {
