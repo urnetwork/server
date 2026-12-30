@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -171,6 +172,16 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 // authorities and nothing else does. The timeout bounds the browser's life.
 func startSiteBrowser(t testing.TB, server *httptest.Server, timeout time.Duration, authorities ...string) *siteBrowser {
 	t.Helper()
+	return startSiteBrowserOver(t, func(string) (net.Conn, error) {
+		return net.DialTimeout("tcp", server.Listener.Addr().String(), timeout)
+	}, server.Certificate(), timeout, authorities...)
+}
+
+// Starts Chromium with dial as its whole network: it opens each connection to
+// one of the authorities. Chromium knows no root of the fixture's: it takes
+// certificate from them, and what certificate issued.
+func startSiteBrowserOver(t testing.TB, dial func(authority string) (net.Conn, error), certificate *x509.Certificate, timeout time.Duration, authorities ...string) *siteBrowser {
+	t.Helper()
 	browserPath := os.Getenv("SIDECAR_CHROMIUM")
 	if browserPath == "" {
 		for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
@@ -192,7 +203,7 @@ func startSiteBrowser(t testing.TB, server *httptest.Server, timeout time.Durati
 			http.Error(response, "outside the Chromium fixture", http.StatusForbidden)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), timeout)
+		upstream, err := dial(request.Host)
 		if err != nil {
 			http.Error(response, "fixture listener unavailable", http.StatusBadGateway)
 			return
@@ -223,7 +234,7 @@ func startSiteBrowser(t testing.TB, server *httptest.Server, timeout time.Durati
 		<-copied
 	}))
 	t.Cleanup(proxy.Close)
-	certificatePin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+	certificatePin := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
 	profile := t.TempDir()
 	args := []string{
 		"--headless=new", "--remote-debugging-pipe", "--user-data-dir=" + filepath.Join(profile, "profile"),
