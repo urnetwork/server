@@ -368,6 +368,10 @@ func (self *userAttach12Dates) keepTwo(ctx context.Context) {
 		if len(cards) != len(self.titles) {
 			t.Fatalf("the phone showed %d dates of %d", len(cards), len(self.titles))
 		}
+		// a session's first change to a Google calendar asks for the session too, on the one card, and no other provider's does
+		if userTool3AsksForSession(item) != (self.protocol == computetest.FakeCalendarGoogle) {
+			t.Fatalf("the phone's card of the %s dates says of the session: %s", self.name, item.Text)
+		}
 		for index, card := range cards {
 			if card.Title != self.titles[index] || card.Uid != self.digits(callId, index)+"@ur.io" {
 				t.Fatalf("the phone's date %d reads %+v", index, card)
