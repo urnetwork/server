@@ -22,8 +22,8 @@ import (
 
 // Dana's phone is her island: it holds her only store. She exports it to a disk and loses the phone. Her new phone, which has
 // no storage, restores the export and shows nothing of it: a mistyped word asks nothing, her 12 words wait their 72 hours
-// out by the island's own log, and then the lost phone's store is the one in use, with her file and her vault as the lost
-// phone signed them. The restore's end takes the lost phone from her list.
+// out by the island's own log, and then the lost phone's store opens to her, with her file and her vault as the lost phone
+// signed them. The restore's end takes the lost phone from her list.
 func runUserStart5Island(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "START-5", nil)
@@ -80,9 +80,7 @@ func runUserStart5Island(t *testing.T, run *userVariantRun) {
 		requireRestored := func(when string, stateId string) {
 			t.Helper()
 			restore.await(ctx, t, "the restore "+when, func() bool { return restore.shown.StateId == stateId })
-			if restore.inUse(held) {
-				t.Fatalf("%s the lost phone's store is in use", when)
-			}
+			restore.requireShut(ctx, t, when, held)
 			if shown := readUserStart5Island(ctx, t, fresh.app, data); shown.Ok || len(shown.Data) != 0 {
 				t.Fatalf("%s the new phone shows the lost one's file", when)
 			}

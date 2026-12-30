@@ -29,8 +29,9 @@ func restoreUserHome6(ctx context.Context, t testing.TB, world *userVariantWorld
 	defer restore.close(t)
 	shut := func(when string) {
 		t.Helper()
-		if restore.inUse(held) || notes.open(ctx, t, laptop.app, "note.txt").Ok {
-			t.Fatalf("%s the new laptop already has the export's storage in use, or reads the notes", when)
+		restore.requireShut(ctx, t, when, held)
+		if notes.open(ctx, t, laptop.app, "note.txt").Ok {
+			t.Fatalf("%s the new laptop reads the notes", when)
 		}
 	}
 	restore.pick(ctx, t, disk)
