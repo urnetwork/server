@@ -173,6 +173,7 @@ func par15GoogleDefinition(t testing.TB, google *computetest.FakeOauthIssuer) js
 		"rotation":   map[string]any{"kind": "none"},
 		"revocation": map[string]any{"kind": "rfc7009", "endpoint": google.RevocationEndpoint()},
 		"model_rule": "limited_use",
+		"confirm":    "session",
 		"egress":     "auto",
 		"gate":       "G-CONN-google",
 		"disclosure": par15Google,

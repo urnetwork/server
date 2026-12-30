@@ -382,7 +382,7 @@ func (self *userWeb1World) ask(ctx context.Context, t testing.TB, native *userVa
 	t.Helper()
 	arguments := append([]string{"bridge", "public-tls", host + ":" + target, "--audience=" + audience}, flags...)
 	terminal := native.Terminal(ctx, t, arguments...)
-	terminal.Await("on an approval-capable device; waiting")
+	awaitUserNetPending(t, terminal)
 	return terminal
 }
 

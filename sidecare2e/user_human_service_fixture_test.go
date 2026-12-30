@@ -517,6 +517,7 @@ func runUserHumanWorld(t *testing.T, closing *caseClose, provider bool, adjust, 
 		dana.catchUp(ctx, t)
 		dana.reader = prepareUserBotFileRecord(ctx, t, dana.owner.Sidecar())
 		dana.record = prepareUserBotFileRecord(ctx, t, dana.phone.app.Core())
+		awaitOneMemberVault(ctx, t, dana.owner.Follower().Client(), dana.owner.MemberId)
 		dana.registerPresence(ctx, t)
 		dana.connectRegistry(ctx, t)
 		dana.enrolledAsks = dana.person.askedCount()
