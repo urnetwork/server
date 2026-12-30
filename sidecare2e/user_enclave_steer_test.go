@@ -378,12 +378,11 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		requireRead(goAhead, "Your person wrote to your inbox by hand")
 		report := "The suite is done. " + userEncSuiteReport
-		// it answers in the thread of the prompt, which sends the report to her
-		think(
-			parDeskCalls(&computetest.ScriptedMatch{AfterUserText: userEncJobText("suite")}, parDeskCall(t, "report", sidecar.AgentToolSend,
-				map[string]any{"thread": prompted.Thread, "body": report})),
-			parDeskText(&computetest.ScriptedMatch{ToolCallId: "report"}, "Reported."),
-		)
+		// It answers in the thread of the prompt, which sends the report to her. Her own message began a prompt of its own, so
+		// the suite's plan no longer stands and this one's comes before its first write (DESIGN-COMPUTE 20.7, 33.6).
+		think(userEncPlannedCalls(t, &computetest.ScriptedMatch{AfterUserText: userEncJobText("suite")}, "Report what failed",
+			parDeskCall(t, "report", sidecar.AgentToolSend, map[string]any{"thread": prompted.Thread, "body": report}))...)
+		think(parDeskText(&computetest.ScriptedMatch{ToolCallId: "report"}, "Reported."))
 		botCalls := len(desk.model.Calls())
 		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
