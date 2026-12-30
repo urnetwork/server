@@ -100,10 +100,11 @@ func TestX402MonthOverPaidDaysAddsThem(t *testing.T) {
 	})
 }
 
-// x402SameSecondTestPay credits a month of kind, "Pro" or "Team", paid at `at`.
+// x402SameSecondTestPay credits a month of kind, "Pro" or "Team", paid at `at`, as a settled
+// payment is: a Team month paid for a network that is no Team gives what one gave before Teams.
 func x402SameSecondTestPay(ctx context.Context, tx server.PgTx, networkId server.Id, kind string, transaction string, at time.Time) error {
 	if kind == "Team" {
-		_, _, err := model.GrantTeamX402MonthInTx(ctx, tx, networkId, transaction, &model.TeamX402Prices{MonthUsd: 10, IncludedSeats: 3}, model.UsdToNanoCents(10), at)
+		_, _, err := model.GrantSettledTeamX402MonthInTx(ctx, tx, networkId, transaction, &model.TeamX402Prices{MonthUsd: 10, IncludedSeats: 3}, model.UsdToNanoCents(10), at)
 		return err
 	}
 	sku := &X402Sku{SkuId: X402SkuProMonth, PriceUsd: 5, Pro: true, ByteCount: model.Pro().DataAmount(true)}
