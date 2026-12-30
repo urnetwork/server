@@ -43,6 +43,20 @@ func testDnsNetwork(t testing.TB, ctx context.Context, root string) (server.Id, 
 	return networkId, label + "." + root
 }
 
+// testDnsNetwork with its log at our servers before its label is drawn: one that keeps its own log is Community's,
+// whose * and @ follow its verification from the draw on (testDnsLogHere).
+func testDnsNetworkLogHere(t testing.TB, ctx context.Context, root string) (server.Id, string) {
+	t.Helper()
+	networkId := server.NewId()
+	Testing_CreateNetwork(ctx, networkId, "dns-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
+	testDnsLogHere(ctx, networkId)
+	label, err := EnsureNetworkLabel(ctx, networkId, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return networkId, label + "." + root
+}
+
 // One TXT at owner.
 func testDnsTxt(owner string, text string) dnsservice.DnsRecordSet {
 	return dnsservice.DnsRecordSet{Owner: owner, Type: dns.TypeTXT, Ttl: 300, Kind: dnsservice.DnsRecordKindUser, Rdata: []string{`"` + text + `"`}}

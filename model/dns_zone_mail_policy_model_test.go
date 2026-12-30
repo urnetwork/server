@@ -99,6 +99,8 @@ func TestDnsMtaStsFollowsVerificationAtTheRefresh(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
+		// what its verification writes beside _mta-sts is a hosted network's: nothing
+		testDnsLogHere(ctx, networkId)
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
@@ -164,6 +166,8 @@ func TestDnsMtaStsVerifiedNetworkAsDnsM801Wrote(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
+		// what its verification writes beside _mta-sts is a hosted network's: nothing
+		testDnsLogHere(ctx, networkId)
 		testAddSsoAuth(t, ctx, adminUserId, AuthTypeGoogle)
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)

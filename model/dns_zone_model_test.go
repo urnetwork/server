@@ -51,7 +51,7 @@ func TestDnsSyncEdgeRecordsTransitions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsNetworkLogHere(t, ctx, root)
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)
 		}
@@ -210,6 +210,7 @@ func TestDnsSetMailRecordsTransitions(t *testing.T) {
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "mail-"+server.NewId().String()[28:], server.NewId())
+		testDnsLogHere(ctx, networkId)
 		on, err := DnsSetMailRecords(ctx, networkId, root, true)
 		if err != nil {
 			t.Fatal(err)
@@ -369,7 +370,7 @@ func TestDnsSetMailRecordsWaitsOutASuspension(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsNetworkLogHere(t, ctx, root)
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)
 		}
