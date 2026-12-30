@@ -456,17 +456,10 @@ func TestE2eUserPick2Strings(t *testing.T) {
 			t.Errorf("the page does not say %q: %q", want, explanation["en"])
 		}
 	}
-	// Arabic and Persian write counts this small out, each with what it counts. A count without its word here is asked for
-	// in digits, so other settings need other texts.
-	counted := map[string]map[string]string{
-		"ar": {"8": "ثماني مهام", "3": "ثلاث مرات"},
-		"fa": {"8": "هشت کار", "3": "سه بار"},
-	}
+	// Both counts are settings (owner decision 297), so every language has them in digits, as the localizations' own
+	// gen/setting-numbers.test.mjs holds: written in words they would stay behind a change of the settings.
 	for locale := range locales {
 		for _, want := range []string{"N×", userPickBaselineName, tasks, rounds} {
-			if word := counted[locale][want]; word != "" {
-				want = word
-			}
 			if !strings.Contains(explanation[locale], want) {
 				t.Errorf("the page in %s leaves out %q: %q", locale, want, explanation[locale])
 			}
