@@ -37,7 +37,7 @@ func signedByAnotherAccount(t testing.TB, chain walletChainCase, message string)
 // A unique network name for one create; a reused name is refused before the
 // wallet is checked.
 func signatureMismatchNetworkName(label string) string {
-	return fmt.Sprintf("%s-%s", label, strings.ToLower(server.NewId().String()[:8]))
+	return fmt.Sprintf("%s-%s", label, strings.ToLower(server.NewId().String()[28:]))
 }
 
 // Sign-in answers another account's signature with the code instead of an

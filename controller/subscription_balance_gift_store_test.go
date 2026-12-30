@@ -60,7 +60,7 @@ func TestSubscriptionBalanceCurrentStoreIsNeverAGiftOverAPayingStore(t *testing.
 		subscriber := func(name string) (server.Id, *session.ClientSession) {
 			networkId := server.NewId()
 			userId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("synthetic-%s-%s", name, networkId.String()[:8]), userId)
+			model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("synthetic-%s-%s", name, networkId.String()[28:]), userId)
 			clientId := server.NewId()
 			return networkId, session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, ClientId: &clientId})
 		}

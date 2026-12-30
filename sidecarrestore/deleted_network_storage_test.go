@@ -102,7 +102,7 @@ type testDeletedAccount struct {
 func (self *testDeletedWorld) account(label string, states ...protocol.EvsRepoState) *testDeletedAccount {
 	self.t.Helper()
 	account := &testDeletedAccount{world: self, networkId: server.NewId(), ownerId: server.NewId(), sidecarIds: []server.Id{server.NewId(), server.NewId()}}
-	model.Testing_CreateNetwork(self.ctx, account.networkId, label+account.networkId.String()[:8], account.ownerId)
+	model.Testing_CreateNetwork(self.ctx, account.networkId, label+account.networkId.String()[28:], account.ownerId)
 	account.log = newTestLogWorld(self.t, self.ctx, self.first, account.networkId, account.ownerId)
 	put := func(cluster sidecar.BlobCluster, key string) {
 		self.t.Helper()

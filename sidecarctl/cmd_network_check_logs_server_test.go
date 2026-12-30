@@ -45,7 +45,7 @@ func TestNetworkCheckLogsNamesWhatWouldBeRefusedAndWritesNothing(t *testing.T) {
 		}
 		account := func(name string) server.Id {
 			networkId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, name+networkId.String()[:8], server.NewId())
+			model.Testing_CreateNetwork(ctx, networkId, name+networkId.String()[28:], server.NewId())
 			return networkId
 		}
 		// a log of base 1 and a member's admission

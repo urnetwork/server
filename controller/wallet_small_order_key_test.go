@@ -73,7 +73,7 @@ func TestWalletNetworkCreateAndLoginRefuseSmallOrderKey(t *testing.T) {
 		}
 		for _, wallet := range wallets {
 			created, err := NetworkCreate(model.NetworkCreateArgs{
-				NetworkName: fmt.Sprintf("smallorder-%s", strings.ToLower(server.NewId().String()[:8])),
+				NetworkName: fmt.Sprintf("smallorder-%s", strings.ToLower(server.NewId().String()[28:])),
 				Terms:       true,
 				WalletAuth:  walletAuth(wallet.blockchain, wallet.address, wallet.signature),
 			}, clientSession)

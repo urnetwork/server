@@ -35,7 +35,7 @@ func freeGrantTestGrants(ctx context.Context, networkId server.Id) []*model.Tran
 // freeGrantTestSignup creates a network through the sign-up endpoint with an
 // email and password, redeeming balanceCode when it is not nil.
 func freeGrantTestSignup(t testing.TB, ctx context.Context, name string, balanceCode *string) *model.NetworkCreateResult {
-	suffix := server.NewId().String()[:8]
+	suffix := server.NewId().String()[28:]
 	userAuth := fmt.Sprintf("%s-%s@ur.io", name, suffix)
 	password := "bar123456789Foo!"
 	result, err := NetworkCreate(model.NetworkCreateArgs{

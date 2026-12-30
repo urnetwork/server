@@ -25,7 +25,7 @@ func TestNetworkPlanEndStorageCountsAndChangesNothing(t *testing.T) {
 		now := server.NowUtc().Truncate(time.Microsecond)
 		ended := func(set string) server.Id {
 			networkId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, "ended"+networkId.String()[:8], server.NewId())
+			model.Testing_CreateNetwork(ctx, networkId, "ended"+networkId.String()[28:], server.NewId())
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `
 					INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over) VALUES ($1, 8192, false)

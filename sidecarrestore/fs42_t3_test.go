@@ -55,7 +55,7 @@ type fs42Network struct {
 func newFs42Network(t testing.TB, ctx context.Context, networkId server.Id, label string) *fs42Network {
 	t.Helper()
 	self := &fs42Network{networkId: networkId, userId: server.NewId()}
-	name := fmt.Sprintf("fs42-%s-%s", label, strings.ToLower(self.networkId.String()[:8]))
+	name := fmt.Sprintf("fs42-%s-%s", label, strings.ToLower(self.networkId.String()[28:]))
 	model.Testing_CreateNetwork(ctx, self.networkId, name, self.userId)
 	self.session = session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.networkId, UserId: self.userId, NetworkName: name})
 	self.clientId = self.mint(t)

@@ -95,7 +95,7 @@ func handlerTestAccount(
 	t.Helper()
 	networkId = server.NewId()
 	userId = server.NewId()
-	networkName = fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[:8]))
+	networkName = fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[28:]))
 	model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
 	return
 }

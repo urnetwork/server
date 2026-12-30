@@ -81,7 +81,7 @@ func authParityAccount(
 	t.Helper()
 	networkId := server.NewId()
 	userId = server.NewId()
-	networkName := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[:8]))
+	networkName := fmt.Sprintf("%s-%s", label, strings.ToLower(networkId.String()[28:]))
 	// Testing_CreateNetwork seeds one email auth and returns its address, so
 	// every account here starts with exactly one non-wallet sign-in method
 	userAuth = Testing_CreateNetwork(ctx, networkId, networkName, userId)

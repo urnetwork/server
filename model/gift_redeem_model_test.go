@@ -97,7 +97,7 @@ func giftTestRedeem(t testing.TB, ctx context.Context, networkId server.Id, secr
 func giftTestNetwork(t testing.TB, ctx context.Context, name string) server.Id {
 	t.Helper()
 	networkId := server.NewId()
-	Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("%s-%s", name, networkId.String()[:8]), server.NewId())
+	Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("%s-%s", name, networkId.String()[28:]), server.NewId())
 	return networkId
 }
 
