@@ -42,7 +42,6 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		NetworkBanWarning:              model.DefaultNetworkBanWarningSettings(),
 		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
-		coldStartTrial:                 defaultColdStartTrial,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
 		// the api's per-process budgets (see the field)
 		ContractOriginNotificationSettings: model.DefaultContractOriginNotificationSettings(),
@@ -233,10 +232,6 @@ type ProxyDeviceManagerSettings struct {
 	// into (window_client_metrics.go). The default is the process instance
 	// the proxy exports; nil counts nothing.
 	WindowClientStats *connect.WindowClientStats
-	// The comparison of how devices start that every device this manager opens
-	// may draw a way in (cold_start_trial.go). The default is the process's
-	// one; nil draws nothing.
-	coldStartTrial *coldStartTrial
 	// Each opened device's ProxyDeviceSettings.DisableStrictWindowHandover.
 	// The default comes from proxy.yml `window_strict_handover`
 	// (window_strict_handover.go).
@@ -919,7 +914,6 @@ func (self *ProxyDeviceManager) proxyDeviceSettings() *ProxyDeviceSettings {
 	settings.schedulerPauseDetector = self.schedulerPauseDetector
 	settings.hostedSmtpAttempt = self.bans.report
 	settings.windowClientStats = self.settings.WindowClientStats
-	settings.coldStartTrial = self.settings.coldStartTrial
 	settings.DisableStrictWindowHandover = self.settings.DisableStrictWindowHandover
 	return settings
 }
@@ -1491,9 +1485,6 @@ type ProxyDeviceSettings struct {
 	schedulerPauseDetector *connect.SchedulerPauseDetector
 	// the owning manager's window client counters; nil counts nothing
 	windowClientStats *connect.WindowClientStats
-	// the owning manager's comparison of how devices start
-	// (cold_start_trial.go); nil draws nothing
-	coldStartTrial *coldStartTrial
 	// the owning manager's ban of the network that holds a client
 	// (proxy_device_ban.go), called with the device's client when it sends to
 	// SMTP's port 25; nil bans nothing
@@ -1683,14 +1674,11 @@ func NewProxyDevice(
 		}
 	}
 	deviceLocalSettings.ClientCredentials = localControl
+	deviceLocalSettings.ClientControl = localControl
 	deviceLocalSettings.ProviderDiscovery = localControl
 	deviceLocalSettings.LocalApi = localControl
 	var activityDevice atomic.Pointer[ProxyDevice]
 	setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
-	// one way to start for the device's life, before its first window can form
-	startArm, startRecord := settings.coldStartTrial.open(proxyDeviceConfig, networkId)
-	startArm.apply(deviceLocalSettings)
-	deviceLocalSettings.ClientControl = startRecord.countContracts(localControl)
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
@@ -1831,7 +1819,6 @@ func NewProxyDevice(
 		tunTunnelNatUnmap:       tunTunnelNatUnmap,
 		fixedLocation:           fixedLocation,
 	}
-	proxyDevice.setup.trial = startRecord
 	proxyDevice.lastActivityNanos.Store(time.Now().UnixNano())
 	activityDevice.Store(proxyDevice)
 	if proxyDeviceConfig.UniqueExit {
