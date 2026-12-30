@@ -59,7 +59,8 @@ const proxyDeviceColdOpenMaxAge = 10 * time.Minute
 const proxyDeviceCreateClockSkew = time.Minute
 
 // Seconds. Warm CONNECTs and their route waits sit in the first buckets; a
-// CONNECT's dial budget is 30 s, and the first byte can come later than that.
+// CONNECT's dial budget is 25 s (hostedProxyConnectBudget), and the first byte
+// can come later than that.
 var proxySetupBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 8, 13, 20, 30, 60}
 
 var proxyConnectSetupSeconds = prometheus.NewHistogramVec(
