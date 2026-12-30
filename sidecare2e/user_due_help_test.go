@@ -35,6 +35,10 @@ func TestE2eUserDue22Helps(t *testing.T) {
 	settings.BytesPerSecond, settings.Memory, settings.Available = 0, 4*due22AheadBytes, 3*due22AheadBytes
 	laptop := newDueHost(settings)
 	laptop.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
+	// The Harness looks at the laptop on a clock of its own, and only that one moves. On the laptop's, a step of five
+	// seconds under a read of its settings is a store silent for more than three, and then a model elsewhere "needs a
+	// connection" (DESIGN-COMPUTE 7.10).
+	clock := newParClock()
 	withParSellers(t, closing, 4*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
 		sellers.acknowledge(ctx, t, directFixtureDisclosure)
 		agent := sellers.open(t, "sam-notes", `,"tools":["read","rg"]`)
@@ -44,7 +48,7 @@ func TestE2eUserDue22Helps(t *testing.T) {
 			laptop.set(change)
 			for range 2 {
 				count := laptop.measureCount()
-				sellers.clock.advance(sidecar.DefaultHarnessSettings().Hosts.SampleInterval)
+				clock.advance(sidecar.DefaultHarnessSettings().Hosts.SampleInterval)
 				laptop.awaitMeasure(ctx, t, count)
 			}
 		}
@@ -60,13 +64,16 @@ func TestE2eUserDue22Helps(t *testing.T) {
 			sellers.engy.Script(look, turn)
 			sellers.prompt(t, agent, "Where is the needle? "+sellers.canary("DUE-22 "+label+" prompt"))
 			// Nothing helps before the laptop was measured, which it is only
-			// while a run is under way.
+			// while a run is under way. The clock moves only while a call is
+			// with the model, never under what the run asks before one.
+			awaitParStall(ctx, t, looking, "the "+label+" look")
 			read(func(*sidecar.HarnessHostSample) {})
 			looking.Release()
 			sellers.events.await(ctx, t, "the "+label+" look at the index", agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
 				var id string
 				return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolCallId", &id) && id == "due22-"+label
 			})
+			awaitParStall(ctx, t, held, "the "+label+" call")
 			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call", due22Later, 1)
 			// It reads on past the next look at the laptop.
 			read(func(*sidecar.HarnessHostSample) {})
@@ -120,6 +127,7 @@ func TestE2eUserDue22Helps(t *testing.T) {
 			if settings.Harness == nil {
 				settings.Harness = sidecar.DefaultHarnessSettings()
 			}
+			parHarnessClock(clock)(settings)
 			settings.Harness.SetHostMeterForTest(laptop)
 			settings.Harness.Hosts.PrefetchBytes = due22AheadBytes
 		}
