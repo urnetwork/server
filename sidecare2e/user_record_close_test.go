@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,17 @@ func userRecordNames(reader *sidecar.RecordReader, vaultId sidecar.Id, kind side
 // makes more than one, and each takes away its own.
 func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) []string {
 	t.Helper()
+	signed := []string{}
+	for _, entry := range userRecordVaultEntries(ctx, t, client, deviceNames) {
+		signed = append(signed, entry.statement)
+	}
+	return signed
+}
+
+// What userRecordVaultSigned states, each with its place in the log, for a case whose other devices sign something while a
+// vault may still give way (userRecordPlaced).
+func userRecordVaultEntries(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) []*userLogEntry {
+	t.Helper()
 	if err := client.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +97,7 @@ func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.Co
 		}
 		return deviceNames[signerId]
 	}
-	standing, signed, made := 0, []string{}, map[string]int{}
+	standing, signed, made := 0, []*userLogEntry{}, map[string]int{}
 	for _, repoId := range state.RepoIds() {
 		repo := state.Repo(repoId)
 		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT {
@@ -106,10 +118,46 @@ func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.Co
 		if deleter != maker {
 			t.Errorf("the member's %s took away the vault that the %s made", deleter, maker)
 		}
-		signed = append(signed, "repo_create(vault) by "+maker, "repo_delete by "+deleter)
+		signed = append(signed, &userLogEntry{statement: "repo_create(vault) by " + maker, n: first.GetAt()},
+			&userLogEntry{statement: "repo_delete by " + deleter, n: repo.GetDeletion().GetDeletedAt()})
 	}
 	if standing != 1 {
 		t.Errorf("the member has %d vaults", standing)
 	}
 	return signed
+}
+
+// Where the log client has read makes its first repo of kind, past every entry for none.
+func userRecordRepoMadeAt(t testing.TB, client *sidecar.ConfigClient, kind protocol.RepoKind) uint64 {
+	t.Helper()
+	state, err := client.State().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	madeAt := uint64(math.MaxUint64)
+	for _, repoId := range state.RepoIds() {
+		if repo := state.Repo(repoId); repo.GetKind() == kind {
+			madeAt = min(madeAt, userRepoCreatedAt(repo))
+		}
+	}
+	return madeAt
+}
+
+// The statements of a case whose device signs stated, in this order, while another device takes its own vault away again in
+// its own time (DESIGN 11.12): nothing promises which of the two devices comes first, so each entry of lost stands where
+// the log has it. stated keeps the case's order whatever the log says, and a log with another one is the close's finding.
+func userRecordPlaced(lost []*userLogEntry, stated []*userLogEntry) []string {
+	lost = slices.SortedStableFunc(slices.Values(lost), func(a *userLogEntry, b *userLogEntry) int { return cmp.Compare(a.n, b.n) })
+	statements := []string{}
+	for _, entry := range stated {
+		for 0 < len(lost) && lost[0].n < entry.n {
+			statements = append(statements, lost[0].statement)
+			lost = lost[1:]
+		}
+		statements = append(statements, entry.statement)
+	}
+	for _, entry := range lost {
+		statements = append(statements, entry.statement)
+	}
+	return statements
 }

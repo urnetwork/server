@@ -519,12 +519,18 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 			return queued, nil
 		})
 		deviceNames := map[sidecar.Id]string{laptopId: "laptop", receiver.Sidecar().Identity().SidecarId: "receiver", phoneId: "phone"}
+		// the laptop turns mail on as soon as the vault stands, while the phone may still take away one of its own that came
+		// second
+		config := laptop.Follower().Client()
+		lostVault := userRecordVaultEntries(ctx, t, config, deviceNames)
+		mailSetup := []*userLogEntry{
+			{statement: "repo_create(mailcfg) by laptop", n: userRecordRepoMadeAt(t, config, protocol.RepoKind_REPO_KIND_MAILCFG)},
+			{statement: "repo_create(mailbox) by laptop", n: userRecordRepoMadeAt(t, config, protocol.RepoKind_REPO_KIND_MAILBOX)},
+		}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: laptop.Follower().Client(), deviceNames: deviceNames,
-			draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterMx: 1},
-			statements: slices.Concat([]string{"sidecar_admit by laptop", "sidecar_admit by laptop"},
-				userRecordVaultSigned(ctx, t, laptop.Follower().Client(), deviceNames),
-				[]string{"repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop"}),
+			network: network.T3Network, client: config, deviceNames: deviceNames,
+			draws:      map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterMx: 1},
+			statements: append([]string{"sidecar_admit by laptop", "sidecar_admit by laptop"}, userRecordPlaced(lostVault, mailSetup)...),
 		})
 		closing.finish(ctx, t)
 		if stock != nil {
