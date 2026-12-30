@@ -323,16 +323,22 @@ def package_phase(go, module, package, tests, tags, minutes, log_prefix):
             "log_prefix": log_prefix, "command": args}
 
 
+PLAIN_WORLD = ("", False, False)
+
+
 def test_worlds(path=Path(__file__).resolve().parent / "container/needs.tsv"):
     """What a test's phase shares with no test that differs in it, for each that asks for something: the host table that its
-    binary is built with, and whether its container's account can be asked for a password."""
-    worlds = defaultdict(lambda: ["", False])
+    binary is built with, whether its container's account can be asked for a password, and whether its `ur` asks a case's own
+    DNS for its mail. One process has one `ur`, and that one finds no mail without the case's DNS."""
+    worlds = defaultdict(lambda: list(PLAIN_WORLD))
     for line in path.read_text(encoding="utf-8").splitlines():
         name, need, value = (line.partition("#")[0].split("\t") + ["", "", ""])[:3]
         if need == "host-table":
             worlds[name][0] = value
         if need == "unlock":
             worlds[name][1] = True
+        if need == "mail-ur":
+            worlds[name][2] = True
     return {name: tuple(world) for name, world in worlds.items()}
 
 
@@ -340,7 +346,7 @@ def suite_groups(tests, worlds):
     """The suite's own tests in the groups they run in, each of one world."""
     by_world = {}
     for test in tests:
-        by_world.setdefault(worlds.get(test, ("", False)), []).append(test)
+        by_world.setdefault(worlds.get(test, PLAIN_WORLD), []).append(test)
     return [group[start:start + SUITE_GROUP_TESTS] for group in by_world.values() for start in range(0, len(group), SUITE_GROUP_TESTS)]
 
 
@@ -424,7 +430,7 @@ def campaign_plan(options, go, module, users, selection, qualified, seed):
         raise ValueError(f"no phase of this selection is named {', '.join(missing)}")
     worlds = test_worlds()
     for phase in plan:
-        if any(worlds.get(name, ("", False))[1] for name in phase["required"]):
+        if any(worlds.get(name, PLAIN_WORLD)[1] for name in phase["required"]):
             phase["unlock"] = True
     return plan
 
