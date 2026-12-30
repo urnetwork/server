@@ -14,10 +14,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
+
+// The person's desktop app on their computer, paired with its `ur daemon` as a sign-in in the app does it. Bridge is of the
+// network the app is paired with, and shows nothing in an app that is paired with none. The app has a space of its own,
+// since the person's phone is another device.
+func openNet3Desktop(ctx context.Context, t testing.TB, closing *caseClose, person *userNetPerson, native *userVariantNative) *sdk.Sidecar {
+	t.Helper()
+	app := openHomeDesktop(ctx, t, native)
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(t.Context(), person.Phone.space.GetApiUrl(), person.Phone.space.GetPlatformUrl(), strategy)
+	userVariantCleanup(t, space.Close)
+	sdk.SetNetworkSpaceStorageForTest(t, space, t.TempDir())
+	device := signInUserSdkDevice(ctx, t, space, person.Phone.root)
+	userVariantCleanup(t, device.Close)
+	// the pairing gives the computer a new client, which its Binding does not follow
+	expectNet1Repaired(t, closing, native.Name, native.Binding.ClientId)
+	s12SdkResult(ctx, t, "pair the "+native.Name+"'s app with its daemon", func(callback sdk.SidecarResultCallback) { app.EnrollWithDevice(device, callback) })
+	return app
+}
 
 // Bridge in Dana's desktop app, on what is blocked for her laptop.
 type net3AccessPage struct {
@@ -99,12 +119,19 @@ func TestE2eUserNet3Access(t *testing.T) {
 			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 
-		// Ben opens two services at his laptop's address and has the network see its list.
+		// Ben opens two services at his laptop's address and has the network see its list. No rule of the Team's reaches
+		// either port, so each waits for the yes of the laptop's owner (DESIGN 16.6, 17.8), and he gives it on his phone.
 		database, notes := newUserNetService(t, "ben's database", "orders"), newUserNetService(t, "ben's notes", "notes")
 		for port, service := range map[int]*userNetService{databasePort: database, notesPort: notes} {
-			exposed, err := target.run(ctx, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port, service.Port()))
-			if err != nil || !regexp.MustCompile(fmt.Sprintf(`exposed    100\.[0-9.]+:%d, rule [0-9a-f]+`, port)).MatchString(exposed) {
-				t.Fatalf("ben maps port %d: %v %q\n%s", port, err, exposed, target.recentLogs())
+			mapping := target.Terminal(ctx, t, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port, service.Port()))
+			awaitUserNetPending(t, mapping)
+			ben.approve(ctx, t, "phone", ben.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "expose", Reads: []string{
+				fmt.Sprintf("target_port: %d", service.Port()), fmt.Sprintf("local_port: %d", port),
+				"asked by sidecar " + target.Binding.SidecarId.String(),
+			}})
+			exposed := mapping.Finish()
+			if !regexp.MustCompile(fmt.Sprintf(`exposed    100\.[0-9.]+:%d, rule [0-9a-f]+`, port)).MatchString(exposed) {
+				t.Fatalf("ben maps port %d: %q\n%s", port, exposed, target.recentLogs())
 			}
 		}
 		publishing := target.Terminal(ctx, t, "listeners")
@@ -115,8 +142,10 @@ func TestE2eUserNet3Access(t *testing.T) {
 		publishing.Finish()
 
 		// 1. Her app shows the database's port as blocked, who decides and for how long, before she asks anybody.
-		desktop := openHomeDesktop(ctx, t, laptop)
-		page := openNet3Access(t, dana.casePerson, desktop, dana.Phone.space.GetApi(), target.Binding.SidecarId)
+		// The app is signed in to her account through an api of its own: the space of a device has its client's token alone.
+		desktop := openNet3Desktop(ctx, t, closing, dana, laptop)
+		account := userSdkAccountApi(ctx, t, dana.Phone.space, dana.Phone.root)
+		page := openNet3Access(t, dana.casePerson, desktop, account, target.Binding.SidecarId)
 		page.openPort(ctx, t, databasePort)
 		benId := ben.Member.MemberId.String()
 		access := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessNone, benId, `"can_ask":true`)
