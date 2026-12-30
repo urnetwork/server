@@ -165,7 +165,7 @@ func newColdStartTrial(
 		}, labels),
 		firstDial: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_first_dial_total", Help: "The outcome of the first dial through each hosted device (ok, timeout, error), by the way it drew to start",
-		}, append(slices.Clone(labels), "outcome")),
+		}, []string{"first_exit", "open", "payers", "outcome"}),
 		firstByte: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_first_byte_seconds",
 			Help:    "Time from each hosted device's first request to the first byte a destination returned over any of its connections, by the way the device drew to start. A requested device that is not in it got none",
