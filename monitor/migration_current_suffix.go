@@ -1333,6 +1333,11 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the keys of the contracts' user side and their switches, versioned by
 		// position
 		contractUserKeyMigrationContracts(),
+		// the return list without the contract row, versioned by position
+		[]snMainnetMigrationContract{contractOriginLingerNamesMigrationContract()},
+		// how a backup leaves the users of open contracts out, versioned by
+		// position
+		[]snMainnetMigrationContract{backupContractUserMigrationContract()},
 	))
 })
 

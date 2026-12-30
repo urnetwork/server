@@ -57,7 +57,7 @@ const (
 	contractUsageAnswerFundingMask  = 3
 	contractUsageAnswerPayerBit     = 2
 	contractUsageAnswerOtherBit     = 3
-	contractUsageAnswerSharesBit    = 9
+	contractUsageAnswerSharesBit    = server.ContractUsageAnswerSharesBit
 	contractUsageAnswerMaxProviders = 54
 )
 
@@ -147,9 +147,9 @@ type contractRetainedUsage struct {
 	origin   *contractUsageOrigin
 }
 
-// The arguments of an outcome write for usage: the snapshot it stores and the
-// answer, NULL when there is none.
-func contractUsageArgsInTx(ctx context.Context, tx server.PgTx, usage any) (snapshot any, answer any) {
+// The arguments of an outcome write for usage: the snapshot it stores, the
+// answer, NULL when there is none, and what the write takes out of the row.
+func contractUsageArgsInTx(ctx context.Context, tx server.PgTx, usage any) (snapshot any, answer any, unlink contractUnlink) {
 	origin := (*contractUsageOrigin)(nil)
 	providers := []contractProviderUsage(nil)
 	switch value := usage.(type) {
@@ -162,11 +162,12 @@ func contractUsageArgsInTx(ctx context.Context, tx server.PgTx, usage any) (snap
 	case *contractRetainedUsage:
 		usage = value.raw
 		if value.snapshot == nil {
-			return usage, nil
+			// what it says is not known, so nothing is taken from the row
+			return usage, nil, contractUnlink{}
 		}
 		origin, providers = value.origin, value.snapshot.Providers
 	default:
-		return usage, nil
+		return usage, nil, contractUnlink{}
 	}
 	var given *contractUsageAnswer
 	if origin != nil {
@@ -176,11 +177,12 @@ func contractUsageArgsInTx(ctx context.Context, tx server.PgTx, usage any) (snap
 			given = newContractUsageAnswer(origin, providers, measurement.networkIds)
 		}
 	}
+	unlink = contractUnlinkInTx(ctx, tx, providers, given)
 	if given == nil {
-		return usage, nil
+		return usage, nil, unlink
 	}
 	given.judgement = judgeContractUserInTx(ctx, tx, origin)
-	return usage, given.encode()
+	return usage, given.encode(), unlink
 }
 
 // What the epoch reader takes from a contract beside its snapshot, from its

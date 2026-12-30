@@ -366,6 +366,21 @@ func TestContractUserCutSwitches(t *testing.T) {
 		if cut := GetContractUserCut(ctx); *cut != *DefaultContractUserCut() {
 			t.Fatalf("without a row: %+v", *cut)
 		}
+		// nothing says yet which payers measure, so no close would have an answer
+		if _, err := SetContractUserCut(ctx, &ContractUserCutChange{UnlinkAtClose: "on"}); err == nil || !strings.Contains(err.Error(), "published (false)") {
+			t.Fatalf("the unlink without published payers: %v", err)
+		}
+		PublishStMeasurementNetworks(ctx, map[server.Id]bool{})
+		listComplete := func(complete string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE contract_origin_linger_state SET complete_time = (clock_timestamp() AT TIME ZONE 'UTC') + $1::interval`, complete))
+			})
+		}
+		listComplete("1 hour")
+		if _, err := SetContractUserCut(ctx, &ContractUserCutChange{UnlinkAtClose: "on"}); err == nil || !strings.Contains(err.Error(), "complete (false)") {
+			t.Fatalf("the unlink before the return list is complete: %v", err)
+		}
+		listComplete("-1 hour")
 		clock := time.Now()
 		process := newContractTxCache(defaultContractTxCacheSettings(), readContractUserCut)
 		process.now = func() time.Time { return clock }
@@ -379,7 +394,10 @@ func TestContractUserCutSwitches(t *testing.T) {
 			want    ContractUserCut
 			refused bool
 		}{
-			{change: ContractUserCutChange{SideRecords: "yes"}, refused: true},
+			{change: ContractUserCutChange{UnlinkAtClose: "on"}, want: ContractUserCut{SideRecords: true, UnlinkAtClose: true}},
+			{change: ContractUserCutChange{SideRecords: "off"}, refused: true},
+			{change: ContractUserCutChange{UnlinkAtClose: "yes"}, refused: true},
+			{change: ContractUserCutChange{UnlinkAtClose: "default"}, want: *DefaultContractUserCut()},
 			{change: ContractUserCutChange{SideRecords: "off"}, want: ContractUserCut{}},
 			{change: ContractUserCutChange{SideRecords: "default"}, want: *DefaultContractUserCut()},
 		} {

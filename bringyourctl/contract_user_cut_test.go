@@ -8,19 +8,23 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The contract user cut command parses to the switch it changes: none shows it,
-// and the option sets it to the value given. The value itself is checked where
-// it is stored (model.SetContractUserCut), so a wrong one arrives there as
-// typed.
-func TestContractUserCutCommandChangesTheNamedSwitch(t *testing.T) {
+// The contract user cut command parses to the switches it changes: none shows
+// them, and each option sets its own switch alone, to the value given. The
+// values themselves are checked where they are stored
+// (model.SetContractUserCut), so a wrong one arrives there as typed.
+func TestContractUserCutCommandChangesTheNamedSwitchesAlone(t *testing.T) {
 	for _, test := range []struct {
 		args []string
 		want model.ContractUserCutChange
 	}{
 		{args: []string{}},
 		{args: []string{"--side-records=off"}, want: model.ContractUserCutChange{SideRecords: model.ContractUserCutOff}},
-		{args: []string{"--side-records=default"}, want: model.ContractUserCutChange{SideRecords: model.ContractUserCutDefault}},
-		{args: []string{"--side-records=yes"}, want: model.ContractUserCutChange{SideRecords: "yes"}},
+		{args: []string{"--unlink-at-close=on"}, want: model.ContractUserCutChange{UnlinkAtClose: model.ContractUserCutOn}},
+		{args: []string{"--unlink-at-close=default"}, want: model.ContractUserCutChange{UnlinkAtClose: model.ContractUserCutDefault}},
+		{args: []string{"--side-records=on", "--unlink-at-close=off"}, want: model.ContractUserCutChange{
+			SideRecords: model.ContractUserCutOn, UnlinkAtClose: model.ContractUserCutOff,
+		}},
+		{args: []string{"--unlink-at-close=yes"}, want: model.ContractUserCutChange{UnlinkAtClose: "yes"}},
 	} {
 		opts, err := docopt.ParseArgs(bringyourctlUsage, append([]string{"db", "contract-user-cut"}, test.args...), "synthetic")
 		if err != nil {

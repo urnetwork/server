@@ -1,22 +1,25 @@
-// The parts of a contract's record that name its user, and the switch that
-// leaves some of them out.
+// The parts of a contract's record that name its user, and the switches that
+// leave them out.
 //
 // A contract links two sides: the user's device, account, payer and balance,
-// and the provider. One switch cuts a part of that link:
+// and the provider. Two switches cut that link step by step:
 //   - side records (sideRecords): the rows beside a contract that outlive its
 //     settlement name the provider alone. A sweep holds an id of its own in
 //     place of the balance, a charged escrow row goes with its debit, and the
-//     user's close report keeps neither the device nor its signed original.
+//     user's close report keeps neither the device nor its signed original;
+//   - unlink at close (unlinkAtClose): the write that sets the outcome takes
+//     the user out of the contract row.
 //
-// contract_user_cut holds the switch, one row that every process reads again
+// contract_user_cut holds the switches, one row that every process reads again
 // within a cache's refresh interval (contract_tx_cache.go). Without a row, or
 // where a column is NULL, the code's defaults apply. A switch decides what is
-// written; both forms are always read, so switching it back loses nothing.
+// written; both forms are always read, so switching one back loses nothing.
 package model
 
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,11 +28,14 @@ import (
 )
 
 type ContractUserCut struct {
-	SideRecords bool
+	SideRecords   bool
+	UnlinkAtClose bool
 }
 
 // Side records are safe beside every release: nothing reads what they leave
-// out.
+// out. The unlink at the close needs every running process to read the form it
+// writes, and the weekly settlement to have answered a whole week both ways, so
+// an operator turns it on.
 func DefaultContractUserCut() *ContractUserCut {
 	return &ContractUserCut{
 		SideRecords: true,
@@ -51,16 +57,17 @@ func readContractUserCut(ctx context.Context, query server.PgCanQuery) *Contract
 	cut := DefaultContractUserCut()
 	result, err := query.Query(ctx, `
 		SELECT
-			coalesce(side_records, $1)
+			coalesce(side_records, $1),
+			coalesce(unlink_at_close, $2)
 		FROM contract_user_cut
 		WHERE singleton_id = 1
-	`, cut.SideRecords)
+	`, cut.SideRecords, cut.UnlinkAtClose)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&cut.SideRecords))
+			server.Raise(result.Scan(&cut.SideRecords, &cut.UnlinkAtClose))
 		}
 	})
-	for name, on := range map[string]bool{"side_records": cut.SideRecords} {
+	for name, on := range map[string]bool{"side_records": cut.SideRecords, "unlink_at_close": cut.UnlinkAtClose} {
 		value := 0.0
 		if on {
 			value = 1
@@ -105,36 +112,69 @@ func (self ContractUserCutSwitch) apply(stored *bool) (*bool, error) {
 }
 
 type ContractUserCutChange struct {
-	SideRecords ContractUserCutSwitch
+	SideRecords   ContractUserCutSwitch
+	UnlinkAtClose ContractUserCutSwitch
 }
 
-// Changes the switch and returns it as it then is. Every process follows
-// within a cache's refresh interval.
+// Changes switches and returns all of them as they then are. Every process
+// follows within a cache's refresh interval. Each step builds on the one before it,
+// so a step cannot be on while the one before it is off.
 func SetContractUserCut(ctx context.Context, change *ContractUserCutChange) (cut *ContractUserCut, returnErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		var sideRecords *bool
+		var sideRecords, unlinkAtClose *bool
 		server.RaisePgResult(tx.Exec(ctx, `LOCK TABLE contract_user_cut IN SHARE ROW EXCLUSIVE MODE`))
-		result, err := tx.Query(ctx, `SELECT side_records FROM contract_user_cut WHERE singleton_id = 1`)
+		result, err := tx.Query(ctx, `SELECT side_records, unlink_at_close FROM contract_user_cut WHERE singleton_id = 1`)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&sideRecords))
+				server.Raise(result.Scan(&sideRecords, &unlinkAtClose))
 			}
 		})
-		if sideRecords, returnErr = change.SideRecords.apply(sideRecords); returnErr != nil {
+		var sideErr, unlinkErr error
+		sideRecords, sideErr = change.SideRecords.apply(sideRecords)
+		unlinkAtClose, unlinkErr = change.UnlinkAtClose.apply(unlinkAtClose)
+		if returnErr = errors.Join(sideErr, unlinkErr); returnErr != nil {
 			return
 		}
 		cut = DefaultContractUserCut()
-		if sideRecords != nil {
-			cut.SideRecords = *sideRecords
+		for _, field := range []struct {
+			stored *bool
+			value  *bool
+		}{{sideRecords, &cut.SideRecords}, {unlinkAtClose, &cut.UnlinkAtClose}} {
+			if field.stored != nil {
+				*field.value = *field.stored
+			}
+		}
+		if cut.UnlinkAtClose && !cut.SideRecords {
+			cut, returnErr = nil, errors.New("the unlink at the close needs the side records")
+			return
+		}
+		if cut.UnlinkAtClose {
+			// Return traffic finds a closed contract only through the return
+			// list then, the open and close sets copy parties of their own, and
+			// a close without an answer keeps its names.
+			var listComplete, setsKept, payersPublished bool
+			server.Raise(tx.QueryRow(ctx, `
+				SELECT
+					EXISTS (SELECT 1 FROM contract_origin_linger_state WHERE singleton AND complete_time <= clock_timestamp() AT TIME ZONE 'UTC'),
+					EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'transfer_contract'::regclass AND tgname = $1 AND NOT tgisinternal),
+					EXISTS (SELECT 1 FROM st_measurement_networks)
+			`, server.ContractHotCloseUpdateTriggerName).Scan(&listComplete, &setsKept, &payersPublished))
+			if !listComplete || setsKept || !payersPublished {
+				cut, returnErr = nil, fmt.Errorf("the unlink at the close needs the return list complete (%t), the contract open and close sets off (%t) and the measurement payers published (%t), without which no close has an answer", listComplete, !setsKept, payersPublished)
+				return
+			}
 		}
 		server.RaisePgResult(tx.Exec(ctx, `
-			INSERT INTO contract_user_cut (singleton_id, side_records, update_time)
-			VALUES (1, $1, now() AT TIME ZONE 'UTC')
+			INSERT INTO contract_user_cut (singleton_id, side_records, unlink_at_close, update_time, unlink_at_close_time)
+			VALUES (1, $1, $2, now() AT TIME ZONE 'UTC', CASE WHEN $3::boolean THEN now() AT TIME ZONE 'UTC' END)
 			ON CONFLICT (singleton_id) DO UPDATE
 			SET
+				-- since when the unlink has been on without a break
+				unlink_at_close_time = CASE WHEN $3::boolean THEN COALESCE(contract_user_cut.unlink_at_close_time, EXCLUDED.unlink_at_close_time) END,
 				side_records = EXCLUDED.side_records,
+				unlink_at_close = EXCLUDED.unlink_at_close,
 				update_time = EXCLUDED.update_time
-		`, sideRecords))
+		`, sideRecords, unlinkAtClose, cut.UnlinkAtClose))
 	}, server.TxReadCommitted)
 	return
 }

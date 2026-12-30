@@ -12657,6 +12657,20 @@ var migrations = []any{
 	// before deploying the api, connect and the taskworker.
 	newSqlMigration(contractUserKeySchemaSql),
 	newSqlMigration(contractUserCutSchemaSql),
+
+	// The return list holds the networks and the payer of its contracts itself,
+	// captured from the row before the write that closes it
+	// (contract_unlink_at_close_schema.go): three nullable columns on
+	// contract_origin_linger, under bounded locks that are tried again
+	// (db_contract_column_add.go), and its capture's body. Apply before deploying the api, connect and the taskworker.
+	newContractColumnAddMigration(contractOriginLingerNamesMigrationId, contractOriginLingerNamesColumns, contractOriginLingerCaptureNamesSql),
+
+	// How a backup takes the users of open contracts out of its own copy before
+	// it writes the contracts file (backup_contract_user_schema.go): the
+	// unlink's switch, two nullable columns on contract_user_cut, and a function
+	// that returns the statements as text. Apply before deploying the api,
+	// connect and the taskworker, and before the backup that reads it.
+	newSqlMigration(backupContractUserSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

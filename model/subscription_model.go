@@ -4206,37 +4206,43 @@ func claimContractOutcomeWithUsageInTx(ctx context.Context, tx server.PgTx, cont
 }
 
 // claimContractOutcomeWithUsageValueInTx's outcome writes, bound to the
-// contract's day (contract_id_day_bound.go).
+// contract's day (contract_id_day_bound.go). The unlinking ones also take the
+// contract's user out of the row (contract_unlink.go) and return the clients it
+// had until then.
 var (
-	claimContractOutcomeSql = boundContractIdEqualities(`
-            UPDATE transfer_contract
-            SET
-                outcome = $2,
-                close_time = clock_timestamp() AT TIME ZONE 'UTC',
-                provider_usage = $3,
-                usage_answer = $4
-            WHERE
-                contract_id = $1 AND
-                outcome IS NULL
-            RETURNING close_time, source_id, destination_id
-        `, "contract_id = $1", 1)
+	claimContractOutcomeSql       = claimContractOutcomeStatementSql(false, "")
+	claimContractOutcomeUnlinkSql = claimContractOutcomeStatementSql(false, "$5")
 	// a retired contract's outcome, which also ends its dispute and deadline
-	claimRetiredContractOutcomeSql = boundContractIdEqualities(`
-            UPDATE transfer_contract
-            SET
-                outcome = $2,
-                close_time = clock_timestamp() AT TIME ZONE 'UTC',
-                provider_usage = $3,
-                usage_answer = $4,
+	claimRetiredContractOutcomeSql       = claimContractOutcomeStatementSql(true, "")
+	claimRetiredContractOutcomeUnlinkSql = claimContractOutcomeStatementSql(true, "$6")
+)
+
+func claimContractOutcomeStatementSql(retired bool, unlinkKeepPayer string) string {
+	assignments := ""
+	if retired {
+		assignments = `,
                 dispute = false,
                 usage_unverified = true,
-                expiration_time = LEAST(COALESCE(expiration_time, $5), $5)
+                expiration_time = LEAST(COALESCE(expiration_time, $5), $5)`
+	}
+	returning := `close_time, source_id, destination_id`
+	if unlinkKeepPayer != "" {
+		assignments += `,` + contractUnlinkAssignmentsSql(unlinkKeepPayer)
+		returning = `close_time, OLD.source_id, OLD.destination_id`
+	}
+	return boundContractIdEqualities(`
+            UPDATE transfer_contract
+            SET
+                outcome = $2,
+                close_time = clock_timestamp() AT TIME ZONE 'UTC',
+                provider_usage = $3,
+                usage_answer = $4`+assignments+`
             WHERE
                 contract_id = $1 AND
                 outcome IS NULL
-            RETURNING close_time, source_id, destination_id
+            RETURNING `+returning+`
         `, "contract_id = $1", 1)
-)
+}
 
 // Forced reconciliation can retain an existing raw snapshot exactly, including
 // damaged historical evidence. It never replaces immutable attribution.
@@ -4271,12 +4277,16 @@ func claimContractOutcomeRowInTx(ctx context.Context, tx server.PgTx, contractId
 	//
 	// The settlement's answers about the contract's user are written with the
 	// snapshot they belong to (contract_usage_answer.go).
-	usage, usageAnswer := contractUsageArgsInTx(ctx, tx, usage)
-	claimSql := claimContractOutcomeSql
+	usage, usageAnswer, unlink := contractUsageArgsInTx(ctx, tx, usage)
+	claimSql, claimUnlinkSql := claimContractOutcomeSql, claimContractOutcomeUnlinkSql
 	claimArgs := []any{contractId, outcome, usage, usageAnswer}
 	if retirementTime != nil {
-		claimSql = claimRetiredContractOutcomeSql
+		claimSql, claimUnlinkSql = claimRetiredContractOutcomeSql, claimRetiredContractOutcomeUnlinkSql
 		claimArgs = append(claimArgs, *retirementTime)
+	}
+	if unlink.user {
+		claimSql = claimUnlinkSql
+		claimArgs = append(claimArgs, unlink.keepPayer)
 	}
 	err := tx.QueryRow(ctx, renderContractIdDays(claimSql, contractId), claimArgs...).Scan(&closedAt, &sourceId, &destinationId)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -5512,7 +5522,13 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			if !admitted {
 				server.Raise(errTransferBalanceOwnershipBusy)
 			}
-			usageArg, usageAnswer := contractUsageArgsInTx(ctx, tx, usage)
+			usageArg, usageAnswer, unlink := contractUsageArgsInTx(ctx, tx, usage)
+			assignments := ""
+			args := []any{openContract.contractId, ContractOutcomeSettled, server.NowUtc(), usageArg, usageAnswer}
+			if unlink.user {
+				assignments = `,` + contractUnlinkAssignmentsSql("$6")
+				args = append(args, unlink.keepPayer)
+			}
 			commandTag := server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -5522,17 +5538,13 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
                         close_time = $3,
                         usage_unverified = true,
                         provider_usage = $4,
-                        usage_answer = $5
+                        usage_answer = $5`+assignments+`
                     WHERE
                         contract_id = $1 AND
                         outcome IS NULL AND
                         dispute = false
                 `,
-				openContract.contractId,
-				ContractOutcomeSettled,
-				server.NowUtc(),
-				usageArg,
-				usageAnswer,
+				args...,
 			))
 			claimed = commandTag.RowsAffected() == 1
 			if claimed {

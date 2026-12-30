@@ -10,6 +10,11 @@
 // Apply before deploying the api, connect and the taskworker.
 package server
 
+// The bits of transfer_contract.usage_answer from here on say which of the
+// contract's providers are in its user's own network, one bit a provider
+// (model/contract_usage_answer.go).
+const ContractUsageAnswerSharesBit = 9
+
 var contractUsageAnswerColumn = &contractColumnAdd{
 	table:   "transfer_contract",
 	columns: []addedContractColumn{{name: "usage_answer", kind: "bigint"}},

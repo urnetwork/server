@@ -714,6 +714,8 @@ func init() {
 // not make a key live longer.
 func RunContractUserKeySweeps(ctx context.Context) {
 	settings := DefaultContractUserKeySettings()
+	namedClosesSettings := DefaultContractNamedClosesSettings()
+	var namedClosesTime time.Time
 	for {
 		wait := settings.SweepInterval
 		server.HandleError(func() {
@@ -726,6 +728,11 @@ func RunContractUserKeySweeps(ctx context.Context) {
 			}
 			contractUserKeyTableOldestSeconds.Set(sweep.OldestAge.Seconds())
 			contractUserKeySweeps.WithLabelValues("removed").Add(float64(sweep.Removed))
+			// one process sweeps at a time, so few look at the closes too
+			if namedClosesSettings.Interval <= time.Since(namedClosesTime) {
+				namedClosesTime = time.Now()
+				CollectContractNamedCloses(ctx, namedClosesSettings)
+			}
 		})
 		select {
 		case <-ctx.Done():

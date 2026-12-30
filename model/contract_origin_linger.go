@@ -100,17 +100,23 @@ func newContractOriginLingerCompletion(settings *ContractOriginLingerSettings) *
 // can never serve it. The side table is only an access path: a row that
 // reopened, or whose contract changed or went, fails the conditions. Each arm
 // selects its columns and its companion condition from this.
+//
+// A close can take the user out of the contract row (contract_unlink.go): the
+// zero id then stands for one end or both, and the row of the side table, which
+// was captured from the contract itself, says who they were. Its networks and
+// payer are used wherever it has them; a row captured before it had takes them
+// from the contract, which then still names them.
 var contractOriginLingerClosedSql = `(
 		SELECT
 			closed_contract.contract_id,
 			closed_contract.create_time,
 			closed_contract.transfer_byte_count,
-			closed_contract.payer_network_id,
-			closed_contract.source_network_id,
-			closed_contract.destination_network_id,
+			CASE WHEN linger.source_network_id IS NOT NULL THEN linger.payer_network_id ELSE closed_contract.payer_network_id END AS payer_network_id,
+			COALESCE(linger.source_network_id, closed_contract.source_network_id) AS source_network_id,
+			COALESCE(linger.destination_network_id, closed_contract.destination_network_id) AS destination_network_id,
 			closed_contract.companion_contract_id
 		FROM (
-			SELECT contract_id FROM contract_origin_linger
+			SELECT contract_id, source_network_id, destination_network_id, payer_network_id FROM contract_origin_linger
 			WHERE
 				source_id = $1 AND
 				destination_id = $2 AND
@@ -136,8 +142,8 @@ var contractOriginLingerClosedSql = `(
 					transfer_contract.open = false AND
 					$3 <= transfer_contract.close_time AND
 					COALESCE(transfer_contract.expiration_time, transfer_contract.create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
-					transfer_contract.source_id = $1 AND
-					transfer_contract.destination_id = $2
+					transfer_contract.source_id IN ($1, '00000000-0000-0000-0000-000000000000') AND
+					transfer_contract.destination_id IN ($2, '00000000-0000-0000-0000-000000000000')
 				) IS TRUE
 			OFFSET 0
 		) AS closed_contract
