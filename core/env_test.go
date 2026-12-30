@@ -38,6 +38,8 @@ func testProcessDbGrants() map[string]bool {
 		"all":   true,
 		"dns":   true, "mxedge": true, "mxedge-platform": true, "smtpedge": true, "compute": true, "searchsigner": true,
 		"evs": false, "gkm": false, "sockets": false, "tlsedge": false, "dnssigner": false,
+		// its pool is for its own store alone, which it reaches without the Env
+		"feedback": false,
 	}
 }
 
@@ -61,8 +63,9 @@ func TestProcessGrantsKeepEvsAndGkmOffTheDb(t *testing.T) {
 // Every service image server/cli builds, a directory there holding a Dockerfile, is a process
 // ProcessGrants names, as are all and monitor, which run with no image of their own; so a new block
 // states its grants before it ships. Each of them whose main is in its directory sets the process's Env
-// through SetProcessEnv; mxedge-platform builds mxedge's main in its other role. dnsedge, which built dns's main in its
-// edge role, runs in connect's process since owner decision 808, and the signer, dnssigner, has its own main.
+// through SetProcessEnv, and so do the two whose main is elsewhere: mxedge-platform builds mxedge's main in its other
+// role, and feedback builds feedbackhost. dnsedge, which built dns's main in its edge role, runs in connect's process
+// since owner decision 808, and the signer, dnssigner, has its own main.
 func TestProcessGrantsNameEveryLaunchedProcess(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join("..", "cli"))
 	if err != nil {
@@ -77,11 +80,15 @@ func TestProcessGrantsNameEveryLaunchedProcess(t *testing.T) {
 			launched[entry.Name()] = true
 		}
 	}
-	if len(launched) < 19 {
-		t.Fatalf("found %d launched processes under server/cli, fewer than the 19 known: %v", len(launched), launched)
+	if len(launched) < 20 {
+		t.Fatalf("found %d launched processes under server/cli, fewer than the 20 known: %v", len(launched), launched)
 	}
 	expected := testProcessDbGrants()
-	otherRoleOf := map[string]string{"mxedge-platform": "mxedge"}
+	// the mains outside their process's directory, by the directory that holds them
+	mainElsewhere := map[string]string{
+		"mxedge-platform": filepath.Join("..", "cli", "mxedge"),
+		"feedback":        filepath.Join("..", "feedbackhost"),
+	}
 	for process := range launched {
 		if _, err := ProcessGrants(process); err != nil {
 			t.Errorf("%s is launched and has no grants: %v", process, err)
@@ -92,18 +99,18 @@ func TestProcessGrantsNameEveryLaunchedProcess(t *testing.T) {
 		mainPath := filepath.Join("..", "cli", process, "main.go")
 		source, err := os.ReadFile(mainPath)
 		if err != nil {
-			other, ok := otherRoleOf[process]
+			other, ok := mainElsewhere[process]
 			if !ok {
 				t.Errorf("%s: no main to read: %v", process, err)
 				continue
 			}
-			source, err = os.ReadFile(filepath.Join("..", "cli", other, "main.go"))
+			source, err = os.ReadFile(filepath.Join(other, "main.go"))
 			if err != nil {
-				t.Errorf("%s: no main of %s to read: %v", process, other, err)
+				t.Errorf("%s: no main in %s to read: %v", process, other, err)
 				continue
 			}
 			if !strings.Contains(string(source), strconv.Quote(process)) {
-				t.Errorf("%s: %s's main does not name it as a process", process, other)
+				t.Errorf("%s: the main in %s does not name it as a process", process, other)
 			}
 		}
 		if !strings.Contains(string(source), "core.SetProcessEnv(") {

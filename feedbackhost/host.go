@@ -111,11 +111,20 @@ func runSweeps(ctx context.Context, service *feedback.FeedbackService, settings 
 	}
 }
 
+// The ServiceHost of the block's process: Redis, metrics, the feedback tokens' authenticator and sidecar.yml's gates.
+// The process holds a Postgres pool, which server/feedback's store takes from server itself. Nothing here schedules a
+// task, so it holds no Tasks.
+func newProcessHost(ctx context.Context) *sidecar.ServiceHost {
+	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})
+	host.Tasks = nil
+	return host
+}
+
 // The block's engine on deps' host or its own: an error for a host that could not be built.
 func newHostEngine(ctx context.Context, settings *feedback.FeedbackSettings, deps *hostDeps) (*hostEngine, error) {
 	host := deps.Host
 	if host == nil {
-		host = sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})
+		host = newProcessHost(ctx)
 	}
 	// the support topic is a wake class: a hint to a token holder is followed by §18.7's enqueue while the wake
 	// switch is on (§28.9)

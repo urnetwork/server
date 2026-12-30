@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/feedback"
 )
 
@@ -39,7 +40,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 
-	deps := &hostDeps{TriageDigest: feedback.TriageDigest(os.Getenv("FEEDBACK_TRIAGE_SHA256")), Model: openSupportModel()}
+	// the process's Env, operator's global one (QD-1027), set before the block serves, over the host its engine runs on.
+	// The Postgres pool is for server/feedback's own store alone, so the Env refuses the db
+	host := newProcessHost(ctx)
+	if _, err := core.SetProcessEnv("feedback", host); err != nil {
+		panic(err)
+	}
+	deps := &hostDeps{Host: host, TriageDigest: feedback.TriageDigest(os.Getenv("FEEDBACK_TRIAGE_SHA256")), Model: openSupportModel()}
 	if server.SidecarFeedbackTriageLinked() {
 		bucket, closeBucket := openHostBucket(ctx)
 		if closeBucket != nil {

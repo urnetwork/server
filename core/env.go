@@ -54,6 +54,10 @@ type Grants struct {
 //     (I-12) while connect keeps its own grant.
 //     tlsedge's pool is under a restricted role of its own (owner decision 495), for its engine's store
 //     alone, the label map and the kill rows: its Env grants no extension a db.
+//   - feedback, the support conversation's service (DESIGN-COMPUTE §14.2; QD-1690), whose main is feedbackhost, holds
+//     the platform's role for its own store alone, MG-F1's tables and what it reads of a sender and of a legal hold,
+//     which server/feedback reaches itself. No extension runs beside what customers write there, so its Env grants
+//     none a db.
 func ProcessGrants(process string) (*Grants, error) {
 	switch process {
 	case "api", "taskworker", "connect", "gossip", "mcp", "monitor", "proxy":
@@ -64,7 +68,7 @@ func ProcessGrants(process string) (*Grants, error) {
 		return &Grants{Db: true}, nil
 	case "compute", "searchsigner":
 		return &Grants{Db: true}, nil
-	case "evs", "gkm", "sockets", "tlsedge", "dnssigner":
+	case "evs", "gkm", "sockets", "tlsedge", "dnssigner", "feedback":
 		return &Grants{Db: false}, nil
 	}
 	return nil, fmt.Errorf("no grants for the process %q", process)
@@ -109,7 +113,7 @@ func NewProcessEnv(process string, host *sidecar.ServiceHost) (*Env, error) {
 }
 
 // Builds process's Env through NewProcessEnv and sets it as operator's global Env (QD-1027), which
-// sidecar/work and sidecar/handler read. Every main under server/cli that runs as a deployed service
+// sidecar/work and sidecar/handler read. Every main that runs as a deployed service, under server/cli or feedbackhost's,
 // calls it once at its start, before it serves, with the ServiceHost its block built or, where it builds
 // none, the smallest one its existing services fill, so every service the process lacks refuses. A
 // process ProcessGrants does not name, or a nil host, sets nothing and leaves the global Env as it
