@@ -64,7 +64,8 @@ func userRecordNames(reader *sidecar.RecordReader, vaultId sidecar.Id, kind side
 
 // What a case states of the vault of its network's one member, having seen in the log that one stands, made by one of their
 // devices: the first of those to stand makes it, the laptop's ur or their phone's app (DESIGN 11.12). Of two that file one,
-// the earlier stands, and the other takes its own away again (createWorldMemberVault), which the case states.
+// the earlier stands, and the other takes its own away again (createWorldMemberVault), which the case states. No device
+// makes more than one, and each takes away its own.
 func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) []string {
 	t.Helper()
 	if err := client.CatchUp(ctx); err != nil {
@@ -84,7 +85,7 @@ func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.Co
 		}
 		return deviceNames[signerId]
 	}
-	standing, signed := 0, []string{}
+	standing, signed, made := 0, []string{}, map[string]int{}
 	for _, repoId := range state.RepoIds() {
 		repo := state.Repo(repoId)
 		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT {
@@ -93,12 +94,19 @@ func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.Co
 		// the repo's first admin row is of the statement that made it, and its signer the maker
 		first := slices.MinFunc(repo.GetAdmins(), func(a, b *protocol.AclRepoAdminRow) int { return cmp.Compare(a.GetAt(), b.GetAt()) })
 		maker := named(first.GetSigner())
+		if made[maker] += 1; 1 < made[maker] {
+			t.Errorf("the member's %s made %d vaults", maker, made[maker])
+		}
 		if repo.GetDeletion() == nil {
 			// made at whichever time that device first stood, so the close takes it wherever it is, once (expect)
 			standing += 1
 			continue
 		}
-		signed = append(signed, "repo_create(vault) by "+maker, "repo_delete by "+named(repo.GetDeletion().GetSigner()))
+		deleter := named(repo.GetDeletion().GetSigner())
+		if deleter != maker {
+			t.Errorf("the member's %s took away the vault that the %s made", deleter, maker)
+		}
+		signed = append(signed, "repo_create(vault) by "+maker, "repo_delete by "+deleter)
 	}
 	if standing != 1 {
 		t.Errorf("the member has %d vaults", standing)
