@@ -380,7 +380,7 @@ func (self *thr16Enclave) finish(ctx context.Context, t testing.TB) {
 		t.Errorf("before Dana's yes EVS holds\n%s", held)
 	}
 	(&thrDesk{userToolWorld: world.userToolWorld, t: t}).approveFinish(ctx, sheet.Plan.Items)
-	review := awaitThrLeft(ctx, t, app, "the enclave's branch finished", func(review *sidecar.ThreadReview) bool {
+	review := awaitThrFinish(ctx, t, app, "the enclave's branch finished", func(review *sidecar.ThreadReview) bool {
 		_, finished := thrFinished(review, self.branchId)
 		return finished
 	})

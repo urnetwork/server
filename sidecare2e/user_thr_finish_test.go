@@ -268,7 +268,7 @@ func (self *thr10Work) openPull(ctx context.Context, t testing.TB) {
 			})
 		})
 	}
-	awaitThrLeft(ctx, t, self.desk.app, thr10Limit+" to wait on others", reviewed)
+	awaitThrFinish(ctx, t, self.desk.app, thr10Limit+" to wait on others", reviewed)
 	self.inApi.awaitDone(ctx, t, thrSessionSteps(sheet.Plan.Items[0], true, nil, true))
 	pulls, err := self.host.Pulls("dana/api")
 	if err != nil || len(pulls) != 2 || !pulls[1].Open || pulls[1].Head != thr10Limit || pulls[1].Author != "dana" {
@@ -335,7 +335,7 @@ func (self *thr10Work) failChecks(ctx context.Context, t testing.TB) {
 		row := thrFinishRow(review, self.app, thr10Broken)
 		return row != nil && row.State == "open" && row.Next == failed
 	}
-	awaitThrLeft(ctx, t, self.desk.app, "the row that says what failed", open)
+	awaitThrFinish(ctx, t, self.desk.app, "the row that says what failed", open)
 	self.inApp.awaitDone(ctx, t, []string{"start " + thr10Broken, "asked git switch " + thr10Broken, "check 2"})
 	if shown := self.desk.mustRun(ctx, "threads"); !strings.Contains(shown, failed) {
 		t.Errorf("ur threads leaves out %q:\n%s", failed, shown)
@@ -414,7 +414,7 @@ func (self *thr10Work) onEvs(ctx context.Context, t testing.TB) {
 	}
 	thrFinishAsked(t, self.desk.app, choice, sheet)
 	self.approveFinish(ctx, sheet.Plan.Items)
-	review := awaitThrLeft(ctx, t, self.desk.app, "the gardener's work finished", func(review *sidecar.ThreadReview) bool {
+	review := awaitThrFinish(ctx, t, self.desk.app, "the gardener's work finished", func(review *sidecar.ThreadReview) bool {
 		_, finished := thrFinished(review, row.Id)
 		return finished
 	})
