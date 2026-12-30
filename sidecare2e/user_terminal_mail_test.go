@@ -190,8 +190,11 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
 	settings.SidecarYamlLines = append(settings.SidecarYamlLines, terminalSettings.sidecarYamlLines...)
+	// one root for the networks' names, as production has it: mxedge knows an address by the name that dns gives it, and
+	// smtpedge takes a sender under it
 	settings.Hosts.DnsRoot = client.UserRoot + "."
-	settings.Hosts.TlsEdgeRoot = client.UserRoot
+	settings.Hosts.TlsEdgeRoot, settings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
+	settings.Hosts.MxPlatformRoot, settings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	if !terminalSettings.pro {
 		// an account that signs up has no plan (the world gives each one a compute plan by itself)
