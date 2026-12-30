@@ -701,6 +701,13 @@ class BuildTest(unittest.TestCase):
         [command] = [command for command in commands if command.endswith("./sidecartest") and command.startswith("build ")]
         self.assertIn("-tags sidecar_page", command)
 
+    def test_a_program_for_a_page_that_is_a_module_of_its_own_is_built_in_its_folder(self):
+        self.build.needs["TestE2eUserSite11"] = [("js-program", "UR_SITE11_SDK=sdk/js", "")]
+        self.phases("TestE2eUserSite11")
+        self.assertEqual("js.wasm", self.build.manifest["inputs"]["TestE2eUserSite11"]["UR_SITE11_SDK"]["file"])
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(1, sum(command.startswith("build ") and command.endswith("/js.wasm .") for command in commands), commands)
+
     def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
         self.phases("TestE2eUserStart2")
         self.phases("TestE2eUserSite5", tags="t,sidecar_page_console")

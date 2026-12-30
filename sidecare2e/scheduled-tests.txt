@@ -597,6 +597,7 @@ user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
 user stack headless sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
+user stack headless sidecare2e TestE2eUserSite11
 user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2Offices
