@@ -23,8 +23,9 @@ const userStart4AsksSince = "What it did after that no longer counts: "
 
 // The thief knows the phone's passcode and lets a machine of theirs into Dana's network, which then reads her notes.
 // Dana answers that she no longer has the phone and gives the time she last had it. The phone is removed and that machine
-// is parked with it: neither gets anything she writes from then on. Her server, which she let in on the same phone before
-// that time, stands and reads on. With chaos her store restarts as soon as it holds the removal.
+// is parked with it: neither gets anything she writes from then on, and each says why to whoever holds it. Her server,
+// which she let in on the same phone before that time, stands and reads on. With chaos her store restarts as soon as it
+// holds the removal.
 func TestE2eUserStart4LostOrStolen(t *testing.T) {
 	run := newUserVariantRun(t, "START-4", userVariantHosted)
 	closing := newCaseClose(t, "START-4", nil)
@@ -141,6 +142,16 @@ func TestE2eUserStart4LostOrStolen(t *testing.T) {
 			t.Errorf("Dana's notes are read by %v", readers)
 		}
 
+		// whoever has the two devices learns why nothing comes any more. The phone read the signed entry that removed it, so
+		// it says that it was removed and not only that it was refused (DESIGN 5.6, D-CORE-29). The machine still follows the
+		// log, whose removal of the phone parks it (7.9's cascade)
+		holder := newCasePerson(closing, "thief", nil)
+		holder.sees(ctx, t, "phone", "state", func() (string, error) {
+			return fmt.Sprintf("%s (%s)", stolen.GetState(), stolen.GetStateReason()), nil
+		}, fmt.Sprintf("%s (%s)", sidecar.SidecarStateRevoked, sidecar.SidecarReasonSigned))
+		holder.sees(ctx, t, thief.Name, "devices", func() (string, error) { return thief.run(ctx, "devices") },
+			thief.Binding.SidecarId.String(), sdk.SidecarDeviceParked+", this device")
+
 		// she writes on: her laptop and her server read it, the phone and the thief's machine don't
 		userVariantResult(ctx, t, "write a new note", func(callback sdk.SidecarResultCallback) {
 			tablet.GetEvs().Write(noteRepo, userStart4NotePath, []byte(after), "", callback)
@@ -157,6 +168,8 @@ func TestE2eUserStart4LostOrStolen(t *testing.T) {
 		}
 		if content, err := reads(thief); err == nil && content != before {
 			t.Errorf("the thief's machine reads %q after the removal", content)
+		} else {
+			t.Logf("the thief's machine is answered %d bytes of Dana's notes after the removal: %v", len(content), err)
 		}
 		generation := userEncGeneration(tablet.Core(), noteRepoId)
 		if generation <= held || stolen.Core().GkmHeldKey(noteRepoId, generation) != nil {
@@ -171,7 +184,8 @@ func TestE2eUserStart4LostOrStolen(t *testing.T) {
 		closing.Screens().Says("tablet", "note", after)
 		expected := world.expected(noteRepo, []int{len(before), len(after)}, nil, "key_register by phone")
 		expected.deviceNames[server.Binding.SidecarId], expected.deviceNames[thief.Binding.SidecarId] = server.Name, thief.Name
-		expected.statements = append(expected.statements, "sidecar_admit by phone", "sidecar_admit by phone")
+		// the phone let both in before the laptop removed it, which is the log's last statement
+		expected.statements = slices.Insert(expected.statements, len(expected.statements)-1, "sidecar_admit by phone", "sidecar_admit by phone")
 		closing.expect(expected)
 		closing.finish(ctx, t)
 		run.Complete()
