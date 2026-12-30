@@ -985,11 +985,10 @@ func (self *ItBridgeWorld) newFiler(device *itBridgeDevice) (*sidecar.BridgeFile
 	})
 }
 
-// device's config writer as a daemon's filer saves heads through it (sidecar.BridgeHeadWriter): the one its follower
-// keeps for confirmed saves (sidecar.ConfigClient.ConfirmedWriter), which keeps the network's block and folds the bridge
-// statements into the head's ledger, where a share's renewal reads which device took the share. Each save syncs the
-// network at its base. A base api refuses 429, past §7.9's config_bases_per_min, is saved again once its retry_after has
-// passed, within the World's RateLimitWaitTimeout.
+// device's config writer as a daemon's filer saves heads through it (sidecar.BridgeHeadWriter): the one its follower keeps
+// for confirmed saves, which holds the network's block and folds the bridge ledger where the follower's judge opens its
+// bodies; each act through it then syncs the network at its base. A base api refuses 429, past §7.9's
+// config_bases_per_min, is saved again once its retry_after has passed, within the World's RateLimitWaitTimeout.
 type itBridgeHeadWriter struct {
 	world  *ItBridgeWorld
 	device *itBridgeDevice

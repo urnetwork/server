@@ -127,6 +127,12 @@ func captureProgramShareApi(capture *sidecartest.PrivacyCapture) func(*WorldSett
 // close does to join it.
 func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
+	withProgramShareDesktops(t, models, func(*sidecar.SidecarSettings) {}, body, configure...)
+}
+
+// The same with desktop's change to the settings of each of the two desktops.
+func withProgramShareDesktops(t *testing.T, models func(testing.TB), desktop func(*sidecar.SidecarSettings), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
 	if !inComputeTlsChild(t) {
@@ -147,7 +153,13 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		stack := startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
-		runProgramShareWorld(ctx, t, stack, space, newProgramShareMember, body)
+		member := func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
+			return newProgramShareMember(ctx, t, stack, func(name string, settings *sidecar.SidecarSettings) {
+				device(name, settings)
+				desktop(settings)
+			})
+		}
+		runProgramShareWorld(ctx, t, stack, space, member, body)
 	})
 }
 
@@ -623,7 +635,8 @@ func (self *programShareBrowser) open(ctx context.Context, t testing.TB, path st
 	return self.navigate(ctx, t, self.world.origin+path, "same-origin")
 }
 
-// What the issuer's path answers the browser's account about login, the sign-in a front asked for.
+// What the issuer's path answers the browser's account about login, the sign-in a front asked for, whose audience the
+// sign-in page passes on as it stands.
 func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *url.URL, path string) (int, []byte) {
 	t.Helper()
 	query := login.Query()
@@ -631,7 +644,6 @@ func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *u
 		ClientId: query.Get("client_id"), RedirectUri: query.Get("redirect_uri"), ResponseType: query.Get("response_type"),
 		Scope: query.Get("scope"), State: query.Get("state"), Nonce: query.Get("nonce"),
 		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
-		// who may open this share, which the front asks for and ur.io's page sends on (edgeSignIn.js): members without it
 		UrAudience: query.Get("ur_audience"),
 	})
 	if err != nil {

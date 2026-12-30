@@ -653,14 +653,15 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 var computeApiFailureLog = glog.Warningf
 
 // Logs why route answered caller internal after took, where it did: the caller hears that code alone, so this line is
-// where anyone learns why. A read that ends with its caller is no failure. A purchase that does is told, with how long
-// the caller waited: most who go away from one do so because no answer came.
+// where anyone learns why. A call that ran out of the time this server gives it is told as any other. A read that ends
+// with its caller is no failure. A purchase that does is told, with how long the caller waited: most who go away from one
+// do so because no answer came.
 func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer, took time.Duration) {
 	if answer.Err == nil {
 		return
 	}
 	switch text := computeApiFailureText(answer.Err); {
-	case ctx.Err() == nil:
+	case !errors.Is(ctx.Err(), context.Canceled):
 		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, text)
 	case route.Method != http.MethodGet:
 		computeApiFailureLog("[compute-api][%s]%s %s ended with its caller after %s: %s\n",

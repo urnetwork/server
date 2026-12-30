@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -41,12 +40,12 @@ func runUserTeep1(t *testing.T) {
 		machine.Gpus = []string{machine.Id + "-gpu"}
 	}
 	runUserTeeCaseOf(t, "TEEP-1", &userTeeWorldArgs{
-		Instances: machines, Mentor: seconds, GpuModel: "h100", Evidence: userTeeGpuEvidence(t), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+		Instances: machines, Mentor: seconds, GpuModel: "b200", Evidence: userTeeGpuEvidence(t), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
 			leaveUserTeeChecks(closing, userTeeRecorded)
 			closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: it opens at seven.", sidecar.ComputePolicySchemeChutesE2e)
 			closing.Screens().Says(userTeePhone, userTeeView, "Alder canary: nobody.", sidecar.ComputePolicySchemeChutesE2e)
-			closing.Screens().Says(userTeeLaptop, userTeePicker, userTeeGpuPlacementLine)
-			closing.Screens().Says(userTeeLaptop, userTeeTerminal, userTeeGpuPlacementLine)
+			closing.Screens().Says(userTeeLaptop, userTeePicker, userTeeGpuDriverLine)
+			closing.Screens().Says(userTeeLaptop, userTeeTerminal, userTeeGpuDriverLine)
 		},
 	}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
@@ -68,9 +67,9 @@ func runUserTeep1(t *testing.T) {
 		checkUserTeepPicks(t, dana, map[string]string{
 			userTeeModel: "$0.01 in / $0.04 out per M", userTeeMentor: "$0.04 in / $0.16 out per M",
 		})
-		// and beside each, what no check shows of the seller's GPUs
-		dana.requireGpuNotes(ctx, userTeeModel, false)
-		dana.requireGpuNotes(ctx, userTeeMentor, false)
+		// and beside each, what is true of the seller's GPUs
+		dana.requireGpuNotes(ctx, userTeeModel, userTeeGpuDriverLine)
+		dana.requireGpuNotes(ctx, userTeeMentor, userTeeGpuDriverLine)
 		checkUserTeepUnpinned(ctx, t, dana)
 		if relisted.Load() == 0 {
 			t.Fatal("her device never read the catalog that names the unpinned model")
@@ -88,8 +87,8 @@ func runUserTeep1(t *testing.T) {
 		world.script("On Sundays too.")
 		shown := chat.terminal(ctx, "And on Sundays?")
 		showUserTee(userTeeLaptop, userTeeTerminal, shown)
-		if !strings.Contains(shown, "On Sundays too.") || !strings.Contains(shown, " · provider trusted · "+userTeeGpuPlacementLine) {
-			t.Fatalf("the terminal's badge does not say what no check shows of the machine's GPU:\n%s", shown)
+		if !strings.Contains(shown, "On Sundays too.") || !strings.Contains(shown, " · provider trusted · "+userTeeGpuDriverLine) {
+			t.Fatalf("the terminal's badge does not say what is true of the machine's GPU:\n%s", shown)
 		}
 		salts.take("her chat", 3)
 		world.cutAt(ctx, 0, 1, dana)
@@ -119,7 +118,7 @@ func runUserTeep1(t *testing.T) {
 		phone := dana.openPhone(ctx)
 		pier := phone.newAgent("pier", userTeeModel, sidecar.HarnessHedgeOff)
 		for _, attestation := range pier.requireServed(ctx, "Linden canary: who is on the pier?", "Alder canary: nobody.", userTeeRegion).attestations {
-			requireUserTeeGpuSaid(t, "her phone's badge", attestation)
+			requireUserTeeGpuSaid(t, "her phone's badge", attestation, "b200", 1, "single", userTeeGpuDriverLine)
 		}
 		pier.requireServed(ctx, "And now?", "Still nobody.", userTeeRegion)
 		salts.take("her phone's agent", 2)
@@ -235,21 +234,15 @@ func TestE2eUserTeep1PartnerGate(t *testing.T) {
 	t.Skip("not run: no build has Partner P (QD-1836). Its adapter, its agreed name and label, its evidence scheme and the vectors " +
 		"G-PROV-partner-p checks (E1 to E7) are not in sidecar/computeservice or in any testdata; the broker's TEE routes admit provider " +
 		"chutes alone (teeRouteBroker). TestE2eUserTeep1 runs steps 2 to 4 on chutes with two models of two machines each, whose " +
-		"machines have one GPU each: one with eight passes in no build, since nothing measures its mode (QD-2142; TestE2eUserTee11Ppcie)")
+		"machines have one GPU each (one with eight: TestE2eUserTee11Ppcie)")
 }
 
 // See INTEGRATION.md, TEEP-2.
 func runUserTeep2(t *testing.T) {
-	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence := computetest.DefaultFakeTeeEvidenceSettings()
-	// the broker's tunnel opens NVIDIA's service at its one fixed name, which this world's own network answers
-	evidence.NrasHost = nras.Hostname()
+	evidence := userTeeGpuEvidence(t)
 	evidence.TcbEvaluationDataNumber, evidence.LowTcbEvaluationDataNumber = userTeeFloorEvaluation, userTeeFloorOldEvaluation
 	runUserTeeCaseOf(t, "TEEP-2", &userTeeWorldArgs{
-		Instances: userTeeMachines(2), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
+		Instances: userTeeOnGpus(userTeeSlug, userTeeMachines(2)), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "b200", Evidence: evidence,
 		// the runs' clock steps over a nonce's lifetime at once, which leaves no time to renew a claim
 		Harness: func(settings *sidecar.HarnessSettings) {
 			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
@@ -264,23 +257,15 @@ func runUserTeep2(t *testing.T) {
 		},
 	}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
-		// the policy pins a machine with one GPU too, sets a floor on Intel's evaluation, and lets one advisory pass
+		// the policy pins a machine with one GPU, sets a floor on Intel's evaluation, and lets one advisory pass
 		pin := func(advisories ...string) {
 			world.publishPolicy(func(policy *sidecar.ComputePolicy) {
-				world.seller.evidence.ApplyGpuPolicy(policy)
 				policy.Tcb.Tdx.MinTcbEvaluationDataNumber = userTeeFloorEvaluation
 				policy.Tcb.Tdx.Statuses = []string{sidecar.ComputePolicyTdxUpToDate, sidecar.ComputePolicyTdxSwHardeningNeeded}
 				policy.Tcb.Tdx.Advisories = advisories
-				for _, profile := range policy.Provider(world.seller.service.Slug()).Profiles {
-					if profile.GpuCount != 0 {
-						profile.GpuTopology = "single"
-						profile.GpuDriverMin = "570.86.15"
-						profile.GpuVbiosReleases = []*sidecar.ComputePolicyGpuVbiosRelease{{Version: "97.00.88.00.0f", Release: "1.8.0"}}
-					}
-				}
 			})
 		}
-		world.listTeepMachines(&userTeepMachine{id: "pinned"}, &userTeepMachine{id: "pinned-gpu", gpus: 1})
+		world.listTeepMachines(&userTeepMachine{id: "pinned"})
 		pin(userTeepAdvisory)
 		dana := world.addPerson(ctx, "user-teep-2-dana")
 		dana.cli.confirm(t, ctx, "set the models key?", "models", "set", "--tee-only=on")
@@ -574,7 +559,8 @@ func runUserTeep3(t *testing.T) {
 	})
 }
 
-// See INTEGRATION.md, TEEP-4, on whole answers, the only form a build relays (TestE2eUserTeep4Stream).
+// See INTEGRATION.md, TEEP-4, on whole answers; TestE2eUserTeep4Stream has the streamed ones. No provider's vectors are
+// here to match byte for byte (K-112, QD-1836), and the live leg is Partner P's staging endpoint.
 func runUserTeep4(t *testing.T) {
 	runUserTeeCaseOf(t, "TEEP-4", &userTeeWorldArgs{Instances: userTeeMachines(2), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
@@ -679,15 +665,6 @@ func runUserTeep4(t *testing.T) {
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(private)
 	})
-}
-
-// TEEP-4's vectors, its stream and the live leg.
-func TestE2eUserTeep4Stream(t *testing.T) {
-	t.Skip("not run: no build streams a sealed answer. The device seals X-E2E-Stream: false and the broker relays each answer whole, as " +
-		"one e2e_buffered event, until Chutes' streamed frames are recorded (QD-1832), so there are no 40 chunks to relay with " +
-		"keepalives, no chunk 7, 12 or 1 to alter, and nothing to cut at the hold; a bill past the hold is never charged " +
-		"(TestE2eUserModel4PastTheHold). No provider's E2E vectors are in testdata to match byte for byte (K-112, QD-1836), and the " +
-		"live leg is Partner P's staging endpoint. Whole answers changed, cut, dropped and replayed are in TestE2eUserTeep4")
 }
 
 // See INTEGRATION.md, TEEP-5.

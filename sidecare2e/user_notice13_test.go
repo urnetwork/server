@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,16 +57,6 @@ type notice13Reads struct {
 	deviceId string
 	messages []byte
 	count    atomic.Int64
-	// each counted request, for a failure's words
-	askedLock sync.Mutex
-	asked     []string
-}
-
-// The requests counted since the first count of them, as the store saw each.
-func (self *notice13Reads) askedSince(count int64) []string {
-	self.askedLock.Lock()
-	defer self.askedLock.Unlock()
-	return slices.Clone(self.asked[min(int(count), len(self.asked)):])
 }
 
 // Counts a read and passes every request on.
@@ -83,10 +72,6 @@ func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.R
 					return len(tokens.GetTokenPath()) == 4 && bytes.Equal(tokens.GetTokenPath()[0], self.messages)
 				})
 			}) {
-				self.askedLock.Lock()
-				self.asked = append(self.asked, fmt.Sprintf("%s: %d paths, fresh %t, %d parts, %d ranges", time.Now().UTC().Format("15:04:05.000"),
-					len(asked.GetPaths()), asked.GetFresh(), len(asked.GetPushes()), len(asked.GetRanges())))
-				self.askedLock.Unlock()
 				self.count.Add(1)
 			}
 		}
@@ -329,6 +314,22 @@ func (self *notice13World) settleDesk(ctx context.Context, t testing.TB) {
 	})
 }
 
+// Waits until the desk owes the mailbox no first index build. Its mail component makes that build by itself once it
+// administers the mailbox, reading every message, so one that still ran would be counted against the searches. The
+// call here is the component's own: it answers nothing once a whole build stands, which it makes where none does, and
+// it is refused while the component holds the index's lock.
+func (self *notice13World) awaitDeskMailIndex(ctx context.Context, t testing.TB) {
+	t.Helper()
+	evs, err := self.desk.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the desk's first build of the mail index", func() (bool, error) {
+		built, err := sidecar.MailIndexBuildOnce(ctx, &sidecar.MailIndexBuildArgs{Repo: evs.Repo(self.home.mailboxId)})
+		return err == nil && built == nil, err
+	})
+}
+
 // What an agent may see at one time.
 type notice13Sight struct {
 	// Her mcp_mail switch, which the search tool follows.
@@ -347,10 +348,11 @@ type notice13Sight struct {
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
+	self.awaitDeskMailIndex(ctx, t)
 	agent := openNotice13Agent(ctx, t, self.desk)
 	defer agent.leave()
 	agent.linkShown = sight.SignInAllowed
-	began, before := time.Now(), self.reads.count.Load()
+	before := self.reads.count.Load()
 	wants := map[string]string{}
 	for subject, words := range self.subjectWords {
 		wants[subject] = ""
@@ -366,12 +368,21 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 		wants[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
 		wants[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
 	}
+	// which search read messages, for the reads' own finding below
+	readers, counted := []string{}, before
+	note := func(way string, query string) {
+		if now := self.reads.count.Load(); now != counted {
+			readers = append(readers, fmt.Sprintf("%d by %s for %q", now-counted, way, query))
+			counted = now
+		}
+	}
 	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
 		want, mail := wants, true
 		if way == "the search tool" && !sight.Mail {
 			want, mail = map[string]string{}, false
 		}
 		found := agent.search(ctx, t, ask, notice13Ordinary)
+		note(way, notice13Ordinary)
 		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
 			t.Errorf("%s, %s for %s shows %q and the files %q", when, way, notice13Ordinary, found.SubjectSnippets, found.Paths)
 		}
@@ -384,15 +395,16 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
 				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
 			}
+			note(way, query)
 		}
 		numbered := agent.search(ctx, t, ask, notice13Number)
+		note(way, notice13Number)
 		if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != mail || (mail && len(numbered.SubjectSnippets) != 1) {
 			t.Errorf("%s, %s for %s shows %q", when, way, notice13Number, numbered.SubjectSnippets)
 		}
 	}
 	if read := self.reads.count.Load() - before; read != 0 {
-		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched, from %s on: %q", when, read,
-			began.UTC().Format("15:04:05.000"), self.reads.askedSince(before))
+		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched: %q", when, read, readers)
 	}
 }
 
@@ -557,16 +569,6 @@ func TestE2eUserNotice13(t *testing.T) {
 		home.deliverText(ctx, t, "accounts", linkSubject, linkWords+" "+notice13Link+" is yours alone.")
 		home.deliverText(ctx, t, "walks", walkSubject, walkWords+", table "+notice13Number+", at ten.")
 		stored()
-		// One of her devices builds the mailbox's index, once, and reads every message for it. Until then the desk's reads
-		// say nothing of its searches.
-		laptopEvs, err := laptop.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		userRecoveryWaitWithin(ctx, t, 2*time.Minute, "the mailbox's index to be built", func() (bool, error) {
-			_, err := sidecar.MailIndexBuildOnce(ctx, &sidecar.MailIndexBuildArgs{Repo: laptopEvs.Repo(home.mailboxId)})
-			return err == nil, err
-		})
 
 		stopIndexer := hostTierIndexer(ctx, t, home.team.WorldNetwork, laptop)
 		defer stopIndexer()

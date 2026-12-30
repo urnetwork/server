@@ -47,6 +47,7 @@ func openUserStart6Store(ctx context.Context, t testing.TB, world *userOffWorld,
 	self.on = &userStart6Laptop{userOffComputer: world.LayOut(t, userVariantLaptop, computetest.FakeInstallByScript, args)}
 	updInstall(ctx, t, self.on.userOffComputer, computer.SudoFree)
 	self.on.SignIn(ctx, t)
+	self.on.RequireWordsOffered(t, self.on.SignedIn)
 	self.on.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
 	self.on.joinNas(ctx, t)
 	made, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {

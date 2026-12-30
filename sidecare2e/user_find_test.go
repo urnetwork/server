@@ -285,7 +285,8 @@ func userFindPhoneNetwork(network *WorldNetwork, phone *sdk.Sidecar, files []*ca
 	}
 }
 
-// The laptop becomes the vault's admin with the person's first erasure there.
+// The laptop becomes the vault's admin with the person's first erasure there. The phone, which made the vault, is one from
+// the start.
 const userFind1ErasesFirst = "repo_admin by laptop"
 
 // What the phone of FIND-1's own worlds shows, by the name its close reads it under.
@@ -620,9 +621,12 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	writer *sidecar.EvsClient, noteCanary string, watch bool) *sdk.IdList {
 	t.Helper()
 	owner, member := network.Owner(), network.MemberId()
+	// The phone's app makes the member's vault by itself once it is admitted, and the laptop opens that one. A laptop that
+	// didn't wait could make a second. The later of the two is deleted by its maker, and a laptop whose own vault stands is
+	// its admin already.
+	awaitWorldMemberVault(ctx, t, owner.Follower(), member)
 	vaultId := openUserFindVault(ctx, t, owner.Sidecar(), writer, owner.Follower().Client(), member)
-	// The laptop created the vault after the phone's initial admission.
-	// Verify that configuration before checking its effect on the phone.
+	// Verify the vault's configuration before checking its effect on the phone.
 	config := phone.Core().ConfigFollower().Client()
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatalf("the phone did not learn the new vault's configuration: %v", err)

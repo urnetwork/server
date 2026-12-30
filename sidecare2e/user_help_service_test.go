@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -297,36 +296,14 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		for _, core := range []*sidecar.Sidecar{phone.Core(), desk.laptop.Sidecar(), desk.spare.Sidecar()} {
 			desk.awaitHint(ctx, t, core.Identity().ClientId, samEntry, uint32(answered.Seq))
 		}
-		// what support does to an item starts no turn of the agent that reported it: the notice waits in its inbox, and the
-		// agent hears of it as Sam next speaks to it (DESIGN-COMPUTE 20.7, 28.9, owner decision 1477)
 		calls := len(desk.model.Calls())
 		if _, err := desk.human.MarkFixed(ctx, buildEntry, fixedIn, fixedText); err != nil {
 			t.Fatalf("mark #%s fixed: %v", buildEntry, err)
 		}
-		agents := userBotAgentsClient(t, desk.laptop)
-		untaken := func() ([]*sidecar.AgentMessageRead, error) {
-			return agents.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: "builder"})
-		}
-		help1Await(ctx, t, "support's notice in the inbox of the agent that reported", func() (bool, error) {
-			waiting, err := untaken()
-			return len(waiting) == 1 && waiting[0].Message.Support != nil && waiting[0].Message.Support.Entry == buildEntry, err
-		})
-		if woken := len(desk.model.Calls()) - calls; woken != 0 {
-			t.Fatalf("support's answer started %d requests of an idle agent, whose person asked for none", woken)
-		}
-		// a notice that the run hears of only after a turn's last request is read in the turn of Sam's next word
-		for word, waits := 1, true; waits; word++ {
-			text := fmt.Sprintf("Good morning, for the %d. time.", word)
-			builder.work(ctx, t, text, safeUserSay(text, "Good morning."))
-			waiting, err := untaken()
-			if err != nil {
-				t.Fatal(err)
-			}
-			waits = len(waiting) != 0
-		}
-		const asked = "What became of the build you reported?"
-		results = builder.work(ctx, t, asked, safeUserTurn(asked, "s-read", "support_read", map[string]any{"entry": buildEntry}),
-			safeDeskSay("s-read", "It is repaired."))
+		// his agent is told at its next turn, which Sam begins
+		desk.holdsNotices(ctx, t, 1, calls)
+		results = builder.work(ctx, t, "Read what support says of the build.",
+			safeUserTurn("support item "+buildEntry+": ", "s-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("s-read", "It is repaired."))
 		if notices, want := help1NoticesBefore(t, desk.model, "s-read"), []string{"support item " + buildEntry + ": status, status fixed"}; !slices.Equal(notices, want) {
 			t.Fatalf("the agent was told %q of support, want %q", notices, want)
 		}

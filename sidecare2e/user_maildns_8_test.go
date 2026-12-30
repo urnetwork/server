@@ -349,7 +349,7 @@ func openMaildns8Acme(ctx context.Context, t testing.TB, fix *maildnsFix) *maild
 		check(join.name+" accepts", err)
 		_, err = team.AdmitMember(ctx, laptop, member)
 		check("admit "+join.name, err)
-		// before the role: no device alone lets in an Admin's first one
+		// an invite lets the first device of a member in, and none of an admin's: the role comes after it (DESIGN §7.5)
 		_, err = team.AddMemberDevices(ctx, member, invite, 1)
 		check(join.name+"'s laptop", err)
 		if join.role == bridge.MemberRole_MEMBER_ROLE_ADMIN {

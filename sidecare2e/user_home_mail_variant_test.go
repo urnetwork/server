@@ -682,10 +682,8 @@ func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Lette
 	t.Helper()
 	self.await(self.ctx, t, "the "+device.Name+"'s search to find a message", func() error {
 		answer := struct {
-			Ok      bool
-			Code    string
-			Message string
-			Hits    []*sidecar.MailFindHit
+			userMailInboxAnswer
+			Hits []*sidecar.MailFindHit
 			// the receiver is away, so only what this device kept was searched
 			Kept bool
 		}{}
@@ -1133,10 +1131,9 @@ func (self *userHome9Friend) network9() *caseNetwork {
 	}
 }
 
-// The statements of the device that turned the mail on, which opened its app first.
+// The statements of the device that turned the mail on. The close takes its own forwarding Delegation when it comes.
 func (self *userHome9) mailOn(receiver *bwApp) []string {
-	// forwarding's Delegation, which the app that opens first writes by itself
-	statements := []string{"delegation by " + receiver.Name}
+	statements := []string{}
 	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
 		statements = append(statements, kind+" by "+receiver.Name)
 	}

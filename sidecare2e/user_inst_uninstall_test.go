@@ -296,12 +296,12 @@ var (
 	// The daemon writes its logs, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
 	// writes on in her vault, how far it has read each repo (§11.9's pins, and the reads beside them), which it is
 	// subscribed to, which it ends as it stops, and the map of a ref's names it is making, which it goes on with when it
-	// runs again (evs/epoch). Each write goes first to the end of the network's log (DESIGN-COMPUTE §53.2), a file that the
-	// daemon holds open, so the kernel saw nobody open it.
+	// runs again (evs/epoch). Each write goes first to the end of the network's log (DESIGN-COMPUTE §53.2), which
+	// userOffStateLook's appended holds.
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(gone|changed|new) log/ur\.log(\.[0-9])?$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
 		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|evs/reads|record/read)(/[0-9a-f-]+)?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
-		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$|^changed net/[0-9a-f-]+/log/[0-9]{20}$`)
+		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
 	// A file the daemon is writing stands in tmp/ until it is whole and takes its name: one that stood at the first look is
 	// gone by the second, and beside a daemon that runs on the second look can meet another.
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
@@ -310,13 +310,16 @@ var (
 	// place, and a spool it has sent. The identity, the keys, the configuration and what Dana keeps never go, whichever
 	// program removes them.
 	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
-	// A part of the network's log, and a change of a repo's pins or read records beside the whole it was made on. Only a
-	// daemon removes them, once their content stands elsewhere (userOffFolded; DESIGN-COMPUTE 53.2).
-	userOffLogPart      = regexp.MustCompile(`/net/[0-9a-f-]+/log/[0-9]{20}$`)
-	userOffFoldedChange = regexp.MustCompile(`^(.*/net/[0-9a-f-]+/evs/(?:pins|reads)/[0-9a-f-]+)\.[0-9]{20}$`)
-	// ur uninstall retires its records of the harnesses it left, and with the browsers' manifests the launcher that they
-	// named, which is a program of ur's and nothing of Dana's.
-	userOffRetiredChange = regexp.MustCompile(`^gone (harness/(edits/|skills/)?claude\.json|native-host/ur-native-host)$`)
+	// A segment of a network's log (state_network_log.go), and a change kept beside the file it changes, <file>.<number>
+	// (state_document.go). Only a daemon removes them, once their content stands elsewhere (userOffFolded; DESIGN-COMPUTE
+	// 53.2).
+	userOffNetworkLog = regexp.MustCompile(`/net/[0-9a-f-]+/log/[0-9]{20}$`)
+	userOffFileChange = regexp.MustCompile(`^(.*/net/[0-9a-f-]+/.+)\.[0-9]{20}$`)
+	// ur uninstall retires its records of the harnesses it left, and with the last one the port and the token that their
+	// telemetry reached this daemon by.
+	userOffRetiredChange = regexp.MustCompile(`^gone harness/((edits/|skills/)?claude|telemetry)\.json$`)
+	// ur uninstall-daemon removes the script by which the browsers started ur, with their manifests that name it.
+	userOffLauncherChange = regexp.MustCompile(`^gone native-host/ur-native-host$`)
 	// A config head the daemon keeps for a restart, <version>-<chain> (evs_config_head_kept.go). The next base's takes the
 	// oldest one's place, which only a daemon may remove and only for that (userOffHeadReplaced).
 	userOffKeptHead = regexp.MustCompile(`/net/[0-9a-f-]+/evs/config-heads/[0-9]{20}-[0-9a-f]{16}$`)
@@ -328,14 +331,39 @@ type userOffStateLook struct {
 	// how many writes the kernel had seen, and the units' daemons that ran, by process id
 	writeCount int
 	daemons    map[int]bool
+	// each segment of a network's log, whole: a daemon appends to one it opened before the look, which the kernel is not
+	// asked about again
+	logs map[string][]byte
 }
 
 // Looks at a computer's <state> as it is now.
 func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 	t.Helper()
-	look := &userOffStateLook{writeCount: len(on.Writes()), daemons: on.daemons(t)}
+	look := &userOffStateLook{writeCount: len(on.Writes()), daemons: on.daemons(t), logs: map[string][]byte{}}
 	look.files = userOffFiles(t, on, on.State(), nil)
+	for name := range look.files {
+		if !userOffNetworkLog.MatchString(name) {
+			continue
+		}
+		data, err := on.ReadFile(name)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if err == nil {
+			look.logs[name] = data
+		}
+	}
 	return look
+}
+
+// Whether name is a segment of a network's log that a daemon only appended to since the look: all it held is there still.
+func (self *userOffStateLook) appended(on *userOffComputer, name string) bool {
+	before, held := self.logs[name]
+	if !held || len(self.daemons) == 0 {
+		return false
+	}
+	now, err := on.ReadFile(name)
+	return err == nil && bytes.HasPrefix(now, before)
 }
 
 // The changes of <state> that the kernel saw the daemons make since the look: what another device changes in the
@@ -374,20 +402,20 @@ func userOffHeadReplaced(name string, files map[string]string) bool {
 }
 
 // Whether name, a path in a computer's <state>, is a file whose content a daemon has moved into another one of after: a
-// change of a repo's pins or read records, whose whole was written again since before, or a part of the network's log,
+// change kept beside its file, whose whole was written again since before, or a part of the network's log,
 // which a later part follows. A daemon that stops in order leaves no part, once every file holds what the log did: then
 // logged, the networks of which the daemon says otherwise (userOffLogged), has not this one.
 func userOffFolded(name string, before map[string]string, after map[string]string, logged []sidecar.Id) bool {
-	if whole := userOffFoldedChange.FindStringSubmatch(name); whole != nil {
+	if whole := userOffFileChange.FindStringSubmatch(name); whole != nil {
 		content, there := after[whole[1]]
 		return there && content != before[whole[1]]
 	}
-	if !userOffLogPart.MatchString(name) {
+	if !userOffNetworkLog.MatchString(name) {
 		return false
 	}
 	parts := []string{}
 	for file := range after {
-		if userOffLogPart.MatchString(file) && path.Dir(file) == path.Dir(name) {
+		if userOffNetworkLog.MatchString(file) && path.Dir(file) == path.Dir(name) {
 			parts = append(parts, file)
 		}
 	}
@@ -423,6 +451,9 @@ func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffState
 	after := userOffFiles(t, on, on.State(), nil)
 	allowed = append(allowed, before.daemonsWrote(t, on, after))
 	for _, change := range userOffChanges(before.files, after) {
+		if name, changed := strings.CutPrefix(change, "changed "); changed && before.appended(on, name) {
+			continue
+		}
 		change = strings.Replace(change, on.State()+"/", "", 1)
 		if !slices.ContainsFunc(allowed, func(each *regexp.Regexp) bool { return each.MatchString(change) }) {
 			t.Errorf("%s: %s is not as it was: %s", on.Name, on.State(), change)
@@ -430,10 +461,10 @@ func requireUserOffState(t testing.TB, on *userOffComputer, before *userOffState
 	}
 }
 
-// The same after an uninstall that keeps the data.
-func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before *userOffStateLook) {
+// The same after an uninstall that keeps the data, and changes one of allowed names beside it.
+func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before *userOffStateLook, allowed ...*regexp.Regexp) {
 	t.Helper()
-	requireUserOffState(t, on, before, userOffDaemonChange, userOffWrittenChange, userOffRetiredChange)
+	requireUserOffState(t, on, before, append(allowed, userOffDaemonChange, userOffWrittenChange, userOffRetiredChange)...)
 }
 
 // Holds that a Linux computer ur came to and left is what it was before ur, beside the data: every file and link of the
@@ -535,7 +566,10 @@ func TestE2eUserInst14(t *testing.T) {
 			// nothing of ur's is left but the data, which is as it was
 			requireUserOffGone(ctx, tb, on)
 			requireUserOffOwn(tb, on, userOffClaudeFiles...)
-			requireUserOffAsItWas(tb, on, data)
+			requireUserOffAsItWas(tb, on, data, userOffLauncherChange)
+			if launcher := on.State() + "/native-host/ur-native-host"; on.Exists(launcher) {
+				tb.Errorf("%s: %s is still there, and runs a ur that is gone", on.Name, launcher)
+			}
 			requireUserOffBare(tb, on, bare, vendor, path.Dir(vendor))
 			if data, err := on.ReadFile(vendor); on.Exists(vendor) && (err != nil || string(data) != other) {
 				tb.Errorf("%s: another vendor's ur changed: %v", on.Name, err)

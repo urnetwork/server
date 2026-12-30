@@ -113,8 +113,8 @@ func notice14Site(name string, logId sidecar.Id) string {
 }
 
 // Starts a sync of logId by reader, and holds it. who names it apart from any other sync the case holds. The caller
-// releases it before its world closes. Another device's sync of the log can come to the barrier first, which no actor's
-// name tells apart, so the log is held only once this reader is the one that reads it.
+// releases it before its world closes. A device's own sync of the log can come to the barrier first, which no actor's
+// name tells apart, so the log is held only once this reader holds it for a sync.
 func holdNotice14Sync(ctx context.Context, t testing.TB, world *World, who string, reader *sidecar.RecordReader, logId sidecar.Id) *notice14Sync {
 	t.Helper()
 	net := world.T3().Net()
@@ -128,7 +128,7 @@ func holdNotice14Sync(ctx context.Context, t testing.TB, world *World, who strin
 		self := &notice14Sync{barriers: barriers, site: sidecartest.ActorBarrierSite(actor.Name(), site)}
 		self.run = barriers.Start(actor, func() error { return reader.Sync(actor.Context(), logId) })
 		held = barriers.AwaitHeldOrEnded(ctx, site, actor.Name(), self.run)
-		if held == nil && reader.ReadingForTest(logId) {
+		if held == nil && reader.SyncingForTest(logId) {
 			return self
 		}
 		self.finish(ctx, t)
@@ -490,6 +490,21 @@ func (self *notice14Tablet) finishWithinTheWait(ctx context.Context, t testing.T
 // wait up, the check of the laptop's hits waits no more, and the answer names the directory as left out.
 func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, runCount int) {
 	t.Helper()
+	// What the last sync read whole stands while the next one runs, so no sync alone leaves a gap. A sync cut short in its
+	// read does: the directory isn't read whole until another sync ends.
+	cutCtx, cut := context.WithCancel(ctx)
+	defer cut()
+	broken := holdNotice14Sync(cutCtx, t, self.world, "tablet's directory, cut short", self.reader, self.directoryId)
+	cut()
+	broken.release()
+	select {
+	case <-broken.run.Ended():
+		if broken.run.Err() == nil {
+			t.Fatal("the sync of the directory that was cut short read it all")
+		}
+	case <-ctx.Done():
+		t.Fatalf("the sync that was cut short did not end: %v", ctx.Err())
+	}
 	held := holdNotice14Sync(ctx, t, self.world, "tablet's directory", self.reader, self.directoryId)
 	defer held.release()
 	defer self.letGo()

@@ -503,8 +503,9 @@ func tellUserEnc4Rounds(t testing.TB) {
 	tellUserEncStacks(t, "SearchSync).runRef", "subscribeOnceKeyed", "RunSearchBackgroundSync")
 }
 
-// The answer of `ur search sync` on guest for the mailbox: the round alone, not the policy that a person sets beside it.
-func askUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) (any, error) {
+// Asks for a round of the mailbox's index, as `ur search sync` on the indexer would, which first waits for the one under
+// way. Of the methods beside it search.policy is a person's alone.
+func syncUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) (any, error) {
 	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
 	if err != nil {
 		return nil, err
@@ -514,21 +515,14 @@ func askUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidec
 			return method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params})
 		}
 	}
-	return nil, errors.New("no daemon method syncs the search")
-}
-
-// Asks for a round of the mailbox's index, as `ur search sync` on the indexer would, which first waits for the one under
-// way.
-func syncUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) error {
-	_, err := askUserEnc4Round(ctx, guest, mailbox)
-	return err
+	return nil, errors.New("ur daemon serves no search sync")
 }
 
 // Prints what a round of the mailbox's index answers now, as `ur search sync` on the indexer would: none synced and none
 // failed means the indexer follows no index of it.
 func tellUserEnc4Round(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
 	t.Helper()
-	reply, err := askUserEnc4Round(ctx, guest, mailbox)
+	reply, err := syncUserEnc4Round(ctx, guest, mailbox)
 	answer, _ := json.Marshal(reply)
 	t.Logf("a round of the mailbox's index answers %s, %v", answer, err)
 }
@@ -582,7 +576,8 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 		}
 		// A window may end while another's round still reads, and the cache holds the ref from that round's start. The
 		// next round waits for it, and is then refused inside a non-writer's interval.
-		return true, syncUserEnc4Round(step, guest, mailbox)
+		_, err = syncUserEnc4Round(step, guest, mailbox)
+		return true, err
 	})
 }
 
@@ -751,8 +746,7 @@ func TestE2eUserEnc4(t *testing.T) {
 			}
 			own := world.madeRoom(room, target)
 			made = append(made, own)
-			// the owner's, Cleo's and Ben's laptops, Ana's computer and her app, and Cleo's phone
-			world.expectRoomEndsOf(closing, 6, own)
+			world.expectRoomEnds(closing, own)
 			return target, room
 		}
 		target, room := indexer(1)

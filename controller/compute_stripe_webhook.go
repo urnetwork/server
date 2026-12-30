@@ -26,7 +26,7 @@ package controller
 //	                                       compute_refund) books nothing more; one made outside it reverses the lot
 //	                                       when the charge is refunded in full, suspending nothing, and alarms when in
 //	                                       part. A tier's month's lot goes with the Pro that the month brought
-//	                                       (reverse), here and at a chargeback
+//	                                       (endTierPro), here and at a chargeback
 //	charge.dispute.created, .funds_withdrawn
 //	                                       a chargeback: the lot reversed, the network's compute suspended and its
 //	                                       promotions lapsed (ComputeReverseLot), also where a refund had reversed the
@@ -34,7 +34,8 @@ package controller
 //	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
 //	                                       reversed the same way (paygoReversed), at the invoice's own event where that
 //	                                       one comes later (paygoWentBackBefore); a Team's goes on to its own handlers
-//	charge.dispute.closed                  a dispute won alarms for a person's review, who restores what it took
+//	charge.dispute.closed                  a dispute won alarms once for a person's review, who restores what it took;
+//	                                       no event of it reverses anything after that (compute_stripe_reversal.go)
 //	refund.created, refund.updated, charge.refund.updated, charge.dispute.updated, charge.dispute.funds_reinstated
 //	                                       on a compute intent: acknowledged, charge.refunded and the dispute events
 //	                                       doing the work
@@ -179,7 +180,7 @@ func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebho
 			return answer(self.disputed(ctx, object, intentId))
 		case "charge.dispute.closed":
 			if object.Status == stripeDisputeStatusWon {
-				sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseDisputeWon)
+				return answer(self.disputeWonOnce(ctx, object.Id, stripeIdFromRaw(object.Charge)))
 			}
 		}
 		return answer(nil)
@@ -479,6 +480,10 @@ func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *str
 	if charge == nil {
 		return nil
 	}
+	chargeId, err := json.Marshal(charge.ID)
+	if err != nil {
+		return err
+	}
 	if charge.Disputed {
 		for dispute, err := range client.V1Disputes.List(ctx, &stripe.DisputeListParams{Charge: stripe.String(charge.ID)}).All(ctx) {
 			if err != nil {
@@ -488,7 +493,7 @@ func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *str
 				// the bank gave the money back
 				continue
 			}
-			if err := reverse("charge.dispute.created", &computeStripeEventObject{Id: dispute.ID, Status: string(dispute.Status)}); err != nil {
+			if err := reverse("charge.dispute.created", &computeStripeEventObject{Id: dispute.ID, Charge: chargeId, Status: string(dispute.Status)}); err != nil {
 				return err
 			}
 		}
@@ -538,27 +543,6 @@ func (self *ComputeServerStripe) canceled(ctx context.Context, intentId string) 
 	return self.release(ctx, client, intent)
 }
 
-// Whether every refund of chargeId is one the ledger made itself: its metadata names compute_refund. A charge with no
-// listed refund has none of the ledger's.
-func (self *ComputeServerStripe) refundsByLedger(ctx context.Context, client *stripe.Client, chargeId string) (bool, error) {
-	params := &stripe.RefundListParams{Charge: stripe.String(chargeId)}
-	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
-	read := int64(0)
-	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
-		if err != nil {
-			return false, fmt.Errorf("compute stripe: the refunds of %s: %w", chargeId, err)
-		}
-		read += 1
-		if refund.Metadata[ComputeStripeMetadataRefund] == "" {
-			return false, nil
-		}
-		if self.settings.RefundListMaxCount <= read {
-			break
-		}
-	}
-	return 0 < read, nil
-}
-
 // charge.refunded on a compute intent (see the file header).
 func (self *ComputeServerStripe) refunded(ctx context.Context, charge *computeStripeEventObject, intentId string) error {
 	if !self.deps.Active() {
@@ -571,46 +555,7 @@ func (self *ComputeServerStripe) refunded(ctx context.Context, charge *computeSt
 	if err != nil {
 		return err
 	}
-	byLedger, err := self.refundsByLedger(ctx, client, charge.Id)
-	if err != nil {
-		return err
-	}
-	if byLedger {
-		return nil
-	}
-	env := self.deps.Env()
-	if charge.Amount <= 0 || charge.AmountRefunded < charge.Amount {
-		// in part, outside the ledger: a person settles what the lot keeps with an adjustment
-		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseRefundPartial)
-		return nil
-	}
-	return self.reverse(ctx, client, intentId, false)
-}
-
-// Reverses the lot that intentId paid for, and of a tier's month ends the period's Pro too, as a store's refund does
-// (compute_tier_pro.go; server/PRO-GRANT-CYCLE.md). An upgrade's invoice brought no Pro of its own, so its refund leaves
-// the month's. Both are done once, however often told.
-func (self *ComputeServerStripe) reverse(ctx context.Context, client *stripe.Client, intentId string, chargeback bool) error {
-	answer, err := sidecarcontroller.ComputeReverseLot(self.deps.Env(), ctx, self.deps.Ledger, &sidecarcontroller.ComputeReverseRequest{
-		Market: model.ComputeMarketStripe, MarketRef: intentId, Chargeback: chargeback,
-	})
-	if err != nil || answer.Lot == nil || answer.Lot.Kind != model.ComputeLotKindSubscription {
-		return err
-	}
-	invoiceIds := []string{}
-	params := &stripe.InvoicePaymentListParams{Payment: &stripe.InvoicePaymentListPaymentParams{
-		Type: stripe.String("payment_intent"), PaymentIntent: stripe.String(intentId),
-	}}
-	for payment, err := range client.V1InvoicePayments.List(ctx, params).All(ctx) {
-		if err != nil {
-			return fmt.Errorf("compute stripe: the invoice that %s paid: %w", intentId, err)
-		}
-		if payment.Invoice != nil && payment.Invoice.ID != "" {
-			invoiceIds = append(invoiceIds, payment.Invoice.ID)
-		}
-	}
-	_, err = ComputeTierEndPro(ctx, invoiceIds...)
-	return err
+	return self.refundedOnce(ctx, client, charge, &computeStripeReversal{intentId: intentId})
 }
 
 // charge.dispute.created or .funds_withdrawn on a compute intent: a chargeback, which reverses the lot; an inquiry
@@ -622,9 +567,8 @@ func (self *ComputeServerStripe) disputed(ctx context.Context, dispute *computeS
 	if !self.deps.Active() {
 		return errComputeStripeInactive
 	}
-	client, err := self.client()
-	if err != nil {
-		return err
-	}
-	return self.reverse(ctx, client, intentId, true)
+	_, err := self.reverseOnce(ctx, &computeStripeReversal{
+		ids: []string{dispute.Id}, chargeId: stripeIdFromRaw(dispute.Charge), chargeback: true, intentId: intentId,
+	})
+	return err
 }

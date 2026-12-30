@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
@@ -646,15 +647,22 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if refusal := safeSdkRefusal(ctx, t, func(callback sdk.SidecarResultCallback) {
+		// our servers hold his network's log until he moves it home, so the network has no store of its own to give (owner
+		// decision 1188)
+		const direct = "make the machine the store indexer before the move"
+		result, err := userEnc5Answer(ctx, t, laptop, direct, func(callback connect.ApiCallback[*sdk.SidecarResult]) {
 			laptop.app.Storage().SetStoreIndexer(vmId, nil, callback)
-		}); !strings.Contains(refusal, "a store indexer is for networks that keep their own storage") {
-			t.Fatalf("naming a store while our servers hold the log answered %q", refusal)
+		})
+		if err != nil || result == nil || result.Ok || result.Code != sidecar.StorageRefusalRefused ||
+			!strings.Contains(result.Message, "a store indexer is for networks that keep their own storage") {
+			t.Fatalf("%s answered %+v, %v, want %s", direct, result, err, sidecar.StorageRefusalRefused)
 		}
+		// the move that brings it to the machine names the machine in the log, by an Owner's device, and its bytes follow
+		// (storage_home_mover.go)
 		if _, err := sam.network.FileStatement(ctx, sam.network.Owner(), bridge.SignedType_SIGNED_INDEXER_SET, &protocol.IndexerSet{
 			SidecarId: machine.vm.id.Bytes(), Scope: protocol.IndexerScope_INDEXER_SCOPE_NETWORK, Store: true,
 		}); err != nil {
-			t.Fatalf("an older app's naming of the machine: %v", err)
+			t.Fatalf("name the machine the network's store: %v", err)
 		}
 		sam.notes.sign("indexer_set", laptop.name)
 		userEnc5Await(ctx, t, "the network names the machine its store", func() bool {

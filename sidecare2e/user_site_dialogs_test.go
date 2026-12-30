@@ -210,10 +210,10 @@ func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statemen
 // The part of HUMAN-10's audit that is ur.io's, with MODEL-3's and SAFE-2's text read on the page. A new version of the
 // text about Sam's notes is out when his bot at ur.io first writes one: the page shows it whole, an answer of the
 // dialog's accepts nothing, and what Sam accepts there his phone reads as accepted. The note takes a code only Sam knows.
-// The key origin's frame asks him for it: his page and his other tab hear that a dialog is open and no word of it, the
-// code leaves once his passkey confirms it, reaches the one note and nothing else, and a dialog he cancels sends nothing.
-// A passkey prompt he dismisses neither: the same dialog asks him again. With chaos evs takes one of the page's calls
-// while his bot works, and its answer is lost.
+// The key origin's own sheet asks him for it (T42, D-UI-78): his page knows what the bot wants, his other tab knows of no
+// request, and neither hears what he types. The code leaves once his passkey confirms it, reaches the one note and nothing
+// else, and a sheet he cancels sends nothing. A passkey sheet he leaves neither: the same request asks him again. With
+// chaos evs takes one of the page's calls while his bot works, and its answer is lost.
 func TestE2eUserHuman10Page(t *testing.T) {
 	run := newUserVariantRun(t, "HUMAN-10", "default")
 	requireUserSdkFixture(t)
@@ -276,6 +276,19 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 				t.Errorf("%s took %s from the page: %s", tab, operation, reply.raw)
 			}
 		}
+	}
+	// what answers a request is the frame's alone, whatever a script of ur.io's asks for, by a view of its own too
+	script := page.OpenView(ctx, t, "chat", "humanInput", map[string]any{})
+	for action, args := range map[string]map[string]any{"enter": {"request_version": 1, "inputs_json": "[]"}, "decline": {"request_version": 1}} {
+		for _, operation := range []string{"view_act", "view_frame"} {
+			if reply := page.Request(ctx, t, "chat", operation, map[string]any{"view": script.id, "controller": script.controller, "action": action,
+				"args": args}); reply.Ok {
+				t.Errorf("the page's %s was let %s a request: %s", operation, action, reply.raw)
+			}
+		}
+	}
+	if closed := page.Request(ctx, t, "chat", "view_close", map[string]any{"view": script.id}); !closed.Ok {
+		t.Errorf("the page can't close its own view of the requests: %s", closed.raw)
 	}
 
 	// Sam dismisses his passkey's prompt and leaves the sheet that asks for it, which sends nothing and declines nothing.

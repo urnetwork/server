@@ -1206,6 +1206,10 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 				t.Errorf("%s's row %q does not say what TEE only does to it: %q", what, rows[index][0], rows[index][1])
 			}
 		}
+		// no Google AI plan can be connected (owner decision 1599); Google reads only what its own harness is sent
+		if offered := userFlGooglePlan.FindString(strings.Join(rows[plans], " ")); offered != "" {
+			t.Errorf("%s's row %q offers a plan of Google's, %q: %q", what, rows[plans][0], offered, rows[plans])
+		}
 	}
 	english := func(what string, rows [][]string) {
 		t.Helper()
@@ -1252,6 +1256,9 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		t.Errorf("the two pages' personal rows differ: %q, %q", bot, security)
 	}
 }
+
+// A plan of Google's by its company, its models or its program, in the scripts of the site's languages.
+var userFlGooglePlan = regexp.MustCompile(`(?i)google|gemini|antigravity|谷歌|гугл|جوجل|غوغل`)
 
 // What only a model on the device may claim.
 var userFlStaysHere = regexp.MustCompile(`(?i)(nothing|never) leaves|(stays|remains) on (your|the) device`)

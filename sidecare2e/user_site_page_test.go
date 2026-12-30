@@ -574,8 +574,8 @@ func (self *sitePage) mustAsk(ctx context.Context, t testing.TB, what string, re
 	return reply
 }
 
-// Opens ur.io/app in a tab, whose page frames the key origin. The key origin asks api whose the page's sign-in is and opens
-// that person's sidecar, so she signs in first.
+// Opens ur.io/app in a tab, whose page frames the key origin for the person who is signed in: the frame takes the page's
+// session at its hello and asks api whose it is (loader.js's signedInPerson).
 func (self *sitePage) Open(ctx context.Context, t testing.TB, tab string) *sitePageHello {
 	t.Helper()
 	opened := struct {

@@ -201,6 +201,7 @@ func TestE2eUserCache21(t *testing.T) {
 // One run on route. Answers what the app showed it cost, and its id.
 func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, route *cache21DeskRoute, name string) (uint64, sidecar.Id) {
 	t.Helper()
+	// no company names an item for a change of effort on a person's plan, so there it is the next request's own setting
 	inBand := route.api != sidecar.InferApiChatCompletions && !route.personal
 	canary := desk.world.T3().Net().Capture().CanaryText("CACHE-21 " + name)
 	agent := desk.agent(&sidecar.HarnessAgentSpec{Name: name, Model: route.low,
@@ -294,15 +295,15 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		// Every setting is the first request's, the effort of Chat Completions and of a plan apart.
 		fixed, wanted := request.fixed(), own[0].fixed()
 		if !inBand {
-			member, effort := "reasoning_effort", map[bool]string{false: `"low"`, true: `"high"`}[raised <= i]
+			setting, effort := "reasoning_effort", map[bool]string{false: `"low"`, true: `"high"`}[raised <= i]
 			if route.api == sidecar.InferApiResponses {
-				member, effort = "reasoning", `{"effort":`+effort+`}`
+				setting, effort = "reasoning", `{"effort":`+effort+`}`
 			}
-			if string(fixed[member]) != effort {
-				t.Fatalf("%s: request %d asks the effort %s, wanted %s", route.api, i+1, fixed[member], effort)
+			if string(fixed[setting]) != effort {
+				t.Fatalf("%s: request %d asks the effort %s, wanted %s", route.api, i+1, fixed[setting], effort)
 			}
-			delete(fixed, member)
-			delete(wanted, member)
+			delete(fixed, setting)
+			delete(wanted, setting)
 		}
 		if !reflect.DeepEqual(fixed, wanted) || !bytes.Equal(request.members["tool_choice"], own[0].members["tool_choice"]) {
 			t.Fatalf("%s: request %d changed a setting of the run: %s, wanted %s", route.api, i+1, fixed, wanted)

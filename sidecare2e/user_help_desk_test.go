@@ -40,7 +40,7 @@ const (
 	help1Author   = "Rae Fixture"
 	// The agent of a harness that is not sidecar's own, over ur mcp.
 	help1HarnessAgent = "build-helper"
-	// How many of support's messages an agent is handed in an hour without its person here, so that a third waits.
+	// How many of support's notices an agent is handed in an hour here with no word of its person, so that a third is past it.
 	help1WakeMaxCount = 2
 	// How long what crosses the network may take: past the support client's own interval, which reads where a wake is lost.
 	help1Timeout = 45 * time.Second
@@ -664,6 +664,19 @@ func help1Hinted(ctx context.Context, t testing.TB, world *World, client sidecar
 	help1Await(ctx, t, fmt.Sprintf("the wake for #%s %d", entry, seq), func() (bool, error) {
 		return slices.ContainsFunc(worldSupportHints(ctx, t, world, client), named), nil
 	})
+}
+
+// Holds that count of support's notices wait for the next turns of the laptop's agents, whose model was called calls times
+// before support wrote and no more since.
+func (self *help1Desk) holdsNotices(ctx context.Context, t testing.TB, count int, calls int) {
+	t.Helper()
+	help1Await(ctx, t, "support's notices to wait for the agents' next turns", func() (bool, error) {
+		held, err := sidecar.HarnessHeldMessageCountForTest(self.laptop.Sidecar())
+		return held == count, err
+	})
+	if made := len(self.model.Calls()); made != calls {
+		t.Fatalf("support's answers made an idle agent's model answer %d times", made-calls)
+	}
 }
 
 // A listener for what the app tells its person of support.

@@ -222,13 +222,13 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		notice := signingStore.Notifications().Last("REFUND")
 		for range 2 {
 			postUserHomeDowngradeAppleEvent(ctx, t, world.World, notice)
-			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6EndedPlanStorage)
+			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, sidecar.QuotaStorageRuleStays, userPay6EndedPlanStorage)
 		}
 		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
 		requireUserPay6TransferEnd(ctx, t, world.World, laptop, phone)
 	}
 
-	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoPlanStorage)
+	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, sidecar.QuotaStorageRuleStays, userPay6NoPlanStorage)
 	repoId, err := sam.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		appSettings.AppAppleId, appSettings.Environment, planId)
 	defer func() { restoreVerifier() }()
 	plan := subscribe(planId, 9990)
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6ProStorage)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, sidecar.QuotaStorageRuleStays, userPay6ProStorage)
 	devices, err := sam.AddSidecars(ctx, 1, nil)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
@@ -290,7 +290,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		appSettings.AppAppleId, appSettings.Environment, computePlanId)
 	computePlan := subscribe(computePlanId, 14_990)
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6ProStorage)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, "", userPay6ProStorage)
 	// Community's empty allowance marked the network spent, and evs takes no write from a spent network. taskworker's
 	// pass, every minute, takes the mark off once a balance has room (§20.6).
 	passed, err := work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, session.NewLocalClientSession(ctx, "", nil))
@@ -627,10 +627,11 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 }
 
 // Reads the actual tier's enforced caps with the enrolled device credential, and that the network's connected devices
-// are counted. The tier and its device cap change with the plan. Our servers hold the network's log on every plan, and
-// included is what the plan stores there without credit, left out for a Team, whose amount follows its seats. Both are in
-// a snapshot that api keeps for a few seconds (§20.7), so a read that starts after a whole snapshot's life must have them.
-func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices int64, included ...int64) {
+// are counted. The tier and its device cap change with the plan. Our servers hold the network's log on every plan, by the
+// rule storageRule, "" for the plan's own, and included is what the plan stores there without credit, left out for a
+// Team, whose amount follows its seats. Rule and amount are in a snapshot that api keeps for a few seconds (§20.7), so a
+// read that starts after a whole snapshot's life must have them.
+func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices int64, storageRule string, included ...int64) {
 	t.Helper()
 	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -642,10 +643,11 @@ func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, devi
 		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil {
 			t.Fatalf("read %s plan limits (HTTP %d, %v): %s", tier, status, err, body)
 		}
-		stores := limits.StorageHosted != nil && *limits.StorageHosted && limits.Limits["storage"] == userPay6HostedStorage &&
-			(len(included) == 0 || limits.StorageIncluded == included[0])
-		if !limits.Enforced || limits.Tier != string(tier) || limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || fresh && !stores {
-			t.Fatalf("read %s plan limits, want %d devices and %d bytes included, a snapshot's life after the plan %t: %s", tier, devices, included, fresh, body)
+		stores := limits.StorageRule == storageRule && (len(included) == 0 || limits.StorageIncluded == included[0])
+		if !limits.Enforced || limits.Tier != string(tier) || limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices ||
+			limits.Limits["storage"] != userPay6HostedStorage || limits.StorageHosted == nil || !*limits.StorageHosted || fresh && !stores {
+			t.Fatalf("read %s plan limits, want %d devices and %d bytes included by the rule %q, a snapshot's life after the plan %t: %s", tier, devices, included,
+				storageRule, fresh, body)
 		}
 		if limits.DevicesConnected == nil || *limits.DevicesConnected < 1 {
 			t.Fatalf("read %s plan limits with no connected device counted, though %s is", tier, device.Name)
@@ -741,7 +743,7 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 		t.Fatal(err)
 	}
 	owner.devices, team.Clients = clients, clients
-	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam, userPay6TeamDevices)
+	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam, userPay6TeamDevices, "")
 	return team
 }
 
@@ -1250,6 +1252,13 @@ func checkUserPay6SeatRemoval(ctx context.Context, t testing.TB, world *World, s
 // Creates and accepts a signed role invitation from the Team Owner's device.
 func addUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, name string, role bridge.MemberRole, deviceCount int) *WorldTeamMember {
 	t.Helper()
+	member, _ := addUserPay6InvitedMember(ctx, t, team, name, role, deviceCount)
+	return member
+}
+
+// addUserPay6Member with the invitation, by which the first device of a person who has none yet joins later.
+func addUserPay6InvitedMember(ctx context.Context, t testing.TB, team *WorldTeam, name string, role bridge.MemberRole, deviceCount int) (*WorldTeamMember, *WorldTeamInvite) {
+	t.Helper()
 	person, err := team.world.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
@@ -1258,7 +1267,7 @@ func addUserPay6Member(ctx context.Context, t testing.TB, team *WorldTeam, name 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return enrollUserPay6Member(ctx, t, team, person, invite, deviceCount)
+	return enrollUserPay6Member(ctx, t, team, person, invite, deviceCount), invite
 }
 
 // Files membership through the owner and enrolls the requested real clients.

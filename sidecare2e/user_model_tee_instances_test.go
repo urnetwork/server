@@ -173,10 +173,12 @@ func TestE2eUserModel4(t *testing.T) {
 		world.recoverCharges(ctx)
 		world.requireNothingSent(ctx, dana.caller, sent, "the answer under another key")
 
-		// The policy's freshness ticket lapses with no newer one, a day after
-		// the last of its batch, then a new policy no longer names the seller,
-		// though the catalog still does. The next names no TEE provider at all.
-		world.clock.Advance(sidecar.DefaultAttestSettings().TicketBatchMaxLifetime + 24*time.Hour)
+		// The policy's freshness ticket lapses with no newer one, since the
+		// serving path holds back every ticket of its version, then a new
+		// policy no longer names the seller, though the catalog still does. The
+		// next names no TEE provider at all.
+		world.tickets.Withhold(world.policy.Version)
+		world.clock.Advance(15 * 24 * time.Hour)
 		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock, 2, func(policy *sidecar.ComputePolicy) {
 			world.evidence.ApplyPolicy(policy)
@@ -295,8 +297,6 @@ func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = &directFixtureClock{}
 	settings.ContextWindow, settings.SecondListed = 128*1024, true
-	// Each provider's gate is checked again every 90 days (G-PROV-any), so Chutes' stands past the last ticket of a batch.
-	settings.Authority = &computetest.FakeTeeAuthoritySettings{CheckLifetime: 90 * 24 * time.Hour, QuoteLifetime: 90 * 24 * time.Hour}
 	settings.Instances = nil
 	for range count {
 		settings.Instances = append(settings.Instances, &computetest.FakeTeeInstanceArgs{})

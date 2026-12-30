@@ -120,7 +120,7 @@ globalThis.indexedDB = {
       }
       request.result = await openInMemory(name, version, (opening, event) => {
         request.result = opening.result;
-        // the page ends an upgrade that would make a database it only asked for: none is made then, here or in the host
+        // an upgrade may be ended, which leaves the database as it was or absent
         request.transaction = opening.transaction;
         request.onupgradeneeded?.({target: request, oldVersion: event.oldVersion, newVersion: event.newVersion});
         request.transaction = null;

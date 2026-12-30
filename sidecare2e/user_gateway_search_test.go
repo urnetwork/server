@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/searchsignerhost"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/sidecar"
@@ -123,6 +124,11 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 			return &computeservice.ComputeRedisPersistence{}, nil
 		}
 		deps.SearchRecoveryHeld = func(context.Context) bool { return false }
+		// as the host reads the binary's markers: without the ledger's group the broker answers no seller, and a device
+		// searches only once the broker says that its network's searches are open
+		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
+			return group == computeservice.ComputeMigrationGroupC1 && server.SidecarMgC1Linked()
+		}
 	}
 	world.closes = append(world.closes, installWorldSearchTerms(world.computeLedgerWorld.settings, userGateSearchTerms))
 	return search

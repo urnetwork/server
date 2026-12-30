@@ -217,14 +217,14 @@ func TestE2eUserSite5(t *testing.T) {
 		// Cleo's browser blocks storage. The page says it cannot open, and opens once she allows it. Her phone then admits
 		// it to read alone
 		reader := newSitePage(ctx, t, world, cleoSettings)
-		reader.block(ctx, t, true)
 		signInSite5(ctx, t, reader, team.cleo, sidecar.Id(team.NetworkId))
-		signedIn := strings.Count(world.recentCalls(cleoSettings.Name), "/auth/")
+		signedIn := len(world.Ingress.Calls(cleoSettings.Name, "api", "/auth/"))
+		reader.block(ctx, t, true)
 		if code := reader.refusedOpen(ctx, t, "blocked", sidecar.Id(team.NetworkId)); code != "failed" {
 			t.Errorf("a browser that blocks storage opened the page with %q", code)
 		}
-		if calls := world.recentCalls(cleoSettings.Name); strings.Count(calls, "/auth/") != signedIn {
-			t.Errorf("a browser that keeps nothing went on to enroll:\n%s", calls)
+		if len(world.Ingress.Calls(cleoSettings.Name, "api", "/auth/")) != signedIn || len(world.Ingress.Calls(cleoSettings.Name, "api", "/network/auth-client")) != 0 {
+			t.Errorf("a browser that keeps nothing went on to enroll:\n%s", world.recentCalls(cleoSettings.Name))
 		}
 		reader.block(ctx, t, false)
 		reader.Open(ctx, t, "team")
@@ -235,8 +235,8 @@ func TestE2eUserSite5(t *testing.T) {
 		team.requireNotes(ctx, t, reader)
 		before = team.pin(ctx, t)
 		for operation, fields := range map[string]map[string]any{
-			"approvals_pending":         nil,
-			"browser_admission_preview": {"target_sidecar_id": otherPage.String(), "member_device": true},
+			"approvals_pending": nil,
+			"approval_decide":   {"approval_id": otherPage.String(), "decision": sidecar.SidecarDecisionApprove, "confirmation": strings.Repeat("0", 64)},
 		} {
 			if reply := reader.Request(ctx, t, "team", operation, fields); reply.Ok {
 				t.Errorf("a browser that only reads was asked to approve by %s: %s", operation, reply.raw)
@@ -284,7 +284,7 @@ func TestE2eUserSite5(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		requireSite5Unverified(ctx, t, world, team)
+		requireSite5Unverified(ctx, t, team)
 		privacy.Check(ctx, t)
 
 		screens := closing.Screens()
@@ -542,6 +542,12 @@ func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console 
 		t.Fatalf("Ben's page shows %+v for his computer, which shows %s", card, sidecar.FormatSafetyNumber(number))
 	}
 	before := self.pin(ctx, t)
+	// no script of ur.io's admits anything by itself
+	for _, operation := range []string{"browser_admission_preview", "browser_admission_confirm", "presence_enroll"} {
+		if reply := console.Request(ctx, t, "team", operation, map[string]any{"target_sidecar_id": target.String(), "member_device": true}); reply.Ok || reply.Code != "refused" {
+			t.Errorf("a script of ur.io's got %s from the key origin: %s", operation, reply.raw)
+		}
+	}
 	confirm := func(number string, confirmation string) *sitePageReply {
 		return console.Press(ctx, t, "team", "decideApproval", []string{sitePageDecisionButtons[sidecar.SidecarDecisionApprove]}, map[string]any{
 			"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove, "safetyNumber": number, "confirmation": confirmation})
@@ -940,7 +946,7 @@ func (self *sitePage) refusedOpen(ctx context.Context, t testing.TB, tab string,
 		Ok   bool
 		Code string
 	}{}
-	if err := json.Unmarshal(self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": networkId.String()}), &opened); err != nil || opened.Ok {
+	if err := json.Unmarshal(self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": networkId.String(), "by_jwt": self.Session}), &opened); err != nil || opened.Ok {
 		t.Fatalf("%s opened: %v", tab, err)
 	}
 	return opened.Code
@@ -971,7 +977,7 @@ func (self *site5Team) openPersonal(ctx context.Context, t testing.TB, page *sit
 		Ok    bool
 		Hello *sitePageHello
 	}{}
-	raw := page.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": network.NetworkId.String()})
+	raw := page.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": network.NetworkId.String(), "by_jwt": page.Session})
 	if err := json.Unmarshal(raw, &opened); err != nil || !opened.Ok || opened.Hello.NetworkId != network.NetworkId.String() || opened.Hello.State == "relay" {
 		t.Fatalf("Ben's own network opened as %s: %v", raw, err)
 	}
@@ -1038,14 +1044,14 @@ func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *s
 		t.Errorf("the removed browser is unenrolled, and api never refused it\n%s", page.diagnosis())
 	}
 	for operation, fields := range map[string]map[string]any{
-		"config_view":               nil,
-		"directory_view":            nil,
-		"approvals_pending":         nil,
-		"read_view":                 {"repo_id": self.repoId.String(), "path": site5NotesPath},
-		"record_view":               {"log_id": archive.vault.RepoId().String()},
-		"drop_states":               {"repo_id": self.repoId.String()},
-		"search":                    {"query": "agenda"},
-		"browser_admission_preview": {"target_sidecar_id": sidecar.NewId().String(), "member_device": true},
+		"config_view":       nil,
+		"directory_view":    nil,
+		"approvals_pending": nil,
+		"read_view":         {"repo_id": self.repoId.String(), "path": site5NotesPath},
+		"record_view":       {"log_id": archive.vault.RepoId().String()},
+		"drop_states":       {"repo_id": self.repoId.String()},
+		"search":            {"query": "agenda"},
+		"approval_decide":   {"approval_id": sidecar.NewId().String(), "decision": sidecar.SidecarDecisionApprove, "confirmation": strings.Repeat("0", 64)},
 	} {
 		if reply := page.Request(ctx, t, "team", operation, fields); reply.Ok {
 			t.Errorf("the removed browser still answers %s: %.300s", operation, reply.raw)
@@ -1057,7 +1063,7 @@ func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *s
 }
 
 // A build of the page Worker that is not the one the key origin's loader names never starts.
-func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVariantWorld, team *site5Team) {
+func requireSite5Unverified(ctx context.Context, t testing.TB, team *site5Team) {
 	t.Helper()
 	folder, err := os.MkdirTemp("", "ur-altered-")
 	if err != nil {
@@ -1080,9 +1086,9 @@ func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVarian
 	}
 	settings := DefaultSitePageSettings()
 	settings.Name, settings.Address, settings.KeyOrigin = "a browser given an altered build", "127.0.0.31:8084", folder
-	page := newSitePage(ctx, t, world, settings)
+	page := newSitePage(ctx, t, team.world, settings)
 	signInSite5(ctx, t, page, team.ben, sidecar.Id(team.NetworkId))
-	if code := page.refusedOpen(ctx, t, "altered", world.NetworkId()); code != "unverified" {
+	if code := page.refusedOpen(ctx, t, "altered", sidecar.Id(team.NetworkId)); code != "unverified" {
 		t.Errorf("an altered build of the Worker opened with %q", code)
 	}
 }

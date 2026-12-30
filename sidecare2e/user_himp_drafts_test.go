@@ -208,6 +208,7 @@ func (self *himp7Suite) arms(t testing.TB, rule string, count int) {
 // Scripts the two drafting sessions' answers.
 func (self *himp7Suite) drafts(t testing.TB, agents, needs string) {
 	t.Helper()
+	// what each session is asked for, by its own words (DESIGN-COMPUTE 54.5)
 	turn := func(asked, answer string) *computetest.ScriptedTurn {
 		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: himp7DraftPick, AfterUserText: asked}, Text: []string{answer},
 			Usage: &sidecar.InferUsage{InputTokens: himp7DraftInputTokens, OutputTokens: himp7DraftOutputTokens}}
@@ -256,7 +257,7 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 				t.Errorf("a drafting session read %s %d times, not in three runs' trajectories and outputs", part.said(), runs)
 			}
 		}
-		// past the Harness's own words
+		// past the Harness's own words: the runs, of which it is told that they passed or failed and nothing of why
 		_, shown, _ := strings.Cut(request, "Below are their runs, the failed ones first.")
 		if passes, fails := himp7PassedRun.FindAllStringIndex(shown, -1), himp7FailedRun.FindAllStringIndex(shown, -1); len(passes) != passed || len(fails) != 3*len(drawn)-passed ||
 			passes[0][0] < fails[len(fails)-1][0] {

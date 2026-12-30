@@ -1703,10 +1703,13 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	return read.Content
 }
 
+// What ur unlock says on a computer that keeps ur's key.
+const userOffUnlocked = "ur is open. Its key is kept on this computer, so it asks for no pass."
+
 // Opens a laptop's keychain with ur unlock on a terminal. The profile has no session bus and so no desktop keyring, where
 // ur keeps its key in a key file. That opens the keychain at the first start and at each later one, whether a pass is set
-// or not (DESIGN.md 5.9), so there is nothing to ask: a question here fails the case, and so does any other word than the
-// line that stays (native.stays).
+// or not (DESIGN.md 5.9), so there is nothing to ask: a question here fails the case, and so does any other word than that
+// and the line that stays (native.stays).
 func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
 	t.Helper()
 	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -1722,8 +1725,8 @@ func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *
 	if readErr != nil && !errors.Is(readErr, syscall.EIO) {
 		t.Fatal(readErr)
 	}
-	said := strings.ReplaceAll(string(output), "\r\n", "\n")
-	if err := command.Wait(); err != nil || said != "" && said != native.stays {
+	said := strings.Replace(strings.ReplaceAll(string(output), "\r\n", "\n"), native.stays, "", 1)
+	if err := command.Wait(); err != nil || strings.TrimSpace(said) != userOffUnlocked {
 		t.Fatalf("native unlock with a key file: %v (%s)", err, output)
 	}
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{

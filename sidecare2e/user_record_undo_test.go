@@ -358,18 +358,15 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 	if err := os.Rename(filepath.Join(self.folder, userRec3Moved), filepath.Join(self.folder, userRec3Aside)); err != nil {
 		t.Fatal(err)
 	}
-	// Without a network nobody can read what Dana lets the harness's model hear, so the restore runs and the harness is told
-	// that alone, however often it asks (DESIGN §16.7, DESIGN-COMPUTE §47.6).
-	unheard := func(when string) {
-		t.Helper()
-		if reply, refusal := self.apply(t, session, runId, seen.PreviewId); !strings.Contains(refusal, "the restore ran, and what it did is not returned") ||
-			reply.Status != "" || strings.Contains(refusal, "-scene.txt") {
-			t.Fatalf("%s the harness hears %+v %q\n%s", when, reply, refusal, self.laptop.recentLogs())
+	self.Ingress.SetOffline(self.laptop.Name, true)
+	reply, refusal := self.apply(t, session, runId, seen.PreviewId)
+	want = slices.DeleteFunc(want, func(path string) bool { return path == userRec3Shared || path == userRec3Moved })
+	self.applied(t, session, runId, "", reply, refusal, want, map[string]string{userRec3Shared: "changed", userRec3Moved: "deleted"})
+	for _, conflict := range reply.Conflicts {
+		if !slices.Equal(conflict.Copies, []string{userRec3Copy(conflict.Path, runId)}) {
+			t.Errorf("the restore keeps %s's first bytes in %v", conflict.Path, conflict.Copies)
 		}
 	}
-	self.Ingress.SetOffline(self.laptop.Name, true)
-	unheard("after a restore without a network")
-	want = slices.DeleteFunc(want, func(path string) bool { return path == userRec3Shared || path == userRec3Moved })
 	after := map[string]string{userRec3Made: "", userRec3Hers: now[userRec3Hers], userRec3Moved: "", userRec3Aside: now[userRec3Moved],
 		userRec3Shared:                      "Dana wrote the schedule while the agent asked.\n",
 		userRec3Copy(userRec3Shared, runId): self.before[userRec3Shared], userRec3Copy(userRec3Moved, runId): self.before[userRec3Moved]}
@@ -378,29 +375,11 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 	}
 	self.holds(t, "after the restore", self.folder, after)
 	self.shellFiles(t, false)
-	unheard("after the same restore asked for again without a network")
+	if again, refusal := self.apply(t, session, runId, seen.PreviewId); refusal != "" || !slices.Equal(again.Restored, want) || len(again.Conflicts) != 2 {
+		t.Errorf("the same restore asked for again answers %+v %s", again, refusal)
+	}
 	self.holds(t, "after the restore asked for again", self.folder, after)
 	self.Ingress.SetOffline(self.laptop.Name, false)
-	// with the network back the same preview says what the restore did, and moves nothing again
-	var reply *userRec3Reply
-	refusal := ""
-	back, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := s5Wait(back, func() error {
-		if reply, refusal = self.apply(t, session, runId, seen.PreviewId); strings.Contains(refusal, "model_refused: ") {
-			return errors.New(refusal)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("with the network back the harness is not told what the restore did: %v\n%s", err, self.laptop.recentLogs())
-	}
-	self.applied(t, session, runId, "", reply, refusal, want, map[string]string{userRec3Shared: "changed", userRec3Moved: "deleted"})
-	for _, conflict := range reply.Conflicts {
-		if !slices.Equal(conflict.Copies, []string{userRec3Copy(conflict.Path, runId)}) {
-			t.Errorf("the restore keeps %s's first bytes in %v", conflict.Path, conflict.Copies)
-		}
-	}
-	self.holds(t, "after the restore's own answer", self.folder, after)
 
 	// What the command changed is put back by name, once Dana says so on her phone.
 	seen = self.preview(t, session, runId, shell...)

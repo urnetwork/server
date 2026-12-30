@@ -278,6 +278,12 @@ func (self *userRec4) act(ctx context.Context, t testing.TB) {
 	self.subjects = append(self.subjects, hall)
 	userRec4Shell(t, session, "git commit --quiet -am '"+hall+"'", "")
 	userRec4Shell(t, session, "git push origin HEAD:refs/heads/main", "")
+	// the harness asks, and not Dana's own prompt: the repo may hold a tainted push by now, which ur gives to a program
+	// that an agent started only where it knows the run to taint. Whoever starts this case may be an agent, and then
+	// Dana's prompt is such a program and no run's
+	if refs := strings.TrimSpace(userRec4Shell(t, session, "git ls-remote origin refs/heads/draft", "")); refs != "" {
+		t.Errorf("the refused push left the branch %q", refs)
+	}
 	session.finish(t)
 	session.show(t, self.closing, again, unsupported, userRec4NoCommits)
 	session.close(t)
@@ -302,10 +308,6 @@ func (self *userRec4) act(ctx context.Context, t testing.TB) {
 		}
 		return nil
 	})
-	if refs := self.gitAt(ctx, t, checkout, "ls-remote", "origin", "refs/heads/draft"); refs != "" {
-		t.Errorf("the refused push left the branch %q", refs)
-	}
-
 	// Also: a harness that reads nothing but what ur's server says as it connects.
 	guide := self.serverAlone(ctx, t, folder, handouts.Id)
 

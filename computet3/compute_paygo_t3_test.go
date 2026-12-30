@@ -6,6 +6,7 @@ package computet3
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -179,6 +180,35 @@ func TestComputePaygoCapAndInvoiceIsolation(t *testing.T) {
 		}
 		if err := controller.ComputePaygoActivate(n.env, t3.ctx, n.settings, setup, ""); err != nil || read().State != model.ComputePaygoStateSuspended {
 			t.Fatalf("setup replay reactivated the account %v", err)
+		}
+	})
+}
+
+// A block doesn't wait for the account to be low (owner decision 1715): it comes as the balance falls under pay as you
+// go's own $5, while the account is active, and no low balance is emailed.
+func TestComputePaygoBlockComesWhileTheAccountIsActive(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		n, _, meter := testPaygoNetwork(t3)
+		n.rebuild()
+		n.spend(computeT3Usd(5))
+		n.clock.Advance(n.settings.BurnWindow + time.Minute)
+		if outcome := n.paygoStep(meter); outcome != "above" || len(meter.reports) != 0 {
+			t.Fatalf("at $5: %s, %d blocks", outcome, len(meter.reports))
+		}
+		n.spend(computeT3Usd(0.01))
+		if change := n.review(); change.To != model.ComputeAccountStateActive || change.BalanceNanoUsd != computeT3Usd(4.99) {
+			t.Fatalf("a cent under $5: %+v", change)
+		}
+		n.paygoStep(meter)
+		if len(meter.reports) != 1 || n.settled() != computeT3Usd(9.99) {
+			t.Fatalf("a cent under $5: %d blocks, %d nano-USD", len(meter.reports), n.settled())
+		}
+		if change := n.review(); change.To != model.ComputeAccountStateActive {
+			t.Fatalf("after the block: %+v", change)
+		}
+		if kinds := computeT3Notifier.kinds(n.networkId); slices.Contains(kinds, controller.ComputeNoticeLow) {
+			t.Fatalf("the notices: %v", kinds)
 		}
 	})
 }

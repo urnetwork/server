@@ -87,7 +87,6 @@ type tierReserveWorld struct {
 	qualification *tierQualification
 	seed          uint64
 	jobs          *tierReserveEvsJobs
-	usage         *sidecart3.EvsUsageRecorder
 	// writes made, which seed each one's content
 	writeCount uint64
 	// the count the hourly charge reads, the hours run so far, and the one whose count a chaos run loses
@@ -107,17 +106,21 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		tierReserveDeleted: "the case ends every store's copy of it, so no device opens it again",
 		tierReserveRefused: "no store took it, so no device but its writer's has it",
 	})
-	usage := sidecart3.NewEvsUsageRecorder(nil)
 	shared, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-		settings.EvsUsage = usage
 		args.closing.join(settings)
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
 		settings.EvsUsageWindow = tierReserveUsageWindow
+		// the hours after an outage of evs set aside and charge for the bytes its stop left
+		settings.EvsPurgeDrainTimeout = 0
+		if settings.EvsUsage == nil {
+			// evs's lists, which a network's first credit has to reach before it stores anything (awaitCredited)
+			settings.EvsUsage = sidecart3.NewEvsUsageRecorder(nil)
+		}
 		configureComputeLedgerWorld(settings, "")
 	})
 	world := &tierReserveWorld{
 		computeLedgerWorld: attachComputeLedgerWorld(t, shared), space: space, closing: args.closing, qualification: args.qualification,
-		seed: seed, outageHour: seed % args.hours, usage: usage,
+		seed: seed, outageHour: seed % args.hours,
 	}
 	world.storedCount = computetest.RecordStoredCount(userTierStorageSampler{}, world.clock)
 	if args.gbByteCount != 0 {
@@ -132,8 +135,8 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		t.Fatalf("prepare taskworker's EVS jobs: %v", err)
 	}
 	world.jobs = jobs
-	// as in newUserTierStorageWorld: a plan's own storage comes before the credit (owner decision 1341), and a case stores
-	// far less than any plan includes
+	// a plan's own storage comes before the credit (owner decision 1341): with nothing included, as here, the credit
+	// pays for every byte and reserves for it
 	restoreIncluded := model.Testing_SetNetworkStorageIncluded(0, 0)
 	// evs refuses by the ledger's own price of a gigabyte, the case's
 	restoreLedger := model.Testing_SetNetworkStorageLedger(world.settings)
@@ -142,6 +145,12 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		restoreIncluded()
 	}
 	return world
+}
+
+// Waits until evs has read that the network's credit pays for what it stores (worldAwaitCredited).
+func (self *tierReserveWorld) awaitCredited(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	worldAwaitCredited(ctx, self.t, self.evsUsage, networkId)
 }
 
 // Ends what stands beside the ledger's world.

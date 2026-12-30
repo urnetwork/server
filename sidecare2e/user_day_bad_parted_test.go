@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -93,15 +92,27 @@ func refuseUserDay4Read(ctx context.Context, t testing.TB, device *sidecart3.T3D
 	userTeam1RefusedRead(ctx, t, evs.Repo(repoId), path, who)
 }
 
-// A participant's phone is lost: the owner revokes it, it reads nothing more, and the same person's new phone reads the file
-// they wrote and takes the lost one's place. Only a device of the person's own can let their next one in (§8.5, owner
-// decision 1126), so the laptop that their phone let in while they still had it does, with nothing asked of the owner.
+// A participant's device is lost: the owner revokes it, it reads nothing more, and the same person's new device, let in
+// from the other one they have (DESIGN §8.5: nobody else's device can let it in as theirs), reads the file they wrote
+// and takes the lost one's place.
 func loseUserDay4Device(ctx context.Context, t testing.TB, churn *churnLoadCase, team *WorldTeam, owner *sidecart3.T3Device,
 	loser *userDay4Person, baseline []*evsConcurrencyCommit) *churnLoadDevice {
 	t.Helper()
+	others, err := team.AddMemberDevices(ctx, loser.member, nil, 1)
+	if err != nil {
+		t.Fatalf("%s's other device: %v", loser.member.Name, err)
+	}
+	join := func(device *sidecart3.T3Device) *churnLoadDevice {
+		joined := &churnLoadDevice{device: device, member: loser.member, network: churn.team, restartable: true}
+		churn.team.stateLock.Lock()
+		defer churn.team.stateLock.Unlock()
+		churn.team.devices = append(churn.team.devices, joined)
+		churn.team.enrolled = append(churn.team.enrolled, joined)
+		return joined
+	}
+	join(others[0]).watch()
 	lost, path, repoId := loser.device, churn.evsPath(loser.device), churn.team.evs.repoId
 	lostId := lost.device.Sidecar().Identity()
-	laptop := addUserDay4Device(ctx, t, churn, team, loser.member, lost.device, "laptop")
 	func() {
 		lost.stateLock.Lock()
 		defer lost.stateLock.Unlock()
@@ -119,7 +130,22 @@ func loseUserDay4Device(ctx context.Context, t testing.TB, churn *churnLoadCase,
 		t.Fatalf("%s's lost device took the person with it, or stayed", loser.member.Name)
 	}
 	refuseUserDay4Read(ctx, t, lost.device, repoId, path, loser.member.Name+"'s lost device")
-	fresh := addUserDay4Device(ctx, t, churn, team, loser.member, laptop.device, "new phone")
+
+	devices, err := team.EnrollMemberDevices(ctx, loser.member, 1, loser.member.Name+"-new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.admitBy(ctx, others[0], devices[0], loser.member.MemberId, 0); err != nil {
+		t.Fatalf("%s lets their new device in: %v", loser.member.Name, err)
+	}
+	if err := team.Follow(ctx, devices); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worldKeysAwaitGeneration(ctx, devices[0], repoId, 1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("%s's new device did not receive the shared files' key: %v", loser.member.Name, err)
+	}
+	fresh := join(devices[0])
+	fresh.watch()
 	index := slices.IndexFunc(baseline, func(commit *evsConcurrencyCommit) bool { return commit.path == path })
 	evs, err := fresh.device.EvsClient()
 	if err != nil {
@@ -131,34 +157,6 @@ func loseUserDay4Device(ctx context.Context, t testing.TB, churn *churnLoadCase,
 		t.Fatalf("%s's new device does not read what the lost one wrote: %v", loser.member.Name, err)
 	}
 	return fresh
-}
-
-// A participant's next device, let in by one they have: it holds the shared files' key, and the load's ledger counts it.
-func addUserDay4Device(ctx context.Context, t testing.TB, churn *churnLoadCase, team *WorldTeam, member *WorldTeamMember,
-	admitter *sidecart3.T3Device, name string) *churnLoadDevice {
-	t.Helper()
-	devices, err := team.EnrollMemberDevices(ctx, member, 1, member.Name+"-"+strings.ReplaceAll(name, " ", "-"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := team.admitBy(ctx, admitter, devices[0], member.MemberId, 0); err != nil {
-		t.Fatalf("%s lets their %s in: %v", member.Name, name, err)
-	}
-	if err := team.Follow(ctx, devices); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := worldKeysAwaitGeneration(ctx, devices[0], churn.team.evs.repoId, 1, defaultWorldKeysSettings()); err != nil {
-		t.Fatalf("%s's %s did not receive the shared files' key: %v", member.Name, name, err)
-	}
-	added := &churnLoadDevice{device: devices[0], member: member, network: churn.team, restartable: true}
-	func() {
-		churn.team.stateLock.Lock()
-		defer churn.team.stateLock.Unlock()
-		churn.team.devices = append(churn.team.devices, added)
-		churn.team.enrolled = append(churn.team.enrolled, added)
-	}()
-	added.watch()
-	return added
 }
 
 // The enclave of the participant who leaves later: admitted by them as their device, it reads the Team's file.

@@ -268,6 +268,11 @@ func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *com
 	if err := world.Stop(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
+	// this world's broker answers no seller whether credit can be spent, and the word that one does is of the broker that
+	// stopped: under it the API would wait for an answer until its request ends, since the ledger's time stands
+	if err := world.redis.Delete(ctx, []string{computeservice.ComputeSalesAnsweringRedisKey()}); err != nil {
+		t.Fatal(err)
+	}
 	world.Block(worldBlockComputeLedger).run = result.runDirectCompute
 	if err := world.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
@@ -746,6 +751,19 @@ func (self directFixtureMarks) BindingMarks(_ context.Context, binding *sidecar.
 		return nil, errors.New("direct fixture requires a bound gateway run")
 	}
 	return nil, nil
+}
+
+func (self directFixtureMarks) RunSession(_ context.Context, runId sidecar.Id) (sidecar.Id, error) {
+	runs, err := self.device.Runs()
+	if err != nil {
+		return sidecar.Id{}, err
+	}
+	return runs.Session(runId)
+}
+
+func (self directFixtureMarks) BindingLimitedSessions(ctx context.Context, binding *sidecar.InferBinding) ([]sidecar.Id, error) {
+	_, err := self.BindingMarks(ctx, binding)
+	return nil, err
 }
 
 // Returns only the synthetic hotkey the fixture provider trusts.

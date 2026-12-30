@@ -210,9 +210,13 @@ func (self *userPay1Laptop) checkPlanBesideTheStores() {
 	if before.Period == nil || before.Period.Market != "app_store" && before.Period.Market != "google_play" {
 		t.Fatalf("the desktop app does not show the plan a phone's store sold: %+v", before.Period)
 	}
+	sessions := self.world.stripe.RequestCount(userTierCheckoutRoute)
 	page, err := compute.Subscribe("mini")
 	if err != nil || !strings.HasPrefix(page, self.world.checkoutUrlBase) {
 		t.Fatalf("the desktop app opened no page to pay for a plan beside the store's: %q, %v", page, err)
+	}
+	if opened := self.world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 1 {
+		t.Fatalf("the desktop app's one page opened %d Stripe checkouts", opened)
 	}
 	after := read()
 	if !reflect.DeepEqual(before.Period, after.Period) || !reflect.DeepEqual(before.OtherPlan, after.OtherPlan) {

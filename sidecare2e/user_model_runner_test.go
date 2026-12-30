@@ -393,7 +393,7 @@ func enrollUserModelRunner(t testing.TB, ctx context.Context, world *directCompu
 		}
 	}()
 	keyPath := runner.writeKey(t, key.AuthKey)
-	if output, err := runner.connect(ctx, keyPath); err != nil || !strings.Contains(output, "enrolled: generation 1") {
+	if output, err := runner.connect(ctx, keyPath); err != nil || !userStartEnrolled.MatchString(output) {
 		t.Fatalf("enroll the hosted runner from its token file: %v, %s", err, sidecar.RedactAuthKey(output))
 	}
 	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {

@@ -235,14 +235,14 @@ func (self *thr12Home) dropWorktree(ctx context.Context, t testing.TB) {
 		files[file.Name] = file
 	}
 	want := map[string]sidecar.ThreadDropFile{}
-	for name, state := range map[string][2]string{
-		"lookup.md": {"Unstaged", "unstaged"}, "todo.md": {"Untracked", "untracked"}, "build/cache.bin": {thr12Ignored, "ignored"},
-	} {
+	// each state has its name beside its words, which an app writes in its own language
+	changes := map[string]string{"Unstaged": "unstaged", "Untracked": "untracked", thr12Ignored: "ignored"}
+	for name, state := range map[string]string{"lookup.md": "Unstaged", "todo.md": "Untracked", "build/cache.bin": thr12Ignored} {
 		info, err := os.Stat(filepath.Join(self.cache.dir, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want[name] = sidecar.ThreadDropFile{Name: name, Size: info.Size(), State: state[0], Change: state[1]}
+		want[name] = sidecar.ThreadDropFile{Name: name, Size: info.Size(), State: state, Change: changes[state]}
 	}
 	if !maps.Equal(files, want) || want["build/cache.bin"].Size != thr12CacheByteCount {
 		t.Errorf("the sheet lists the files %+v, not %+v", files, want)

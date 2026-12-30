@@ -290,6 +290,8 @@ func configureFeatTierLedger(usage *sidecart3.EvsUsageRecorder) func(*WorldSetti
 	return func(worldSettings *WorldSettings) {
 		configureComputeLedgerWorld(worldSettings, "")
 		worldSettings.EvsUsageWindow, worldSettings.EvsUsage = userTierStorageUsageWindow, usage
+		// the hours after a restart of evs charge for the bytes its stop left
+		worldSettings.EvsPurgeDrainTimeout = 0
 	}
 }
 

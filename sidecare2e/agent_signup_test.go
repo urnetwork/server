@@ -178,18 +178,26 @@ func plantAgentSignupSources(t testing.TB, closing *caseClose, capture *sidecart
 	}
 }
 
-// A wallet_auth over a fresh challenge.
+// A wallet_auth over a fresh challenge to sign in, which api issues to anybody.
 func (self *agentSignupCaller) walletAuth(ctx context.Context, t testing.TB) *model.WalletAuthArgs {
 	t.Helper()
-	return self.walletAuthFor(ctx, t, "", nil)
+	return self.signChallenge(ctx, t, "", model.WalletAuthChallengePurposeSignIn)
 }
 
-// The same over a challenge for purpose, issued to the network of credential.
-func (self *agentSignupCaller) walletAuthFor(ctx context.Context, t testing.TB, credential string, purpose *string) *model.WalletAuthArgs {
+// A wallet_auth over a fresh challenge to add the wallet to the account of credential, which api issues to that account
+// alone. The apps and ur.io ask for it like this.
+func (self *agentSignupCaller) addWalletAuth(ctx context.Context, t testing.TB, credential string) *model.WalletAuthArgs {
+	t.Helper()
+	return self.signChallenge(ctx, t, credential, model.WalletAuthChallengePurposeAddSignIn)
+}
+
+// The caller's signatures over a fresh challenge for purpose.
+func (self *agentSignupCaller) signChallenge(ctx context.Context, t testing.TB, credential string, purpose string) *model.WalletAuthArgs {
 	t.Helper()
 	blockchain := "solana"
 	challenge := &model.WalletAuthChallengeResult{}
-	self.requireAs(ctx, t, "/auth/wallet-challenge", credential, &model.WalletAuthChallengeArgs{WalletAddress: &self.address, Blockchain: &blockchain, Purpose: purpose}, challenge)
+	self.require(ctx, t, "/auth/wallet-challenge", credential,
+		&model.WalletAuthChallengeArgs{WalletAddress: &self.address, Blockchain: &blockchain, Purpose: &purpose}, challenge)
 	if challenge.MessageTemplate == "" || !challenge.DoubleKey {
 		t.Fatalf("the challenge says it takes a double key: %v", challenge.DoubleKey)
 	}
@@ -240,14 +248,8 @@ func (self *agentSignupCaller) call(ctx context.Context, t testing.TB, path stri
 	return response.StatusCode, answer
 }
 
-// A call with no credential that api answers, read into result.
-func (self *agentSignupCaller) require(ctx context.Context, t testing.TB, path string, body any, result any) {
-	t.Helper()
-	self.requireAs(ctx, t, path, "", body, result)
-}
-
-// The same with credential.
-func (self *agentSignupCaller) requireAs(ctx context.Context, t testing.TB, path string, credential string, body any, result any) {
+// A call that api answers, read into result.
+func (self *agentSignupCaller) require(ctx context.Context, t testing.TB, path string, credential string, body any, result any) {
 	t.Helper()
 	status, answer := self.call(ctx, t, path, credential, body)
 	if status != http.StatusOK {
@@ -261,8 +263,6 @@ func (self *agentSignupCaller) requireAs(ctx context.Context, t testing.TB, path
 // Asks each way in by the wallet, and requires each refused with want and no token in the answer.
 func (self *agentSignupCaller) requireRefused(ctx context.Context, t testing.TB, who string, credential string, want string) {
 	t.Helper()
-	// a wallet is added over a challenge issued for that to the account that adds it
-	add := model.WalletAuthChallengePurposeAddSignIn
 	for _, way := range []struct {
 		path       string
 		credential string
@@ -270,12 +270,22 @@ func (self *agentSignupCaller) requireRefused(ctx context.Context, t testing.TB,
 	}{
 		{path: "/auth/login", body: &model.AuthLoginArgs{WalletAuth: self.walletAuth(ctx, t)}},
 		{path: "/auth/network-create", body: &model.NetworkCreateArgs{NetworkName: "mallorysnetwork", Terms: true, WalletAuth: self.walletAuth(ctx, t)}},
-		{path: "/auth/add-auth", credential: credential, body: &model.AddAuthMethod{WalletAuth: self.walletAuthFor(ctx, t, credential, &add)}},
+		{path: "/auth/add-auth", credential: credential, body: &model.AddAuthMethod{WalletAuth: self.addWalletAuth(ctx, t, credential)}},
 	} {
 		status, answer := self.call(ctx, t, way.path, way.credential, way.body)
 		if strings.Contains(string(answer), "by_jwt") || !strings.Contains(string(answer), want) {
 			t.Errorf("%s at %s: status %d, %q, want a refusal that says %q", who, way.path, status, answer, want)
 		}
+	}
+}
+
+// Requires a wallet_auth whose challenge was issued for another use, or to another account, to be refused as that at
+// the add to credential's account, with no word of what the wallet's network holds.
+func (self *agentSignupCaller) requireNotIssued(ctx context.Context, t testing.TB, what string, credential string, walletAuth *model.WalletAuthArgs) {
+	t.Helper()
+	status, answer := self.call(ctx, t, "/auth/add-auth", credential, &model.AddAuthMethod{WalletAuth: walletAuth})
+	if !strings.Contains(string(answer), "was not issued to this account") || strings.Contains(string(answer), "double") {
+		t.Errorf("%s at /auth/add-auth: status %d, %q, want a refusal of the challenge alone", what, status, answer)
 	}
 }
 
@@ -345,7 +355,8 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		}
 		requireHeld("after the sign-up")
 
-		// its own key works, and only on the routes that take an agent's key (server/AUTHZ1.md section 13)
+		// its own key works on the routes that take an agent's key, and on no other of the network's (server/AUTHZ1.md
+		// section 13)
 		usage := &model.GetApiKeyUsageResult{}
 		userTeamIdpApi(t, ctx, world.World, http.MethodGet, "/account/usage", "Bearer "+apiKey, nil, http.StatusOK, usage)
 		if usage.Error != nil || usage.From == "" {
@@ -380,9 +391,9 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		plain := &agentSignupCaller{world: world.World, source: agentSignupPlainSource, address: solana.PrivateKey(plainSecret).PublicKey().String(),
 			sign: func(message []byte) []byte { return ed25519.Sign(plainSecret, message) }}
 		created := &model.NetworkCreateResult{}
-		plain.require(ctx, t, "/auth/network-create", &model.NetworkCreateArgs{NetworkName: "plainagent", Terms: true, WalletAuth: plain.walletAuth(ctx, t)}, created)
+		plain.require(ctx, t, "/auth/network-create", "", &model.NetworkCreateArgs{NetworkName: "plainagent", Terms: true, WalletAuth: plain.walletAuth(ctx, t)}, created)
 		login := &model.AuthLoginResult{}
-		plain.require(ctx, t, "/auth/login", &model.AuthLoginArgs{WalletAuth: plain.walletAuth(ctx, t)}, login)
+		plain.require(ctx, t, "/auth/login", "", &model.AuthLoginArgs{WalletAuth: plain.walletAuth(ctx, t)}, login)
 		if created.Network == nil || login.Network == nil || login.Network.ByJwt == "" {
 			t.Fatal("a wallet that registered no double key does not sign in by its own signature")
 		}
@@ -401,6 +412,7 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 			sign: func(message []byte) []byte { return ed25519.Sign(secret, message) }}
 		credential := "Bearer " + login.Network.ByJwt
 		mallory.requireRefused(ctx, t, "the wallet's signature alone", credential, "wallet_auth.double_signature")
+		mallory.requireNotIssued(ctx, t, "a sign-in's challenge", credential, mallory.walletAuth(ctx, t))
 		mallory.source, mallory.doubleKey = agentSignupMalloryKeySource, malloryKey
 		mallory.requireRefused(ctx, t, "the wallet's signature and another double key", credential, "The double signature is not this wallet's")
 		requireHeld("after Mallory")
@@ -408,10 +420,14 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		// the agent's own two signatures still open it
 		agent := &agentSignupCaller{world: world.World, source: agentSignupAgentSource, address: wallet.WalletAddress, sign: mallory.sign, doubleKey: doubleKey}
 		opened := &model.AuthLoginResult{}
-		agent.require(ctx, t, "/auth/login", &model.AuthLoginArgs{WalletAuth: agent.walletAuth(ctx, t)}, opened)
+		agent.require(ctx, t, "/auth/login", "", &model.AuthLoginArgs{WalletAuth: agent.walletAuth(ctx, t)}, opened)
 		if opened.Network == nil || opened.Network.ByJwt == "" {
 			t.Fatal("the agent's own two signatures do not open its network")
 		}
+
+		// and what they sign for its own account adds the wallet to no other
+		mallory.requireNotIssued(ctx, t, "a challenge of the agent's account", credential, agent.addWalletAuth(ctx, t, "Bearer "+opened.Network.ByJwt))
+		requireHeld("after a challenge of the agent's account at another")
 		closing.finish(ctx, t)
 	})
 }

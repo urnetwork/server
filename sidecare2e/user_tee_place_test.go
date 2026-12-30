@@ -292,21 +292,28 @@ func TestE2eUserTee4CustodyEvidence(t *testing.T) {
 }
 
 // See INTEGRATION.md, TEE-5.
-func TestE2eUserTee5(t *testing.T) {
+func TestE2eUserTee5(t *testing.T) { runUserTee5(t, false) }
+
+// The same on streamed answers, as a release's seller gives them (userTeeWorldArgs.Streams).
+func TestE2eUserTee5Stream(t *testing.T) { runUserTee5(t, true) }
+
+func runUserTee5(t *testing.T, streams bool) {
+	t.Helper()
 	const subject = "Directions to the workshop"
-	const private, protected = "the network keeps private runs from a machine whose holder isn't named", "anonymous_eu has no verified exception for this network"
-	const off = "your network turned Privacy light off"
-	runUserTeeCase(t, 5, &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, Mail: true, Close: func(closing *caseClose) {
+	const private, light = "the network keeps private runs from a machine whose holder isn't named", "your network turned Privacy light off"
+	const protected = "anonymous_eu has no verified exception for this network"
+	runUserTeeCase(t, 5, &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, Mail: true, Streams: streams, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
-		// each refusal names the switch that would admit it
-		closing.Screens().Says(userTeeLaptop, userTeeView, subject, string(sidecar.InferErrorTeeUnverified), private, protected, off, "One message, with directions.")
+		// each refusal names its rule
+		closing.Screens().Says(userTeeLaptop, userTeeView, subject, string(sidecar.InferErrorTeeUnverified), private, string(sidecar.InferErrorModelRefused), light, protected,
+			"One message, with directions.")
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-5-dana")
 		plantUserTee("mail subject", subject)
 		dana.receiveMail(ctx, subject, "Cedar canary: the west entrance opens at nine.")
 
-		// Her network said before the privacy tiers that private runs keep to named holders, and its admin has not set the
-		// tiers since (DESIGN-COMPUTE §59.5). A run that has read nothing of hers goes at once.
+		// Her network said no to anonymous_private before there were privacy tiers, and nobody has set those since. A run that
+		// has read nothing of hers goes at once.
 		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"anonymous_private":false}`)
 		plans := dana.newAgent("plans", userTeeModel, sidecar.HarnessHedgeOff)
 		plans.requireServed(ctx, "Say when you are ready.", "Ready.", userTeeRegion)
@@ -325,14 +332,15 @@ func TestE2eUserTee5(t *testing.T) {
 		}
 		// no other seller was opened to it, so it stays refused, and nothing moves it
 		inbox.requireRefused(ctx, "Sum it up then.", sidecar.InferErrorTeeUnverified, private)
+		// with Privacy light off the model takes no run's call, whatever the run has read
+		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"tiers":["enterprise","not_private"]}`)
+		inbox.requireRefused(ctx, "Sum it up now?", sidecar.InferErrorModelRefused, light)
+		plans.requireRefused(ctx, "And the next plan?", sidecar.InferErrorModelRefused, light)
 		world.cutAt(ctx, 1, 3, dana)
 
-		// With Privacy light off no run goes there, one that has read nothing of hers among them.
-		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"tiers":["enterprise"]}`)
-		plans.requireRefused(ctx, "Are the plans in order?", sidecar.InferErrorModelRefused, off)
-
-		// Step 2: the admin turns Privacy light on, and the next such run's calls go, labeled.
-		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"tiers":["enterprise","light"]}`)
+		// Step 2: her network turns Privacy light on, whose models may read mail (CO-204), and the next such run's calls go,
+		// labeled.
+		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"tiers":["enterprise","light","not_private"]}`)
 		next := dana.newAgent("inbox-again", userTeeModel, sidecar.HarnessHedgeOff)
 		world.scriptTool(sidecar.HarnessToolMailList, struct{}{})
 		turn := next.requireServed(ctx, "What is in my inbox?", "One message, with directions.", userTeeRegion)
@@ -379,7 +387,6 @@ func requireUserTeeReadInbox(t testing.TB, turn *userTeeTurn, subject string) {
 
 // TEE-5, step 1's move to a seller whose custodian is named, with Any verified seller on.
 func TestE2eUserTee5AnyVerifiedSeller(t *testing.T) {
-	t.Skip("not run: no run starts at another verified seller. The device compares sellers (infer_tee_seller_run.go) by prices that it reads from each " +
-		"seller itself, and inferTeeSellerPriceReaders holds a reader of no seller's list until one is approved (QD-2130, CO-145), so any_seller moves " +
-		"nothing. And no seller's custodian is named while the custody verifier is held (DESIGN-COMPUTE §19: attest-m15-02)")
+	t.Skip("not run: no run leaves the seller its model names. The choice is built (sidecar/infer_tee_seller_run.go), and it compares only prices that " +
+		"the device read at the seller: no reader is approved (inferTeeSellerPriceReaders, QD-2130), and no seller's custodian is named while the custody verifier is held (DESIGN-COMPUTE §19: attest-m15-02, infer-m15-02)")
 }

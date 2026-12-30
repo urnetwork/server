@@ -225,9 +225,11 @@ func TestE2eUserTmpl17(t *testing.T) {
 		fetched := len(world.own.web.Requests())
 		world.calendar.expire(ctx, t, due)
 		dana.awaitSchedule(ctx, t, installed.Program, "the schedule still to wait past its due time", waits)
-		world.reports.awaitUncovered(ctx, t, installed.Schedule)
-		// the copy she changed is due the same Monday, and her words want an approval of their own (DESIGN-COMPUTE 29.10)
-		world.reports.awaitUncovered(ctx, t, hers.Schedule)
+		// so is the copy she changed, whose words want an approval of their own (DESIGN-COMPUTE 29.10), and both ends are
+		// looked at before the update's own
+		for _, schedule := range []sidecar.Id{installed.Schedule, hers.Schedule} {
+			world.reports.awaitUncovered(ctx, t, schedule)
+		}
 		if len(world.own.web.Requests()) != fetched || len(world.git.Pushes()) != counts.writes-len(world.git.Writes()) {
 			t.Fatal("a run started before the update's approval")
 		}
@@ -329,5 +331,5 @@ func TestE2eUserTmpl18(t *testing.T) {
 		tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)
 		world.closes(ctx, t, 1, slices.Concat(tmplApproved, []tmplEntry{tmplAsked, tmplAnswered}), map[string]string{"the repository": web, words: strings.TrimSpace(tmpl18Sams)})
 		qualification.finish(t)
-	})
+	}, func(_ testing.TB, world *tmplChecksWorld) { world.provides = true })
 }

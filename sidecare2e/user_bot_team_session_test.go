@@ -257,8 +257,8 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 		// her whole desktop is asked for by nobody
 		device := "--device=" + shown.DeviceId.String()
 		if said, err := askUserBot5Management(ctx, t, ur, device, "--for=30m"); err == nil || strings.Contains(said, "(approval ") ||
-			!strings.Contains(said, "this network's rules don't let you ask to manage device "+shown.DeviceId.String()) ||
-			!strings.Contains(said, "a teammate's own device is asked for one session at a time") {
+			!strings.Contains(said, "nothing was asked: device "+shown.DeviceId.String()+" is another person's own") ||
+			!strings.Contains(said, "you ask for one session at a time") {
 			t.Fatalf("Ben asked for all of Dana's desktop: %v\n%s", err, said)
 		}
 		// Dana's harness is her own under the first document, whatever she shows
@@ -340,7 +340,7 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 				t.Fatalf("a look at one session let Ben attach to %s", name)
 			}
 		}
-		if said, err := askUserBot5Management(ctx, t, ur, device, "--for=30m"); err == nil || !strings.Contains(said, "a teammate's own device is asked for one session at a time") {
+		if said, err := askUserBot5Management(ctx, t, ur, device, "--for=30m"); err == nil || !strings.Contains(said, "you ask for one session at a time") {
 			t.Fatalf("with one session given Ben asked for all of Dana's desktop: %v\n%s", err, said)
 		}
 

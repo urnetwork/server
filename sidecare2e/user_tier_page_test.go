@@ -228,7 +228,8 @@ type tierPage struct {
 }
 
 // Opens the products page in a window of the given size and waits until its
-// stack is laid out in its own fonts.
+// stack is laid out in its own fonts and its read of the plans has ended: the
+// page holds each price's place until the API answers.
 func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage {
 	t := self.t
 	t.Helper()
@@ -263,7 +264,7 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 		await document.fonts.ready;
 	})()`, nil)
 	page.evaluate(tierProductsScript, nil)
-	page.evaluate(`tierPage.until(() => document.querySelector("[data-stage]").style.minHeight && document.querySelector("[data-leader], [data-mring]")).then(() => tierPage.frames(10))`, nil)
+	page.evaluate(`tierPage.until(() => document.querySelector("[data-stage]").style.minHeight && document.querySelector("[data-leader], [data-mring]")).then(() => tierPage.until(tierPage.settled)).then(() => tierPage.frames(10))`, nil)
 	return page
 }
 

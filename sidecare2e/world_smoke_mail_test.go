@@ -21,6 +21,7 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -85,6 +86,34 @@ type worldSmokeMailbox struct {
 	Reader    *sidecart3.T3Device
 	Mail      *sidecar.MailClient
 	MailboxId sidecar.Id
+}
+
+// Delivers a plain message from the internet to the mailbox's address, and waits until its reader lists it.
+func (self *worldSmokeMailbox) receive(ctx context.Context, t testing.TB, world *World, sender string, subject string, body string) *WorldMailMessage {
+	t.Helper()
+	settings := defaultWorldSmokeMailSettings().Mail
+	_, domain, _ := strings.Cut(self.Address, "@")
+	_, senderDomain, _ := strings.Cut(sender, "@")
+	receiver := self.Network.Clients[len(self.Network.Clients)-1]
+	key, err := receiver.Sidecar().TlsDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki := key.SpkiSha256()
+	dns, err := world.AwaitMailDns(ctx, domain, [][]byte{spki[:]}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageId := fmt.Sprintf("%x@%s", sha256.Sum256([]byte(subject)), senderDomain)
+	if err := world.AwaitMailDelivery(ctx, &WorldMailDelivery{Dns: dns, From: sender, To: []string{self.Address},
+		Message: worldMailMessageBytes(sender, self.Address, subject, messageId, body)}, settings); err != nil {
+		world.FailProgress(t, "the delivery of "+subject, err, nil)
+	}
+	message, err := world.AwaitMailMessage(ctx, self.Reader, self.Mail, subject, nil, settings)
+	if err != nil {
+		world.FailProgress(t, self.Network.Name+"'s mailbox", err, nil)
+	}
+	return message
 }
 
 // The ACL document of grants, each a JSON grant object.

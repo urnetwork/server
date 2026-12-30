@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The model that reads new mail for spam (DESIGN 15.9), for the cases whose person picks one: a device's own engine
-// process, as a desktop runs it, over this test binary as its confined helper, and the app's page where they pick.
+// process, as a desktop runs it, over this test binary as its confined helper, and the app's page where they pick. The
+// model that a phone's app downloads is user_mail_spam_model_test.go's.
 
 package sidecare2e
 
@@ -29,7 +30,7 @@ const (
 	// What the device's model takes for spam: a message that holds it.
 	userSpamModelWord = "lucky draw"
 	// The name a verdict of it keeps: the catalog's, without an effort.
-	userSpamModelName = "local-" + computetest.ScriptedModelDefault
+	userSpamDeskModelName = "local-" + computetest.ScriptedModelDefault
 	// What a question ends with, after the message.
 	userSpamModelAsks = "\nIs this email spam? Answer yes or no."
 )
@@ -191,15 +192,15 @@ func TestUserSpamModelFixture(t *testing.T) {
 }
 
 // The page where the person picks what looks for spam, in one of their apps.
-type userSpamPage struct {
+type userSpamChoicePage struct {
 	*sdk.SidecarMailSpamViewController
 	device string
 }
 
 // Opens the page Spam of app, the one on device, for the person whom api signs in.
-func openUserSpamPage(t testing.TB, app *sdk.Sidecar, api *sdk.Api, device string) *userSpamPage {
+func openUserSpamChoicePage(t testing.TB, app *sdk.Sidecar, api *sdk.Api, device string) *userSpamChoicePage {
 	t.Helper()
-	self := &userSpamPage{SidecarMailSpamViewController: app.OpenMailSpamViewController(api), device: device}
+	self := &userSpamChoicePage{SidecarMailSpamViewController: app.OpenMailSpamViewController(api), device: device}
 	t.Cleanup(self.Close)
 	// the app starts each page that it shows
 	self.Start()
@@ -208,7 +209,7 @@ func openUserSpamPage(t testing.TB, app *sdk.Sidecar, api *sdk.Api, device strin
 
 // Waits until the page shows what holds says. A phone that was let in a moment ago has no key of its mail yet: the page says that
 // it couldn't be read, and the person taps Retry.
-func (self *userSpamPage) await(ctx context.Context, t testing.TB, what string, holds func(shown *sdk.SidecarMailSpamSnapshot) bool) *sdk.SidecarMailSpamSnapshot {
+func (self *userSpamChoicePage) await(ctx context.Context, t testing.TB, what string, holds func(shown *sdk.SidecarMailSpamSnapshot) bool) *sdk.SidecarMailSpamSnapshot {
 	t.Helper()
 	var shown *sdk.SidecarMailSpamSnapshot
 	defer func() {
@@ -227,7 +228,7 @@ func (self *userSpamPage) await(ctx context.Context, t testing.TB, what string, 
 }
 
 // The person picks id, "" for the filter alone, and the page says that it is what looks for spam now.
-func (self *userSpamPage) pick(ctx context.Context, t testing.TB, id string) *sdk.SidecarMailSpamSnapshot {
+func (self *userSpamChoicePage) pick(ctx context.Context, t testing.TB, id string) *sdk.SidecarMailSpamSnapshot {
 	t.Helper()
 	self.await(ctx, t, "that "+id+" can be picked", func(shown *sdk.SidecarMailSpamSnapshot) bool {
 		choice := userSpamChoiceOf(shown, id)

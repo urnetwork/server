@@ -697,6 +697,8 @@ func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, clos
 
 	closeChannel()
 	claude.prompt(t, userBot6Text)
+	// the prompt's hook leaves within its 300 ms, and the laptop offers the session on its other path once it is through
+	desk.phone.awaitBusy(t, ctx, userBot6Channel)
 	run := desk.send(t, ctx, userBot6Channel, "list the tests")
 	desk.hand(t, ctx, claude, run, "list the tests")
 	desk.result(t, ctx, claude, run)

@@ -68,6 +68,23 @@ func TestDnsEdgeScopeWildcardForScopedShare(t *testing.T) {
 	}
 }
 
+// With sharing off, a verified network's wildcard and its scopes' stand for the computers that may serve assistants,
+// whose host no grant names; the apex stays the grants'. Unverified, or with a state read in part, nothing stands.
+func TestDnsEdgeWildcardForTheComputersThatServeAssistants(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	published := &DnsEdgePublished{AssistantsAllowed: true, ScopeLabels: []string{"design", "eng"}}
+	got := dnsEdgeVerifiedZoneGrants(published, now, nil, true)
+	if !got.Network.Wildcard || got.Network.Apex || !got.ScopeWildcards["design"] || !got.ScopeWildcards["eng"] || len(got.ScopeWildcards) != 2 {
+		t.Fatal(got)
+	}
+	if got := dnsEdgeVerifiedZoneGrants(published, now, nil, false); got.Network.Wildcard || got.ScopeWildcards["design"] {
+		t.Fatal(got)
+	}
+	if DnsEdgePublishedOf(nil, nil, now).AssistantsAllowed || DnsEdgePublishedOf(nil, &sidecar.ConfigState{}, now).AssistantsAllowed {
+		t.Fatal("a state that was not read lets computers serve")
+	}
+}
+
 // Neither missing policy nor missing verification implies sharing.
 func TestDnsEdgeUnverifiedZoneStaysEmpty(t *testing.T) {
 	published := &DnsEdgePublished{ProgramSharesAllowed: true, ScopeLabels: []string{"design"}}

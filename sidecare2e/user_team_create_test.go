@@ -172,13 +172,15 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			joinUserTeam1Phone(ctx, t, world, team, joined, invitation, admit)
 			return joined
 		}
-		onLaptop := func(number string, sidecarId sidecar.Id) {
-			approveUserTeam1OnLaptop(ctx, t, world, ana, number, sidecarId)
+		onLaptop := func(invitation *WorldTeamInvite) func(string, sidecar.Id) {
+			return func(number string, sidecarId sidecar.Id) {
+				approveUserTeam1OnLaptop(ctx, t, world, ana, number, sidecarId, invitation.Role)
+			}
 		}
-		benApp := join(benPerson, benInvite, onLaptop)
+		benApp := join(benPerson, benInvite, onLaptop(benInvite))
 		defer benApp.close()
 		ben, benPhone, benConfig := benApp.member, benApp.phone, benApp.config
-		cleoApp := join(cleoPerson, cleoInvite, onLaptop)
+		cleoApp := join(cleoPerson, cleoInvite, onLaptop(cleoInvite))
 		defer cleoApp.close()
 		cleo, cleoPhone, cleoConfig := cleoApp.member, cleoApp.phone, cleoApp.config
 		admin, err := ana.Sidecar().ChangeMemberRole(ctx, &sidecar.MemberRoleArgs{
@@ -317,12 +319,11 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 
 		stock.checkEvs(ctx, t, world, userTeam1RotationRead, anaEvs.Repo(repoId), rotationPath, rotationBody, rotation, anaCore.Identity().SidecarId)
 
-		// The returning member's link is Ben's, made on his phone, which then asks him, or Ana's laptop's.
-		admitReturn := onLaptop
+		// The returning member's link is Ben's, made on his phone, which then asks him.
 		returnInvite := askUserTeam1Invite(t, benPhone.app, cleoPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		rememberDelivery(returnInvite)
-		admitReturn = func(number string, _ sidecar.Id) {
-			approveUserTeam1InTheApp(ctx, t, closing, benApp.Name, benPhone.app, number)
+		admitReturn := func(number string, _ sidecar.Id) {
+			approveUserTeam1InTheApp(ctx, t, closing, benApp.Name, benPhone.app, number, returnInvite.Role)
 		}
 		if returnInvite.InviteId == cleoInvite.InviteId {
 			t.Fatal("the returning member did not receive a fresh invitation")
@@ -784,14 +785,15 @@ func issueUserTeam1Invite(ctx context.Context, t testing.TB, world *World, team 
 	return keepUserTeam1Invite(t, person, role, link)
 }
 
-// Ana's yes on the laptop that made the link, once it asks her about the new phone by the number that phone shows.
-func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device, number string, sidecarId sidecar.Id) {
+// Ana's yes on the laptop that made the link, once it asks her about the new phone by the number that phone shows and
+// says the role she invited to.
+func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device, number string, sidecarId sidecar.Id, invited bridge.MemberRole) {
 	t.Helper()
-	decideUserTeam1OnLaptop(ctx, t, world, laptop, number, sidecarId, nil)
+	decideUserTeam1OnLaptop(ctx, t, world, laptop, number, sidecarId, invited, nil)
 }
 
 // approveUserTeam1OnLaptop where the laptop then says told.
-func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device, number string, sidecarId sidecar.Id, told error) {
+func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device, number string, sidecarId sidecar.Id, invited bridge.MemberRole, told error) {
 	t.Helper()
 	var item *sidecar.SidecarApprovalItem
 	started, unasked := time.Now(), ""
@@ -815,8 +817,9 @@ func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, la
 		}
 		return item != nil, nil
 	})
-	if item.SafetyNumber != number || item.Invite == nil || item.Invite.AdmitRole != bridge.MemberRole_MEMBER_ROLE_MEMBER {
-		t.Fatalf("the laptop asks about the number %q joining as %+v, and the phone shows %q", item.SafetyNumber, item.Invite, number)
+	// an Admin's membership is signed as a member's first, and the AdminSet makes the Admin
+	if item.SafetyNumber != number || item.Invite == nil || item.Invite.Role != invited || item.Invite.AdmitRole != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+		t.Fatalf("the laptop asks about the number %q joining as %+v, and the phone shows %q, invited as %s", item.SafetyNumber, item.Invite, number, invited)
 	}
 	if err := laptop.Sidecar().DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
 		t.Fatalf("Ana lets the invited phone in: %v, want %v", err, told)

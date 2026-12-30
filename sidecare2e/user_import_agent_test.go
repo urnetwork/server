@@ -332,9 +332,9 @@ func TestE2eUserImp8(t *testing.T) {
 		room.requireRefused(ctx, t)
 		requireNotDelivered(ctx, t, laptop, "planner", automatic)
 
-		// the question reaches the import's own agent too, driven headless as its enclave's Harness does: it starts no turn by
-		// itself, since only its person's word does (DESIGN-COMPUTE 20.7), and goes to the harness with the next thing Dana
-		// types there, between the markers of untrusted data. What the import answers in its conversation asks nobody
+		// the question reaches the import's own agent too, driven headless as its enclave's Harness does: no other agent's
+		// message starts a turn (owner decision 1477), so it goes in with the one Dana's own words start, between the markers
+		// of untrusted data, and what the import answers in its conversation asks nobody
 		world.applyEgress(ctx, t, room)
 		driven := room.drive(ctx, t, computetest.FakePackStack)
 		if name := driven.Agent().Name; string(name) != computetest.FakePackStack {
@@ -343,8 +343,15 @@ func TestE2eUserImp8(t *testing.T) {
 		runId := driven.Agent().Run
 		world.awaitImportAgent(ctx, t, laptop, room, computetest.FakePackStack)
 		delivered := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		written, err := laptop.Send(ctx, &sidecar.AgentSendArgs{Person: true, To: computetest.FakePackStack, Body: userImportDrivenWritten})
+		if err != nil {
+			t.Fatalf("Dana writes to her import: %v", err)
+		}
+		if repo := hex.EncodeToString(written.RepoId[:]); repo != delivered.Repo {
+			t.Fatalf("Dana's words went to the repo %s, and the planner's to %s", repo, delivered.Repo)
+		}
 		room.noticesChange(t, delivered.Repo)
-		typed := world.typesUntil(ctx, t, room, driven, userImportDrivenTyped, userImportDrivenReply)
+		world.requireHistory(ctx, t, runId, userImportDrivenReply)
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Errorf("the import's answer in its own conversation left %d cards", len(pending))
 		}
@@ -355,30 +362,21 @@ func TestE2eUserImp8(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the import's harness did not end")
 		}
-		// each turn is of a thing Dana typed, and the question came with one of them
-		kept, questions := room.drivenKept(t), []string{}
-		for _, message := range kept.Messages {
-			question, isTyped := strings.CutPrefix(message, userImportDrivenTyped)
-			if !isTyped {
-				t.Fatalf("a turn of the import began with something that Dana didn't type: %q", message)
-			}
-			if question != "" {
-				questions = append(questions, question)
-			}
+		kept := room.drivenKept(t)
+		if len(kept.Messages) != 1 || strings.Count(kept.Messages[0], userImportDrivenAsked) != 1 || strings.Count(kept.Messages[0], userImportDrivenWritten) != 1 {
+			t.Fatalf("the import's harness was sent %q", kept.Messages)
 		}
-		if len(kept.Messages) != typed || len(questions) != 1 || strings.Count(questions[0], userImportDrivenAsked) != 1 {
-			t.Fatalf("Dana typed %d messages, and the import's harness was sent %q", typed, kept.Messages)
+		before, after, _ := strings.Cut(kept.Messages[0], userImportDrivenAsked)
+		// Dana's own words stand before it, between markers of their own
+		if strings.LastIndex(before, sidecar.HarnessUntrustedBegin) <= strings.LastIndex(before, sidecar.HarnessUntrustedEnd) ||
+			!strings.Contains(before, userImportDrivenWritten) || !strings.Contains(after, sidecar.HarnessUntrustedEnd) {
+			t.Errorf("the planner's question reached the import's harness outside the markers of untrusted data: %q", kept.Messages[0])
 		}
-		before, after, _ := strings.Cut(questions[0], userImportDrivenAsked)
-		if !strings.Contains(before, sidecar.HarnessUntrustedBegin) || strings.Contains(before, sidecar.HarnessUntrustedEnd) ||
-			!strings.Contains(after, sidecar.HarnessUntrustedEnd) {
-			t.Errorf("the planner's question reached the import's harness outside the markers of untrusted data: %q", questions[0])
-		}
-		closing.Plant(closing.currentCapture(), "message Dana typed", userImportDrivenTyped)
 		closing.Plant(closing.currentCapture(), "a question to the import", userImportDrivenAsked)
+		closing.Plant(closing.currentCapture(), "Dana's words to the import", userImportDrivenWritten)
 		closing.Plant(closing.currentCapture(), "the import's answer", userImportDrivenReply)
 		closing.Screens().Showed("phone", "the import's history", world.historyText(ctx, t, runId))
-		closing.Screens().Says("phone", "the import's history", userImportDrivenTyped, userImportDrivenAsked, userImportDrivenReply)
+		closing.Screens().Says("phone", "the import's history", userImportDrivenWritten, userImportDrivenAsked, userImportDrivenReply)
 		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})
@@ -417,34 +415,6 @@ func (self *userImportRoom) noticesChange(t testing.TB, repo string) {
 		t.Fatalf("the room's device begins to read what it follows: %v", err)
 	}
 	client.ReceiveResync(repoId, 0)
-}
-
-// Dana types text to the import in its conversation, again after each turn until her phone reads answer in the import's
-// history, since her word brings along what its enclave has read of its inbox by then. Answers how often she typed it.
-func (self *userImportRoomWorld) typesUntil(ctx context.Context, t testing.TB, room *userImportRoom, driven sidecar.ProgramImportDriven, text string, answer string) int {
-	t.Helper()
-	harness, err := room.room.guest.Sidecar().Harness()
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent, found := harness.Agent(driven.Agent().Id)
-	if !found {
-		t.Fatal("the import's own agent is none of its enclave's Harness")
-	}
-	typed, runId := 0, driven.Agent().Run
-	awaitPassiveVaultEveryT3(t, ctx, 30*time.Second, time.Second, "the import to answer "+answer+" to Dana", func(step context.Context) (bool, error) {
-		if err := agent.Prompt(ctx, text, nil); err != nil {
-			return false, err
-		}
-		typed++
-		if err := agent.WaitForIdle(step); err != nil {
-			return false, err
-		}
-		// the phone has nothing of the run until the enclave's first write of it reached the vault
-		view, err := self.phoneRecord.SessionReader().Open(step, self.vaultId, runId)
-		return err == nil && strings.Contains(sessionRunText(view), answer), step.Err()
-	})
-	return typed
 }
 
 // How many agents Dana's agents repo has, as her desk reads it.

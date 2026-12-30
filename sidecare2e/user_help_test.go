@@ -231,8 +231,7 @@ func TestE2eUserHelp1(t *testing.T) {
 		defer listening.Close()
 		watched := desk.watchTerminal(ctx, t)
 		buildEntry, notesEntry, enclaveEntry := build.Entry, released["reader"].Entry, released[safeEnclaveAgent].Entry
-		calls := len(desk.model.Calls())
-		seqs := map[string]uint32{}
+		seqs, calls := map[string]uint32{}, len(desk.model.Calls())
 		for _, entry := range []string{samEntry, notesEntry, enclaveEntry} {
 			answer, err := desk.human.Reply(ctx, entry, userHelpReply)
 			if err != nil {
@@ -241,16 +240,10 @@ func TestE2eUserHelp1(t *testing.T) {
 			seqs[entry] = uint32(answer.Seq)
 			desk.awaitHint(ctx, t, phone.Core().Identity().ClientId, entry, seqs[entry])
 		}
-		agents := userBotAgentsClient(t, desk.laptop)
-		help1Await(ctx, t, "support's notice in the inbox of the agent whose notes these were", func() (bool, error) {
-			untaken, err := agents.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: "reader"})
-			return len(untaken) == 1 && untaken[0].Message.Support != nil && untaken[0].Message.Support.Entry == notesEntry, err
-		})
-		if woken := len(desk.model.Calls()) - calls; woken != 0 {
-			t.Fatalf("support's answers started %d requests of idle agents, whose person asked for none", woken)
-		}
-		results = reader.work(ctx, t, "Did support say anything about my notes?",
-			safeUserTurn("say anything about my notes", "r-list", "support_list", map[string]any{}), safeDeskSay("r-list", "Support answered."))
+		// the agent whose notes these were is told at its next turn, which Sam begins
+		desk.holdsNotices(ctx, t, 1, calls)
+		results = reader.work(ctx, t, "Did support answer about my notes?",
+			safeUserTurn("support item "+notesEntry+": ", "r-list", "support_list", map[string]any{}), safeDeskSay("r-list", "Support answered."))
 		if stubs := reader.ran(t, results, "r-list").Text; !strings.Contains(stubs, notesEntry) || strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) {
 			t.Fatalf("the agent whose notes these were lists %q once support answered", stubs)
 		}
@@ -263,47 +256,59 @@ func TestE2eUserHelp1(t *testing.T) {
 			t.Fatalf("the enclave's agent finds %d notices, the first %+v", len(notices), notice.Message.Message)
 		}
 
-		// what support does to its item waits for the idle agent's next turn and starts none (DESIGN-COMPUTE 20.7, 28.9).
-		// Past an hour's messages from support the next stays in the inbox, and the agent's status says so.
+		// the laptop's idle agent spends nothing on a reply: it is told at the next turn Sam begins, and stays clean until it
+		// reads one (DESIGN-COMPUTE 28.9)
 		calls = len(desk.model.Calls())
 		answered, err := desk.human.Reply(ctx, buildEntry, userHelpReply)
 		if err != nil {
 			t.Fatal(err)
 		}
-		repaired, err := desk.human.MarkFixed(ctx, buildEntry, fixedIn, fixedText)
-		if err != nil {
-			t.Fatal(err)
-		}
-		last, err := desk.human.Reply(ctx, buildEntry, userHelpReplies[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		help1Await(ctx, t, "the agent's status to say its messages wait", func() (bool, error) {
-			status, err := agents.Status(ctx, "builder")
-			return err == nil && status.Status != nil && strings.Contains(status.Status.Activity, "too many messages from one sender"), nil
-		})
-		if woken := len(desk.model.Calls()) - calls; woken != 0 {
-			t.Fatalf("support's answers started %d requests of an idle agent, whose person asked for none", woken)
-		}
-
-		// at Sam's next word the agent hears of each once, and stays clean until it reads one
-		results = builder.work(ctx, t, "What became of the build you reported?",
+		desk.holdsNotices(ctx, t, 1, calls)
+		results = builder.work(ctx, t, "Did support answer about the build?",
 			safeUserTurn("support item "+buildEntry+": ", "b-list", "support_list", map[string]any{}), safeDeskSay("b-list", "Support answered."))
-		if notices, want := help1NoticesBefore(t, desk.model, "b-list"), []string{
-			"support item " + buildEntry + ": note, status received", "support item " + buildEntry + ": status, status fixed",
-		}; !slices.Equal(notices, want) {
+		if notices, want := help1NoticesBefore(t, desk.model, "b-list"), []string{"support item " + buildEntry + ": note, status received"}; !slices.Equal(notices, want) {
 			t.Fatalf("the agent's next request told it %q of support, want %q", notices, want)
 		}
 		if stubs := builder.ran(t, results, "b-list").Text; !strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) ||
 			strings.Contains(stubs, samEntry) || builder.harness.Run().Tainted() {
-			t.Fatalf("support's notices and a list told the agent %q and left its run tainted %t", stubs, builder.harness.Run().Tainted())
+			t.Fatalf("a notice and a list told the agent %q and left its run tainted %t", stubs, builder.harness.Run().Tainted())
 		}
-		results = builder.work(ctx, t, "Read me what support wrote.",
-			safeUserTurn("Read me what support wrote", "b-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("b-read", "It is repaired."))
+		builder.idle(ctx, t)
+		calls = len(desk.model.Calls())
+		repaired, err := desk.human.MarkFixed(ctx, buildEntry, fixedIn, fixedText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desk.holdsNotices(ctx, t, 1, calls)
+		results = builder.work(ctx, t, "Read what support says of the build.",
+			safeUserTurn("support item "+buildEntry+": ", "b-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("b-read", "It is repaired."))
+		if notices, want := help1NoticesBefore(t, desk.model, "b-read"), []string{
+			"support item " + buildEntry + ": note, status received", "support item " + buildEntry + ": status, status fixed",
+		}; !slices.Equal(notices, want) {
+			t.Fatalf("the agent's requests told it %q of support, want %q", notices, want)
+		}
 		if read := builder.ran(t, results, "b-read").Text; !strings.Contains(read, userHelpReply) || !strings.Contains(read, fixedText) ||
 			!slices.Contains(builder.harness.Run().TaintReasons(), sidecar.RunTaintUntrustedData) {
 			t.Fatalf("the agent read %q with its run tainted by %v", read, builder.harness.Run().TaintReasons())
 		}
+
+		// past what an hour holds of support's since Sam last wrote, the next reply waits, and the agent's status says so
+		builder.idle(ctx, t)
+		calls = len(desk.model.Calls())
+		later := []uint32{}
+		for _, reply := range userHelpReplies {
+			answer, err := desk.human.Reply(ctx, buildEntry, reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			later = append(later, uint32(answer.Seq))
+		}
+		agents := userBotAgentsClient(t, desk.laptop)
+		help1Await(ctx, t, "the agent's status to say its messages wait", func() (bool, error) {
+			status, err := agents.Status(ctx, "builder")
+			return err == nil && status.Status != nil && strings.Contains(status.Status.Activity, "too many messages from one sender"), nil
+		})
+		desk.holdsNotices(ctx, t, help1WakeMaxCount, calls)
 
 		// each reply told the phone once, by its place and state alone
 		told := map[string]int{}
@@ -315,12 +320,12 @@ func TestE2eUserHelp1(t *testing.T) {
 					if err := json.Unmarshal([]byte(line), notification); err != nil {
 						return false, err
 					}
-					if strings.Contains(line, userHelpReply) || strings.Contains(line, fixedText) || strings.Contains(line, userHelpReplies[0]) || strings.Contains(line, help1Author) {
+					if strings.Contains(line, userHelpReply) || strings.Contains(line, fixedText) || strings.Contains(line, userHelpReplies[0]) || strings.Contains(line, userHelpReplies[1]) || strings.Contains(line, help1Author) {
 						return false, fmt.Errorf("the phone's notification carries the reply: %s", line)
 					}
 					told[fmt.Sprintf("%s/%d", notification.Entry, notification.Seq)] += 1
 				default:
-					return 6 <= len(told), nil
+					return 5+len(later) <= len(told), nil
 				}
 			}
 		})
@@ -329,19 +334,23 @@ func TestE2eUserHelp1(t *testing.T) {
 				t.Fatalf("the phone was told %d times of %s", count, place)
 			}
 		}
-		if len(told) != 6 {
+		if len(told) != 5+len(later) {
 			t.Fatalf("the phone was told of %v", told)
 		}
-		watched([]string{
+		lines := []string{
 			fmt.Sprintf("#%s %d note received", samEntry, seqs[samEntry]), fmt.Sprintf("#%s %d note received", buildEntry, answered.Seq),
-			fmt.Sprintf("#%s %d status fixed in %s", buildEntry, repaired.Seq, fixedIn), fmt.Sprintf("#%s %d note fixed in %s", buildEntry, last.Seq, fixedIn),
-		})
+			fmt.Sprintf("#%s %d status fixed in %s", buildEntry, repaired.Seq, fixedIn),
+		}
+		for _, seq := range later {
+			lines = append(lines, fmt.Sprintf("#%s %d note fixed in %s", buildEntry, seq, fixedIn))
+		}
+		watched(lines)
 
 		// one conversation on each device of Sam's, each message under its sender's name
 		want := map[string][]string{
 			samEntry: {"you: " + userHelpPersonText, "you: " + offlineText, help1HarnessAgent + ": " + userHelpMcpText, "reply of support: " + userHelpReply},
 			buildEntry: {"builder: " + userHelpBuildText, "reply of support: " + userHelpReply, "reply of support: " + fixedText,
-				"reply of support: " + userHelpReplies[0]},
+				"reply of support: " + userHelpReplies[0], "reply of support: " + userHelpReplies[1], "reply of support: " + userHelpReplies[2]},
 			file.Entry:   {"builder: " + userHelpFileText},
 			notesEntry:   {"reader: " + notesText, "reply of support: " + userHelpReply},
 			enclaveEntry: {safeEnclaveAgent + ": " + enclaveText, "reply of support: " + userHelpReply},
@@ -431,6 +440,13 @@ func awaitUserHelp(t testing.TB, ctx context.Context, phase string, ready func()
 
 func userHelpPolicy(t testing.TB) (*sidecar.ComputePolicyStore, *sidecar.ComputeDisclosureRegistry) {
 	t.Helper()
+	device, registry := userHelpPolicyDevice(t)
+	return device.Store, registry
+}
+
+// The same with the policy's gate, for a case that gives one of its devices the policy.
+func userHelpPolicyDevice(t testing.TB) (*computetest.FakePolicyDevice, *sidecar.ComputeDisclosureRegistry) {
+	t.Helper()
 	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "user-help", Clock: sidecar.RealClock{}})
 	if err != nil {
 		t.Fatal(err)
@@ -460,7 +476,7 @@ func userHelpPolicy(t testing.TB) (*sidecar.ComputePolicyStore, *sidecar.Compute
 	if err != nil {
 		t.Fatal(err)
 	}
-	return device.Store, registry
+	return device, registry
 }
 
 func userHelpDisclosure(t testing.TB, device *sidecart3.T3Device, registry *sidecar.ComputeDisclosureRegistry) (*sidecar.ComputeDisclosureAcks, *sidecar.ComputeDisclosureCheck) {

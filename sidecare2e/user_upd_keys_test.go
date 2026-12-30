@@ -76,6 +76,14 @@ func TestE2eUserUpd7(t *testing.T) {
 		daemon, installed := updService(on, "", "pid"), userOffFiles(tb, on, "/usr/local", nil)
 		asked := len(kit.Site.Requests())
 
+		// no request since index names her or her computer
+		anonymous := func(index int) {
+			tb.Helper()
+			if err := kit.Site.CheckAnonymous(index, "dana", on.Binding.SidecarId.String()); err != nil {
+				tb.Error(err)
+			}
+		}
+
 		// refused, by both of ur update's forms, before anything the release holds is fetched, run or kept
 		refused := func(what string, release *computetest.FakeRelease, words string) {
 			tb.Helper()
@@ -159,6 +167,34 @@ func TestE2eUserUpd7(t *testing.T) {
 		// 1. the spare Ed25519 key and today's ML-DSA-87 key
 		taken("the spare Ed25519 key and today's ML-DSA-87 key", mixed, updRelease2)
 
+		// also: install.sh pins today's Ed25519 key alone
+		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})
+		before, curled := releaseKitInstalled(t, fresh.FakeReleaseComputer), len(kit.Site.Requests())
+		anonymous(asked)
+		words := fresh.Do(ctx, tb, 1, "/bin/sh", "-c", "curl -fsSL "+computetest.FakeReleaseScriptUrl+"/install.sh | sh")
+		updSays(tb, "install.sh", words, "install.sh: refused: ur "+updRelease3+"'s SHA256SUMS.sshsig does not verify against the pinned release key\n", "install.sh: nothing was installed\n")
+		userDocShowed(fresh, "install.sh with the spare's release", words, "does not verify against the pinned release key")
+		if changes := userOffChanges(before, releaseKitInstalled(t, fresh.FakeReleaseComputer)); len(changes) != 0 || len(fresh.RootSteps()) != 0 {
+			tb.Errorf("install.sh changed %q, and sudo ran %q", changes, fresh.RootSteps())
+		}
+		// her own curl fetched the script, and in it the statement, the sums and the signature it refused, each by the way
+		// GitHub sends it: it says its own name, and ur asked for nothing meanwhile
+		read := kit.Site.RequestsSince(curled)
+		addresses, want := []string{}, []string{computetest.FakeReleaseScriptUrl + "/install.sh", computetest.FakeReleaseLatestUrl}
+		for _, name := range []string{"ur-release.json", "SHA256SUMS", "SHA256SUMS.sshsig"} {
+			want = append(want, computetest.FakeReleaseArtifactUrl+"/v"+mixed.Version+"/"+name, computetest.FakeReleaseObjectUrl+"/v"+mixed.Version+"/"+name)
+		}
+		for _, request := range read {
+			addresses = append(addresses, request.Address())
+		}
+		if !slices.Equal(addresses, want) {
+			tb.Errorf("install.sh read %q, want %q", addresses, want)
+		}
+		if err := computetest.CheckFakeReleaseCurl(read, "dana"); err != nil {
+			tb.Error(err)
+		}
+		releaseKitDiscard(t, fresh.FakeReleaseComputer)
+
 		// 2. both spares
 		taken("both spares", spares, updRelease3)
 
@@ -169,27 +205,12 @@ func TestE2eUserUpd7(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		// what ur read, before curl's requests, whose name is its own
-		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
-			tb.Error(err)
-		}
-
-		// also: install.sh pins today's Ed25519 key alone
-		kit.promote(t, mixed)
-		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})
-		before := releaseKitInstalled(t, fresh.FakeReleaseComputer)
-		words := fresh.Do(ctx, tb, 1, "/bin/sh", "-c", "curl -fsSL "+computetest.FakeReleaseScriptUrl+"/install.sh | sh")
-		updSays(tb, "install.sh", words, "install.sh: refused: ur "+updRelease3+"'s SHA256SUMS.sshsig does not verify against the pinned release key\n", "install.sh: nothing was installed\n")
-		userDocShowed(fresh, "install.sh with the spare's release", words, "does not verify against the pinned release key")
-		if changes := userOffChanges(before, releaseKitInstalled(t, fresh.FakeReleaseComputer)); len(changes) != 0 || len(fresh.RootSteps()) != 0 {
-			tb.Errorf("install.sh changed %q, and sudo ran %q", changes, fresh.RootSteps())
-		}
-		releaseKitDiscard(t, fresh.FakeReleaseComputer)
 		for _, request := range kit.Site.RequestsSince(asked) {
 			if strings.Contains(request.Path, "/release-key.") {
 				tb.Errorf("somebody read a published key: %s", request.Address())
 			}
 		}
+		anonymous(curled + len(read))
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
 	})

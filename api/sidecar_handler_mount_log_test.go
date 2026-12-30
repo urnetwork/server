@@ -55,6 +55,18 @@ func TestComputeApiLogsAFailureWithNothingOfThePayer(t *testing.T) {
 	if len(logged) != 1 {
 		t.Errorf("a refusal of the caller's own is logged: %q", logged[1:])
 	}
+
+	// a call that ran out of the time this server gives it is logged, a read's too
+	late, end := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer end()
+	for i, method := range []string{http.MethodPost, http.MethodGet} {
+		logged = nil
+		computeApiNoteFailure(late, &handler.ComputeApiRoute{Method: method, Path: "/compute/balance"}, caller,
+			&handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: late.Err()}, time.Second)
+		if len(logged) != 1 || !strings.Contains(logged[0], method+" /compute/balance failed: "+context.DeadlineExceeded.Error()) {
+			t.Errorf("call %d, %s, that ran out of its time left %q", i, method, logged)
+		}
+	}
 }
 
 // A purchase whose caller went away before the answer came leaves a line with how long they waited and what it was at: the

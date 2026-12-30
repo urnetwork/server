@@ -107,8 +107,10 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 	settings.ConfigureWorld = func(world *WorldSettings) {
 		closing.join(world)
 		if args.remote {
-			// the desk's clock moves by days, so a device needs api's own time for its next proof (QD-757)
+			// the desk's clock moves by days, so a device needs api's own time for its next proof (QD-757), and evs's for a
+			// push: what the desk writes of a new day, its inventory among it, would wait those days out else
 			world.T3.Sidecar.DeviceClock, world.T3.Sidecar.DateAnswers = dana.days, true
+			world.T3.Sidecar.EvsClock = sidecar.RealClock{}
 		}
 	}
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod {
@@ -804,7 +806,7 @@ func (self *userScrubListDana) harnessRefused(ctx context.Context, t testing.TB,
 			t.Fatalf("record the harness's process: %v", err)
 		}
 	}, append([]userHumanPrompt{{prompt: "ready", answer: "go"}}, answers...)...)
-	if err != nil || userPersonOnlyRefusals(output) == 0 || strings.Contains(output, "ur ended 0") {
+	if err != nil || userPersonOnlyRefusals(output) != 1 || strings.Contains(output, "ur ended 0") {
 		t.Errorf("ur %s in a harness answered %v: %s", strings.Join(args, " "), err, output)
 	}
 }

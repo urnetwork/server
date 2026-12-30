@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"runtime"
@@ -31,6 +32,8 @@ const (
 	// After how many looks the steps of those looks are named while the test goes on, and how many of them: a test that is
 	// ended from outside never comes to name them all.
 	tmplTurnLookCount, tmplTurnStepCount = 60, 8
+	// How many of the heap's holders each line on its memory names.
+	tmplHeapHolderCount = 12
 	// How much more the container has to hold for another line of who holds it.
 	tmplMemoryStepByteCount = 512 * 1024 * 1024
 )
@@ -53,6 +56,10 @@ func tmplContainerMemory() (int64, string) {
 	programs := map[string]int64{}
 	folders, _ := os.ReadDir("/proc")
 	for _, folder := range folders {
+		if _, err := strconv.Atoi(folder.Name()); err != nil {
+			// self and thread-self are this program once more each
+			continue
+		}
 		status := read("/proc/" + folder.Name() + "/status")
 		name, anonymous := "", int64(0)
 		for line := range strings.Lines(status) {
@@ -70,6 +77,44 @@ func tmplContainerMemory() (int64, string) {
 		parts = append(parts, fmt.Sprintf("%s %d", name, programs[name]>>10))
 	}
 	return held, strings.Join(parts, ", ")
+}
+
+// What the heap held at its last collections, in MB, by the function of ours nearest to each allocation, the largest
+// first: whether the test's own world holds it or what a person's device runs too. Garbage is not in it.
+func tmplHeapHolders() string {
+	records := []runtime.MemProfileRecord{}
+	for count, ok := runtime.MemProfile(nil, false); !ok; {
+		records = make([]runtime.MemProfileRecord, count+count/8+64)
+		if count, ok = runtime.MemProfile(records, false); ok {
+			records = records[:count]
+		}
+	}
+	held := map[string]float64{}
+	for _, record := range records {
+		if record.InUseObjects() <= 0 {
+			continue
+		}
+		name := "others"
+		for frames := runtime.CallersFrames(record.Stack()); ; {
+			frame, more := frames.Next()
+			if ours, ok := strings.CutPrefix(frame.Function, "github.com/urnetwork/"); ok {
+				name = ours
+				break
+			}
+			if !more {
+				break
+			}
+		}
+		// a sample stands for all of its size that the profile's rate passed over
+		size := float64(record.InUseBytes()) / float64(record.InUseObjects())
+		held[name] += float64(record.InUseBytes()) / (1 - math.Exp(-size/float64(runtime.MemProfileRate)))
+	}
+	names := slices.SortedFunc(maps.Keys(held), func(a, b string) int { return cmp.Compare(held[b], held[a]) })
+	parts := []string{}
+	for _, name := range names[:min(len(names), tmplHeapHolderCount)] {
+		parts = append(parts, fmt.Sprintf("%s %.0f", name, held[name]/(1<<20)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // A profile's blocks, the largest first, in text. The heap's are written the smallest first, below its head.
@@ -158,7 +203,7 @@ func watchTmplHeap(t testing.TB, in ...string) func() {
 			look()
 			if held, text := tmplContainerMemory(); containerMost+tmplMemoryStepByteCount < held {
 				containerMost = held
-				t.Logf("after %s %s, and the heap %d", time.Since(began).Round(time.Second), text, stats.HeapInuse>>20)
+				t.Logf("after %s %s, and the heap %d, of it %s", time.Since(began).Round(time.Second), text, stats.HeapInuse>>20, tmplHeapHolders())
 			}
 			if stats.HeapInuse < tmplHeapMaxByteCount {
 				continue

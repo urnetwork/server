@@ -64,6 +64,9 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 		acmeSettings.World.AclContractGate = true
 		acmeSettings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockDns}
 		acmeSettings.World.T3 = sidecart3.DefaultT3WorldSettings()
+		// the head's ledger names the device that took the share, which alone may renew its signer: a writer folds the
+		// aliases it opens
+		acmeSettings.World.T3.FollowerBridgeBodyJudge = true
 		acmeSettings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		acmeSettings.World.ProSidecarLimits["config_bases_per_min"] = 6000
 
@@ -222,6 +225,12 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 		assertUserNet4GenerationFloor(t, build.device, share.ShareId(), shareKeySha256, old, newSigner)
 		acme.Check(t)
 		globex.Check(t)
+		// the hosted run's configuration repos are on evs, which each company draws for. This world keeps its heads in
+		// memory otherwise (ItBridgeSettings.HostedConfig), so nothing crosses evs, and a line of it would be a finding
+		draws := map[string]int64{}
+		if !acme.world.Settings().FakeGkm {
+			draws[sidecar.QuotaMeterEvs] = 1
+		}
 		// the case's end but for the ledgers, which are settled once every device is closed
 		closing.expect(&caseNetwork{
 			network: acme.network.T3Network, client: acme.owner.t3.Follower().Client(), reached: true,
@@ -229,7 +238,7 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 				acme.owner.SidecarId(): "Acme's admin", acme.subnets[0].device.SidecarId(): "Acme's router",
 				build.device.SidecarId(): "Acme's build host", acme.clients[0].SidecarId(): "Acme's laptop",
 			},
-			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			draws: draws,
 			statements: []string{
 				"sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin", "sidecar_admit by Acme's admin",
 				// the build host it shares, and the way there
@@ -243,7 +252,7 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 				globex.owner.SidecarId(): "Globex's admin", globex.subnets[0].device.SidecarId(): "Globex's router",
 				globex.clients[0].SidecarId(): "Globex's first laptop", globex.clients[1].SidecarId(): "Globex's second laptop",
 			},
-			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			draws: draws,
 			// what its laptops opened over the share, whose contracts its balance pays alone
 			carried: true,
 			statements: []string{

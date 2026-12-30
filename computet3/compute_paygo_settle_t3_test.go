@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 )
 
 var (
@@ -153,10 +154,22 @@ func TestComputePaygoRefundedInvoiceSellsOnAndAChargebackDoesNot(t *testing.T) {
 		n, setup, meter := testPaygoNetworkOf(t3, false)
 		reverse := func(chargeback bool, settled int64) {
 			t.Helper()
-			for range 2 {
-				count, err := controller.ComputePaygoReverseInvoice(n.env, t3.ctx, n.settings, n.networkId, "in_returned", chargeback)
-				if err != nil || count != 1 || n.settled() != settled {
-					t.Fatalf("chargeback %t: %d blocks, settled %d, want %d: %v", chargeback, count, n.settled(), settled, err)
+			clock, err := n.env.Clock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for try := range 2 {
+				var reversal *controller.ComputePaygoReversal
+				finish := func() {}
+				server.Tx(t3.ctx, func(tx server.PgTx) {
+					var err error
+					reversal, finish, err = controller.ComputePaygoReverseInvoiceInTx(n.env, t3.ctx, core.DbTxOf(tx), n.settings, n.networkId, "in_returned", chargeback, clock.Now())
+					server.Raise(err)
+				})
+				finish()
+				// the refund takes the block, once, and whatever is told of its payment after that takes nothing more
+				if !reversal.Settled || reversal.Reversed != (try == 0 && !chargeback) || n.settled() != settled {
+					t.Fatalf("chargeback %t, told %d times: %+v, settled %d, want %d", chargeback, try+1, reversal, n.settled(), settled)
 				}
 			}
 		}

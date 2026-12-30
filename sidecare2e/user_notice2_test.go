@@ -47,9 +47,6 @@ const (
 	noticeServerFetch   = "fetch"
 	noticeLocationsTool = "providerLocations"
 
-	noticeConsentPage = "ur.io/react/src/components/OauthConsent.jsx"
-	noticeConsentKey  = "site_consent_scope_mcp_fetch"
-
 	noticePageHost = "herbarium.example"
 	noticePagePath = "/beds/lavender"
 	noticePageUrl  = "https://" + noticePageHost + noticePagePath
@@ -67,6 +64,8 @@ const (
 type noticeSurface struct {
 	path                string
 	server, reads, ends string
+	// the one string of a language file that holds the three facts; empty for a file that holds them itself
+	key string
 }
 
 // The guide to the MCP server in each of the site's languages, as it reads with its markup taken off.
@@ -109,6 +108,13 @@ var noticeGuides = []noticeSurface{
 	},
 }
 
+// The page that asks a person for the scope, the key of its words for it, and the file the words are in.
+const (
+	noticeConsentPage  = "ur.io/react/src/components/OauthConsent.jsx"
+	noticeConsentKey   = "site_consent_scope_mcp_fetch"
+	noticeConsentWords = "ur.io/react/src/i18n/app/en.json"
+)
+
 // The published files that offer the tool in words of their own, each held to the same three facts.
 var noticePublished = []noticeSurface{
 	{
@@ -117,7 +123,7 @@ var noticePublished = []noticeSurface{
 		reads:  "reads your request, the page and its cookies",
 		ends:   "The fetch tool will be removed when URnetwork's Bot launches; providerLocations stays",
 	},
-	{path: "skill/server.json", server: "URnetwork's server reads", reads: "reads each page and its cookies", ends: "Removed at Bot launch"},
+	{path: "skill/server.json", server: "URnetwork's server reads", reads: "reads each page and its cookies", ends: "Fetch ends at Bot launch"},
 	{
 		path:   "skill/.claude-plugin/plugin.json",
 		server: "The fetch tool runs on URnetwork's MCP server",
@@ -126,6 +132,18 @@ var noticePublished = []noticeSurface{
 	},
 	{
 		path:   "skill/.cursor-plugin/plugin.json",
+		server: "The fetch tool runs on URnetwork's MCP server",
+		reads:  "reads the page and its cookies",
+		ends:   "The fetch tool will be removed when URnetwork's Bot launches",
+	},
+	{
+		path:   "skill/.claude-plugin/marketplace.json",
+		server: "The fetch tool runs on URnetwork's MCP server",
+		reads:  "reads the page and its cookies",
+		ends:   "The fetch tool will be removed when URnetwork's Bot launches",
+	},
+	{
+		path:   "skill/.antigravity-plugin/plugin.json",
 		server: "The fetch tool runs on URnetwork's MCP server",
 		reads:  "reads the page and its cookies",
 		ends:   "The fetch tool will be removed when URnetwork's Bot launches",
@@ -154,14 +172,14 @@ var noticePublished = []noticeSurface{
 		reads:  "reads the page and its cookies",
 		ends:   "fetch will be retired when Bot launches",
 	},
-}
-
-// What the page that asks for the scope says of it, in the site's English words: noticeConsentKey in the file named.
-var noticeConsent = noticeSurface{
-	path:   "ur.io/react/src/i18n/app/en.json",
-	server: "URnetwork's server loads each page for the agent",
-	reads:  "reads it and its cookies",
-	ends:   "This tool will be retired when Bot launches",
+	{
+		// what the page that asks for the scope says of it, in the words it takes from the language file
+		path:   noticeConsentWords,
+		key:    noticeConsentKey,
+		server: "URnetwork's server loads each page for the agent",
+		reads:  "reads it and its cookies",
+		ends:   "This tool will be retired when Bot launches",
+	},
 }
 
 // The site's own six translations of the reviewed source line.
@@ -268,6 +286,13 @@ func noticeLaunchFiles(t testing.TB, published map[string]string) map[string]str
 	}
 	launch := strings.Replace(skill, tools, kept+".", 1)
 	launch = strings.Replace(launch, "\n"+noticeSkillBullet(t, skill, "- `"+noticeServerFetch+"` runs on"), "", 1)
+	// what a plan limit answers the tool, and the tool's part in the rule on paying, go with it
+	launch = strings.Replace(launch, "\n"+noticeSkillBullet(t, skill, "- At the network's concurrent client limit"), "", 1)
+	const quoted = "whether a `" + noticeServerFetch + "` result or a 402 quotes them"
+	if !strings.Contains(launch, quoted) {
+		t.Fatalf("the published skill's rule on paying no longer says %q", quoted)
+	}
+	launch = strings.Replace(launch, quoted, "whether or not a 402 quotes them", 1)
 	files := map[string]string{"skill/SKILL.md": launch}
 	for _, name := range []string{"skill/server.json", "skill/.claude-plugin/plugin.json", "skill/.cursor-plugin/plugin.json"} {
 		manifest := map[string]any{}
@@ -535,18 +560,22 @@ func holdNoticeSurfaces(t testing.TB, surfaces map[string]string) {
 	t.Helper()
 	held := map[string]bool{}
 	for _, surface := range noticePublished {
-		surface.hold(t, surface.path, surfaces[surface.path])
+		text := surfaces[surface.path]
+		if surface.key != "" {
+			words := map[string]any{}
+			if err := json.Unmarshal([]byte(text), &words); err != nil {
+				t.Fatalf("%s: %v", surface.path, err)
+			}
+			text, _ = words[surface.key].(string)
+		}
+		surface.hold(t, surface.path, text)
 		held[surface.path] = true
 	}
-	words := map[string]string{}
-	if err := json.Unmarshal([]byte(surfaces[noticeConsent.path]), &words); err != nil {
-		t.Fatalf("%s: %v", noticeConsent.path, err)
+	// the consent page shows those words for the scope
+	if !strings.Contains(surfaces[noticeConsentPage], `"`+oauth.ScopeMcpFetch+`": "`+noticeConsentKey+`"`) {
+		t.Errorf("%s does not show %s for %s", noticeConsentPage, noticeConsentKey, oauth.ScopeMcpFetch)
 	}
-	if !strings.Contains(surfaces[noticeConsentPage], fmt.Sprintf("%q: %q", oauth.ScopeMcpFetch, noticeConsentKey)) {
-		t.Errorf("%s does not say %s of the scope %s", noticeConsentPage, noticeConsentKey, oauth.ScopeMcpFetch)
-	}
-	noticeConsent.hold(t, noticeConsent.path+"'s "+noticeConsentKey, words[noticeConsentKey])
-	held[noticeConsentPage], held[noticeConsent.path] = true, true
+	held[noticeConsentPage] = true
 	for _, guide := range noticeGuides {
 		names := []string{"ur.io/docs/i18n/" + guide.path + "/MCP.md", "ur.io/react/public/docs-md/" + guide.path + "/mcp.md", "ur.io/astro/public/docs-md/" + guide.path + "/mcp.md"}
 		if guide.path == "en" {
@@ -741,7 +770,12 @@ func TestE2eUserNotice2(t *testing.T) {
 		}
 		before := agent.look(ctx, "before the launch")
 		defer before.session.Close()
-		if before.instructions != mcp.McpInstructions+mcp.McpCatalogInstructions {
+		// where the server lists the whole catalog, it says so after its own words
+		catalog := ""
+		if mcp.McpCatalogListed() {
+			catalog = mcp.McpCatalogInstructions
+		}
+		if before.instructions != mcp.McpInstructions+catalog {
 			t.Error("the server gave an agent other instructions than its own")
 		}
 		for name, words := range map[string]string{"the server's instructions": before.instructions, "the tool's description": before.tools[noticeServerFetch]} {
@@ -771,7 +805,7 @@ func TestE2eUserNotice2(t *testing.T) {
 		}
 		after := agent.look(ctx, "after the launch, on a token from before it")
 		defer after.session.Close()
-		if after.instructions != mcp.McpInstructionsWithoutFetch+mcp.McpCatalogInstructions || strings.Contains(after.instructions, oauth.ScopeMcpFetch) {
+		if after.instructions != mcp.McpInstructionsWithoutFetch+catalog || strings.Contains(after.instructions, oauth.ScopeMcpFetch) {
 			t.Errorf("after the launch the server says: %s", after.instructions)
 		}
 		want := map[string]string{}

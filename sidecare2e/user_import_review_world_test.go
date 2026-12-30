@@ -101,13 +101,8 @@ func runUserImportWorld(t *testing.T, settings *userImportWorldSettings, run fun
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.ConfigureWorld = settings.Name, settings.ConfigureWorld
 	if settings.HourNanoUsd != 0 || settings.OwnProvider {
-		// a computer asks nobody for a price while its settings name no source of enclaves (NoEnclaveProvider), as an
-		// installed ur's do; this one has none of its own, and the provider is installed once the computer stands
-		tool.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
-			device.Enclave.Client.Provision = func(*sidecar.Sidecar) (sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle, error) {
-				return nil, nil, sidecar.ErrComputeComponentUnavailable
-			}
-		}
+		// the provider is installed once the computer stands
+		tool.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { nameUserEnclaveSource(device) }
 	}
 	tool.StartCompute = func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet) {
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -470,5 +465,13 @@ func requireUserImportItems(t testing.TB, review *sidecar.ProgramPackReview, sta
 		if on := slices.Contains(review.Reference.Fields.On, path); on != (want == userImportOn) {
 			t.Fatalf("%s's values turn %s on: %t", review.Reference.Name, path, on)
 		}
+	}
+}
+
+// Has a computer's settings name a source of enclaves, as an installed ur's do. Without one it asks nobody for a price,
+// a template or an import and says that no cloud computer is on offer (NoEnclaveProvider). This source launches none.
+func nameUserEnclaveSource(device *sidecar.SidecarSettings) {
+	device.Enclave.Client.Provision = func(*sidecar.Sidecar) (sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle, error) {
+		return nil, nil, sidecar.ErrComputeComponentUnavailable
 	}
 }

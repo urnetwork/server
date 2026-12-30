@@ -187,55 +187,51 @@ func (self *ComputeServerStripe) paygoWentBackBefore(ctx context.Context, invoic
 }
 
 // Reverses the blocks that a credited Team invoice billed once its payment went back whole, for the paths that paygoReversed
-// does not see: refund.created, and what the reconciliation found. A block reversed already stays so. A reversal handled
-// before, a dispute won since and a refund the compute ledger made itself reverse nothing.
+// does not see: refund.created, and what the reconciliation found. The process that reconciles mounts no compute routes, so
+// this asks for the ledger's tables alone. A reversal handled before, a dispute won since and a refund the compute ledger
+// made itself reverse nothing.
 func (self *ComputeServerStripe) invoiceReversed(ctx context.Context, reversalId string, invoiceId string, chargeId string, chargeback bool) error {
 	networkId, credited := model.GetStripeInvoiceNetworkIdInConn(nil, ctx, invoiceId)
-	if !credited || !stripeInvoiceBilledComputeInConn(nil, ctx, networkId, invoiceId) || !self.deps.Active() {
+	if !credited || !stripeInvoiceBilledComputeInConn(nil, ctx, networkId, invoiceId) {
 		return nil
 	}
-	for _, handledId := range []string{reversalId, model.StripeRefundLedgerDisputeWonPrefix + reversalId} {
-		if _, handled := model.GetStripeRefundLedgerActionInConn(nil, ctx, handledId); handled {
-			return nil
-		}
+	if _, handled := model.GetStripeRefundLedgerActionInConn(nil, ctx, reversalId); handled {
+		return nil
 	}
 	if !chargeback {
 		client, err := self.client()
 		if err != nil {
 			return err
 		}
-		if byLedger, err := self.refundsByLedger(ctx, client, chargeId); err != nil || byLedger {
+		if refunds, err := self.refundsOf(ctx, client, chargeId); err != nil || refunds.byLedger {
 			return err
 		}
 	}
-	_, err := sidecarcontroller.ComputePaygoReverseInvoice(self.deps.Env(), ctx, self.deps.Ledger, networkId, invoiceId, chargeback)
+	_, err := self.reverseOnce(ctx, &computeStripeReversal{
+		ids: []string{reversalId}, chargeId: chargeId, chargeback: chargeback, invoiceId: invoiceId, networkId: networkId, team: true,
+	})
 	return err
 }
 
-// A dispute was won whose chargeback reversed blocks: a person reviews them.
+// A dispute was won whose chargeback reversed compute credit: a person reviews it.
 func (self *ComputeServerStripe) disputeWon() {
-	if self.deps.Active() {
-		sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseDisputeWon)
-	}
+	sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseDisputeWon)
 }
 
-// A dispute that takes funds, or a full refund the ledger did not make, on the payment of an invoice that billed blocks:
-// each is reversed, a chargeback suspending the network's compute (§9.11). A person's own metered invoice is handled
-// here; a Team's goes on to the handlers of its base and seats.
-func (self *ComputeServerStripe) paygoReversed(ctx context.Context, kind string, object *computeStripeEventObject, intentId string) (bool, error) {
-	chargeback := kind == "charge.dispute.created" || kind == "charge.dispute.funds_withdrawn"
-	if intentId == "" || !self.deps.Active() || !chargeback && kind != "charge.refunded" ||
-		chargeback && strings.HasPrefix(object.Status, stripeDisputeStatusInquiryPrefix) {
-		return false, nil
-	}
-	env := self.deps.Env()
-	invoiced, err := sidecarcontroller.ComputePaygoInvoiced(env, ctx)
-	if err != nil || !invoiced {
-		return false, err
-	}
+// The invoice of a compute plan, of pay as you go or of a Team that a PaymentIntent paid.
+type computeStripePaidInvoice struct {
+	id        string
+	networkId server.Id
+	// it billed compute credit as it was used, in a Team's case beside its seats
+	paygo bool
+	team  bool
+}
+
+// The invoice that intentId paid, nil for none and for one of a subscription that sells no compute.
+func (self *ComputeServerStripe) invoicePaidBy(ctx context.Context, intentId string) (*computeStripePaidInvoice, error) {
 	client, err := self.client()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	params := &stripe.InvoicePaymentListParams{Payment: &stripe.InvoicePaymentListPaymentParams{
 		Type: stripe.String("payment_intent"), PaymentIntent: stripe.String(intentId),
@@ -243,40 +239,75 @@ func (self *ComputeServerStripe) paygoReversed(ctx context.Context, kind string,
 	params.AddExpand("data.invoice")
 	for payment, err := range client.V1InvoicePayments.List(ctx, params).All(ctx) {
 		if err != nil {
-			return false, fmt.Errorf("compute stripe: the invoice that %s paid: %w", intentId, err)
+			return nil, fmt.Errorf("compute stripe: the invoice that %s paid: %w", intentId, err)
 		}
 		invoice := payment.Invoice
 		if invoice == nil || invoice.ID == "" || invoice.Parent == nil || invoice.Parent.SubscriptionDetails == nil {
 			continue
 		}
 		metadata := invoice.Parent.SubscriptionDetails.Metadata
-		personal := computeStripeMarked(metadata) && metadata[computeStripePaygo] == "1"
+		paid := &computeStripePaidInvoice{id: invoice.ID}
 		key := computeStripeMetadataNetwork
-		if !personal {
-			if !stripeTeamMarked(metadata) {
-				continue
-			}
+		switch {
+		case computeStripeMarked(metadata) && metadata[computeStripePaygo] == "1":
+			paid.paygo = true
+		case stripeTeamMarked(metadata):
+			paid.paygo, paid.team = true, true
 			key = stripeMetadataNetworkId
+		case computeStripeMarked(metadata):
+			return paid, nil
+		default:
+			continue
 		}
-		networkId, err := server.ParseId(metadata[key])
-		if err != nil {
-			return personal, err
+		if paid.networkId, err = server.ParseId(metadata[key]); err != nil {
+			return nil, err
 		}
-		if !chargeback {
-			byLedger, err := self.refundsByLedger(ctx, client, object.Id)
-			if err != nil || byLedger {
-				return personal, err
-			}
-			if object.Amount <= 0 || object.AmountRefunded < object.Amount {
-				if personal {
-					// in part, outside the ledger: a person settles which block it was with an adjustment
-					sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseRefundPartial)
-				}
-				return personal, nil
-			}
-		}
-		_, err = sidecarcontroller.ComputePaygoReverseInvoice(env, ctx, self.deps.Ledger, networkId, invoice.ID, chargeback)
-		return personal, err
+		return paid, nil
 	}
-	return false, nil
+	return nil, nil
+}
+
+// A dispute that takes funds, or a full refund the ledger did not make, on the payment of an invoice that billed blocks:
+// each is reversed once, a chargeback suspending the network's compute (§9.11). Every refund and dispute event of a
+// person's own metered invoice stops here; a Team's goes on to the handlers of its base and seats.
+func (self *ComputeServerStripe) paygoReversed(ctx context.Context, kind string, object *computeStripeEventObject, intentId string) (bool, error) {
+	chargeback, refund, won := false, false, false
+	switch kind {
+	case "charge.dispute.created", "charge.dispute.funds_withdrawn":
+		// an inquiry takes no funds
+		chargeback = !strings.HasPrefix(object.Status, stripeDisputeStatusInquiryPrefix)
+	case "charge.refunded":
+		refund = true
+	case "charge.dispute.closed":
+		won = object.Status == stripeDisputeStatusWon
+	case "refund.created":
+		// charge.refunded does the work
+	default:
+		return false, nil
+	}
+	if intentId == "" || !self.deps.Active() {
+		return false, nil
+	}
+	used, err := sidecarcontroller.ComputePaygoUsed(self.deps.Env(), ctx)
+	if err != nil || !used {
+		return false, err
+	}
+	invoice, err := self.invoicePaidBy(ctx, intentId)
+	if err != nil || invoice == nil || !invoice.paygo {
+		return false, err
+	}
+	reversal := &computeStripeReversal{invoiceId: invoice.id, networkId: invoice.networkId, team: invoice.team}
+	switch {
+	case chargeback:
+		reversal.ids, reversal.chargeId, reversal.chargeback = []string{object.Id}, stripeIdFromRaw(object.Charge), true
+		_, err = self.reverseOnce(ctx, reversal)
+	case refund:
+		var client *stripe.Client
+		if client, err = self.client(); err == nil {
+			err = self.refundedOnce(ctx, client, object, reversal)
+		}
+	case won && !invoice.team:
+		err = self.disputeWonOnce(ctx, object.Id, stripeIdFromRaw(object.Charge))
+	}
+	return !invoice.team, err
 }

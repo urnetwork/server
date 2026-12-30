@@ -70,7 +70,10 @@ func TestE2eUserStore3(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
-		world, space, ingressProfile, _ := userStore5World(ctx, t, binary, closing.join)
+		world, space, ingressProfile, _ := userStore5World(ctx, t, binary, closing.join, func(settings *WorldSettings) {
+			// the stored count must meet the objects in the stores after an outage of evs, and the limit is set by it
+			settings.EvsPurgeDrainTimeout = 0
+		})
 		defer world.Close()
 		defer space.Close()
 		// the importer is Dana's laptop, whose daemon runs the git that its PATH finds

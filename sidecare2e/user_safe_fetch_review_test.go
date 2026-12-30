@@ -67,7 +67,11 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, registry := userHelpPolicy(t)
+		policy, registry := userHelpPolicyDevice(t)
+		// the laptop reads what the person marked at each decision, in the settings that its policy's notice versions
+		if err := sidecar.InstallComputePolicyForTest(device, policy.Store, policy.Gate); err != nil {
+			t.Fatalf("give the laptop the signed policy: %v", err)
+		}
 		const noticeId = "approvals:auto"
 		view, err := registry.View(noticeId, "en")
 		if err != nil || !view.Asks || view.Summary == "" {

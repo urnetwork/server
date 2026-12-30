@@ -244,6 +244,22 @@ func writeSite7Ledger(t *testing.T, site string, ledger []byte, publication *har
 	return site1Read(t, name)
 }
 
+// The keys of the points that the page shows of a claim ledger, by the site's own claims.
+func readSite7Points(t *testing.T, site string, ledger []byte) []string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "ledger.json")
+	site1Write(t, name, ledger)
+	const script = `import { readFileSync } from "node:fs"; import { pathToFileURL } from "node:url";
+const { cliPagePoints } = await import(pathToFileURL(process.argv[1]).href);
+console.log(JSON.stringify(cliPagePoints(JSON.parse(readFileSync(process.argv[2], "utf8"))).map(({ key }) => key)));`
+	output, err := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", script, filepath.Join(site, "claims", "src", "config", "cli-claims.js"), name).CombinedOutput()
+	points := []string{}
+	if err != nil || json.Unmarshal(output, &points) != nil {
+		t.Fatalf("read the page's points: %v\n%s", err, output)
+	}
+	return points
+}
+
 // A digest of one of the bench's files, as a record's source names it.
 var site7Digest = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
@@ -317,11 +333,11 @@ func requireSite7Ledger(t *testing.T, name string, written []byte, publication *
 	}
 }
 
+// The words that make a number a promise of no one. "Set up together" is none.
+var site7UpTo = regexp.MustCompile(`(?i)\bup to\b`)
+
 // A figure of value, speed or share: "36×", "10x", "72%", "4 times".
 var site7Figure = regexp.MustCompile(`\d[\d.,]*\s*(?:×|%|[xX]\b|times\b)`)
-
-// "Up to" as words of their own, which "set up together" does not have.
-var site7UpTo = regexp.MustCompile(`(?i)\bup to\b`)
 
 // The points after the first, in the owner's order: those that the page shows today, and the three that wait, each behind
 // a switch of its own, until they are proven (DESIGN-UI.md D-UI-105).
@@ -437,7 +453,7 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 
 	// what each name in "Works with" is
 	works := []site7Group{
-		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity"}, {Text: "Claude", Note: "* API plans only"}}},
+		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity", Note: "* API plans only"}, {Text: "Claude", Note: "* API plans only"}}},
 		{Title: "Enclaves", Names: []site7Name{{Text: "AWS"}, {Text: "GCP"}}},
 		{Title: "Private decentralized infrastructure", Names: []site7Name{
 			{Text: "Cathedral · enclaves", Note: "Cathedral: URnetwork and Cathedral can run commands inside."},
@@ -478,6 +494,10 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 			continue
 		}
 		opened("the box "+box.Label, box.Links[0], guides[box.Label])
+		// the ledger's switch for it is off: ur can't prove yet that such mail is the network's own (owner decision 1214)
+		if box.Label == "Email" && !strings.Contains(box.Text, "It can’t send to addresses outside URnetwork yet.") {
+			t.Errorf("%s: the box %q does not say where ur sends no mail: %q", what, box.Label, box.Text)
+		}
 	}
 	if want := slices.Sorted(maps.Keys(guides)); !slices.Equal(slices.Sorted(slices.Values(boxes)), want) {
 		t.Errorf("%s: the boxes are %q, want %q", what, boxes, want)
@@ -536,6 +556,11 @@ func TestE2eUserSite7(t *testing.T) {
 			t.Fatalf("the shipped ledger does not hold %s back:\n%s", name, shipped)
 		}
 		released = bytes.Replace(released, off, fmt.Appendf(nil, "%q: true", name), 1)
+	}
+	// each of the three switches brings its own point
+	held := []string{"zero-waits", "no-work-left-behind", "secrets-stay-secret"}
+	if points, all := readSite7Points(t, site, shipped), readSite7Points(t, site, released); len(points) != 6 || !slices.Equal(all, slices.Concat(points, held)) {
+		t.Errorf("the shipped ledger shows the points %q, and with its switches on %q", points, all)
 	}
 	before := writeSite7Ledger(t, site, released, projections)
 	requireSite7Ledger(t, "ledger-projected.json", before, projections)

@@ -29,7 +29,6 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -174,6 +173,7 @@ func par15GoogleDefinition(t testing.TB, google *computetest.FakeOauthIssuer) js
 		"rotation":   map[string]any{"kind": "none"},
 		"revocation": map[string]any{"kind": "rfc7009", "endpoint": google.RevocationEndpoint()},
 		"model_rule": "limited_use",
+		"confirm":    "session",
 		"egress":     "auto",
 		"gate":       "G-CONN-google",
 		"disclosure": par15Google,
@@ -382,7 +382,8 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 	}); err != nil {
 		t.Fatal(err)
 	}
-	world.acceptSearchClause(t, ctx, caller.device)
+	// the stand-in broker above takes every search
+	world.acceptSearchClause(t, ctx, caller.device, func() bool { return true })
 	if err := core.InstallServiceEgressForTest(par15ServiceRoute{outside: outside}, outside.roots); err != nil {
 		t.Fatal(err)
 	}
@@ -451,20 +452,6 @@ func par15WidenModels(t testing.TB, ctx context.Context, world *directComputeWor
 		t.Fatal(err)
 	}
 	world.awaitBroker(ctx)
-}
-
-// Accepts the network's web search clause, as Dana does before her first search: the device asks for it before a question
-// leaves for the gateway (DESIGN-COMPUTE 21.5).
-func (self *par15Laptop) acceptSearchTerms(t testing.TB, ctx context.Context, world *directComputeWorld) {
-	t.Helper()
-	settings := world.computeLedgerWorld.settings
-	t.Cleanup(installWorldSearchTerms(settings, "Synthetic web search clause."))
-	if _, err := computeledger.ComputeRebuild(world.env, ctx, settings, self.core.Identity().NetworkId, world.inferenceBudgets); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := world.client(self.device).AcceptTerms(ctx, 1); err != nil {
-		t.Fatalf("accept the web search clause: %v", err)
-	}
 }
 
 // Writes the notes both runs read.
@@ -653,7 +640,6 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		orders := dana.orders(t, ctx, world, openUserStoreGitDeviceNamed(ctx, t, dana.phone, gitBinary, binDir, gitState, ""), "# Last order\n\n"+par15NotesFact+" "+canary+"\n")
 		dana.connectGoogle(t, ctx, outside)
 		dana.linkCalendar(t, ctx, outside, delivery)
-		dana.acceptSearchTerms(t, ctx, world)
 		// nothing the agent uses is installed here
 		t.Setenv("PATH", t.TempDir())
 

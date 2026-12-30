@@ -237,27 +237,27 @@ func TestCreditExpiryNoticesThenLapsesTheUnreserved(t *testing.T) {
 // An overrun standing at the date is paid first by the credit about to lapse, as the next lot credited would pay it
 // (§9.4), so settled ends at what the reserves hold, none here, not that less the debt. The overrun is left standing by
 // a reversal under a zero draw bound (OverrunDrawMaxChargeCount, "Not positive draws none"), the bound restored after.
-// A draw names only charges within their retention (computeDrawOverrunInTx), here set past the year.
+// With the charges' retention set past the year the credit is drawn for the charge itself. At the default 90 days no
+// charge is found for a year-old debt (computeDrawOverrunInTx): the credit was that much short all along, so it pays the
+// debt all the same, which would otherwise be left to the next purchase a second time.
 func TestCreditExpiryPaysAnOverrunBeforeItLapses(t *testing.T) {
-	testCreditExpiryPaysAnOverrun(t, 2*365*24*time.Hour)
+	testCreditExpiryPaysAnOverrun(t, 2*365*24*time.Hour, computeT3Usd(4))
 }
 
 // At the charges' own 90 days no draw finds a year-old one, and the credit about to lapse pays the debt all the same: it
 // was taken off the balance all year, and the person's next purchase does not pay it again.
 func TestCreditExpiryPaysAnOverrunPastItsChargesRetention(t *testing.T) {
-	testCreditExpiryPaysAnOverrun(t, 0)
+	testCreditExpiryPaysAnOverrun(t, model.DefaultComputeLedgerSettings().ChargeRetention, 0)
 }
 
-// The overrun's case with the charges kept for chargeRetention, zero for the settings' own time.
-func testCreditExpiryPaysAnOverrun(t *testing.T, chargeRetention time.Duration) {
+// The overrun's case with the charges kept for chargeRetention, of which the lapse says that wantDrawn was paid.
+func testCreditExpiryPaysAnOverrun(t *testing.T, chargeRetention time.Duration, wantDrawn int64) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		start := computeT3Midday(time.Now().UTC())
 		clocked := newComputeT3Clocked(t3, start)
 		clocked.termsAt(start.AddDate(-2, 0, 0))
-		if 0 < chargeRetention {
-			clocked.settings.ChargeRetention = chargeRetention
-		}
+		clocked.settings.ChargeRetention = chargeRetention
 		networkId := server.NewId()
 		// a minute apart, so the charge draws the older lot first
 		paid := clocked.purchase(networkId, computeT3Usd(5), nil)
@@ -282,7 +282,7 @@ func testCreditExpiryPaysAnOverrun(t *testing.T, chargeRetention time.Duration) 
 		}
 		clocked.clock.AdvanceTo(clocked.settings.CreditExpireTimeAfter(start.Add(time.Minute)))
 		result := clocked.expireCredits()
-		if result.NetworkCount != 1 || result.OverrunDrawnNanoUsd != computeT3Usd(4) || result.LapsedNanoUsd != computeT3Usd(6) {
+		if result.NetworkCount != 1 || result.OverrunDrawnNanoUsd != wantDrawn || result.LapsedNanoUsd != computeT3Usd(6) {
 			t.Fatalf("at the date: %+v", result)
 		}
 		if clocked.remaining(kept.Lot.LotId) != 0 {

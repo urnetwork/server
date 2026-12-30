@@ -513,8 +513,9 @@ func runUserTier22Domain(t testing.TB, closing *caseClose, binary string, run *u
 	closing.finish(ctx, t)
 }
 
-// Sam's Pro network serves two hosts of his domain, and Community's DNS entries, one of which each host takes, hold
-// just one of them. Past his fourteen days of grace the one he added last is held back, and the first is served as before.
+// Sam's Pro network serves two hosts of his domain. Each is one of the plan's DNS entries (owner decision 1509), and
+// Community has room for one beside his other records. Past his fourteen days of grace the one he added last is held
+// back, and the first is served as before.
 func runUserTier22Downgrade(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
 	stack, _ := newUserTierPlanStack(t, closing)
 	defer stack.World.Close()
@@ -527,12 +528,6 @@ func runUserTier22Downgrade(t testing.TB, closing *caseClose, run *userTierStora
 		t.Fatal(err)
 	}
 	sites := sam.publish(ctx, t, userTierPlanLabel, "tickets")
-	// one fewer than his network holds with both hosts (owner decision 1509)
-	entries := model.DnsEntryCount(ctx, sam.network.NetworkId)
-	if entries < int64(len(sites)) {
-		t.Fatalf("Sam's network holds %d DNS entries with %d hosts of his domain", entries, len(sites))
-	}
-	defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"dns_entries": entries - 1})()
 	blog, tickets := sites[0], sites[1]
 	defer blog.close()
 	blog.visit(t, ctx, stack)
@@ -540,6 +535,11 @@ func runUserTier22Downgrade(t testing.TB, closing *caseClose, run *userTierStora
 
 	networkId := sam.network.NetworkId
 	defer installUserHome8PublishedNames(sam.gate, networkId, sam.version)()
+	entries := model.DnsEntryCount(ctx, networkId)
+	if entries < int64(len(sites)) {
+		t.Fatalf("Sam's %d hosts take %d DNS entries", len(sites), entries)
+	}
+	defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{model.DnsEntriesLimitKey: entries - 1})()
 	now := server.NowUtc()
 	const day = 24 * time.Hour
 	if err := worldEndQuotaProBalance(ctx, networkId, now.Add(-13*day)); err != nil {

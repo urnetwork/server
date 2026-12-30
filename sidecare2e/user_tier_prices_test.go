@@ -47,17 +47,12 @@ const (
 	tierPriceKimi     = "moonshotai/Kimi-K3-TEE"
 )
 
-// The release of the design's list (DESIGN-UI UI-75 to UI-80), and its row's words. The row is read from the release's
-// data: this tree's has E4B on desktops too, which TestComputePriceListMatchesPinnedLocalPackages holds to its manifest.
-const (
-	tierDesignLocalRelease = `{"label":"Gemma 4","packages":[
+// A release with the larger desktop models of DESIGN-COMPUTE §48.12's row, which this release doesn't pin.
+const tierLargerLocalRelease = `{"label":"Gemma 4","packages":[
 	{"model":"gemma-4-e2b","variant":"E2B","device_class":"phone","context_window":32768},
 	{"model":"gemma-4-e4b","variant":"E4B","device_class":"laptop","context_window":32768,"memory_gib":16},
 	{"model":"gemma-4-12b","variant":"12B","device_class":"desktop","context_window":131072},
 	{"model":"gemma-4-26b-a4b","variant":"26B A4B","device_class":"desktop","context_window":131072}]}`
-	tierDesignDevices = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
-	tierDesignWindow  = "32K–128K"
-)
 
 // A release whose local model is another, with remote harnesses, in the form
 // the release cut exports.

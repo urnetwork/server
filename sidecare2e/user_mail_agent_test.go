@@ -122,6 +122,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
 		// host starts ur is REC-1's to time
 		harness.startAllowance = userRecordHarnessStart
+		// the laptop's own daemon has the method too, and refuses it to the agent's shell below
 		if err := harness.cli.daemon.RegisterMethod(userMail4RecipientsMethod(laptopMail)); err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +133,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		harness.hook(ctx, t, sessionId, "UserPromptSubmit", map[string]any{"prompt": "Ask the stage manager to confirm the rehearsal."})
 		session, _ := openUserRecordApprovalRelay(ctx, t, harness)
 		defer session.Close()
+		// Dana's own terminal is at her desk: the laptop's runs the agent, and every program there is its
 		terminal, _ := safeDeskDaemon(ctx, t, executable, desk.Sidecar(), userMail4RecipientsMethod(laptopMail))
 		dana := &userMail4Desk{terminal: terminal, writer: writer, approver: approver, gate: gate, closing: closing}
 
@@ -236,10 +238,11 @@ func TestE2eUserMail4Agent(t *testing.T) {
 			t.Fatalf("Dana's own copy of %q reads %+v, %v", second.Subject, own, err)
 		}
 		closing.Screens().Showed("Dana's laptop", "what her agent sent", own.Read.Text)
+		closing.Screens().Says("Dana's laptop", "what her agent sent", second.Text)
 
-		// Dana takes it back at the laptop, and the agent asks again.
+		// Dana takes it back at her desk, and the agent asks again.
 		forget := []string{"mail", "recipients", "rm", alias.Address, recipient}
-		if output, err := runUserCliWithoutTty(harness.cli.command(ctx, executable, forget...)); err == nil {
+		if output, err := runUserCliWithoutTty(terminal.command(ctx, executable, forget...)); err == nil {
 			t.Errorf("an approved recipient was removed with nobody at a terminal: %s", output)
 		}
 		// a record is a person's to remove, so an agent's shell cannot, whatever it types (owner decision 280)
@@ -251,8 +254,8 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		if err != nil || !strings.Contains(string(output), "waits on a person again") {
 			t.Fatalf("ur %s: %v\n%s", strings.Join(forget, " "), err, output)
 		}
-		closing.Screens().Showed("Dana's laptop", "the removed recipient", string(output))
-		closing.Screens().Says("Dana's laptop", "the removed recipient", "waits on a person again")
+		closing.Screens().Showed("Dana's desk", "the removed recipient", string(output))
+		closing.Screens().Says("Dana's desk", "the removed recipient", "waits on a person again")
 		third := draftOf("Doors at six", "The doors open at six.")
 		approvalId = userRecordApprovalAsk(ctx, t, session, third)
 		dana.lists(ctx, t, approvalId)

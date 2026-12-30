@@ -112,6 +112,8 @@ func newUserTierStorageWorld(t testing.TB, settings *userTierStorageSettings) *u
 	world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
 		configureComputeLedgerWorld(worldSettings, "")
 		worldSettings.EvsUsageWindow = userTierStorageUsageWindow
+		// the hours after a restart of evs charge for the bytes its stop left
+		worldSettings.EvsPurgeDrainTimeout = 0
 		if settings.Configure != nil {
 			settings.Configure(worldSettings)
 		}
@@ -199,6 +201,16 @@ func (self *userTierStorageWorld) count(ctx context.Context, networkId server.Id
 	return bytes
 }
 
+// The nightly count by family, stored nowhere.
+func (self *userTierStorageWorld) storedByFamily(ctx context.Context, networkId server.Id) *evsservice.NightlyBytes {
+	self.t.Helper()
+	stored, err := self.nightly.stored(ctx, networkId)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return stored
+}
+
 // How long evs gathers usage in a storage case, a second for production's minute, since a case reads the ledger after
 // each of its writes; and how long a report may take to land, its retries included.
 const (
@@ -261,6 +273,30 @@ func (self *userTierStorageWorld) credit(ctx context.Context, networkId server.I
 	})
 	if err != nil || !credited.Credited || !credited.Projected {
 		self.t.Fatalf("credit a %v lot: %+v, %v", kind, credited, err)
+	}
+}
+
+// Waits until evs has read that the network's credit pays for what it stores (worldAwaitCredited).
+func (self *userTierStorageWorld) awaitCredited(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	worldAwaitCredited(ctx, self.t, self.usage, networkId)
+}
+
+// Waits until evs has read that the network's credit pays for what it stores. The network's settings were stored before
+// its first credit, and no plan includes a byte in a world that asks this, so a list that evs read in between refuses its
+// files until the next one, as it does for whoever stores past a plan and only then pays.
+func worldAwaitCredited(ctx context.Context, t testing.TB, usage *sidecart3.EvsUsageRecorder, networkId server.Id) {
+	t.Helper()
+	readCtx, cancel := context.WithTimeout(ctx, userTierStorageReportTimeout)
+	defer cancel()
+	// evs reads one list after the other: one without the network, read since the credit, is followed by none with it
+	_, readCount := usage.StorageRefusal(connect.Id(networkId))
+	if err := worldAwaitEvsUsage(readCtx, usage, func() bool {
+		refusal, count := usage.StorageRefusal(connect.Id(networkId))
+		return refusal == nil && readCount < count
+	}); err != nil {
+		refusal, count := usage.StorageRefusal(connect.Id(networkId))
+		t.Fatalf("evs read %d lists since the credit and still refuses the network's files as %+v: %v", count-readCount, refusal, err)
 	}
 }
 
@@ -516,29 +552,13 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	world.awaitApiProjection(ctx, laptop)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindSubscription, world.storage.GrantNanoUsd)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, world.storage.PurchaseNanoUsd)
-	awaitEvsHeardOfCredit(ctx, t, world.usage, network.NetworkId)
+	world.awaitCredited(ctx, network.NetworkId)
 	return &userTierStorageOwner{
 		t: t, world: world, network: network, laptop: laptop, phone: phone,
 		cli: newUserPay2CliOf(t, ctx, binary, laptop.Sidecar(), &sidecar.DaemonComputeBackends{
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
 		credits: world.storage.GrantNanoUsd + world.storage.PurchaseNanoUsd,
-	}
-}
-
-// Waits until evs has read since then a list of the networks out of credit without networkId in it. A network with nothing
-// included is on it for its first bytes, from before its credit came, and evs reads it anew every few seconds.
-func awaitEvsHeardOfCredit(ctx context.Context, t testing.TB, usage *sidecart3.EvsUsageRecorder, networkId server.Id) {
-	t.Helper()
-	_, before := usage.StorageRefusal(connect.Id(networkId))
-	heardCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := worldAwaitEvsUsage(heardCtx, usage, func() bool {
-		refusal, reads := usage.StorageRefusal(connect.Id(networkId))
-		return refusal == nil && before < reads
-	}); err != nil {
-		refusal, reads := usage.StorageRefusal(connect.Id(networkId))
-		t.Fatalf("after its credit evs refuses the network with %+v, %d lists on: %v", refusal, reads-before, err)
 	}
 }
 

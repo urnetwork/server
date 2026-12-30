@@ -29,7 +29,6 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/sidecart3"
 )
 
 // HOME-8's "Bring your storage home": Sam cancelled Pro and Dana's card failed, each with a repo and the network's log with
@@ -167,15 +166,21 @@ var userHome8MovedStatements = []string{
 	"repo_create by laptop", "repo_grant by laptop", "sidecar_admit by laptop", "indexer_set by phone", "repo_create by phone",
 }
 
-// The types of the statements in the network's log after version, as device holds it.
-func userHome8Statements(t testing.TB, device *sidecart3.T3Device, version uint64) []string {
+// The types of the statements in the network's log after version, as client follows it, and the kind of any other entry.
+func userHome8Statements(t testing.TB, client *sidecar.ConfigClient, version uint64) []string {
 	t.Helper()
-	client := device.Follower().Client()
 	types := []string{}
 	for _, read := range client.BridgeEntries(version+1, client.Pin().GetVersion()) {
 		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
-		if err := errors.Join(proto.Unmarshal(read.EntryBytes, entry), proto.Unmarshal(entry.GetBody(), signed)); err != nil {
+		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the log: %v", read.N, err)
+		}
+		if entry.GetKind() != bridge.AuthEntryKindStatement {
+			types = append(types, fmt.Sprintf("an entry of kind %d", entry.GetKind()))
+			continue
+		}
+		if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
+			t.Fatalf("entry %d's statement: %v", read.N, err)
 		}
 		name := bridge.SignedType(signed.GetType()).String()
 		if bridge.SignedType(signed.GetType()) == bridge.SignedType_SIGNED_REPO_CREATE {
@@ -191,8 +196,9 @@ func userHome8Statements(t testing.TB, device *sidecart3.T3Device, version uint6
 }
 
 // Brings the network's storage home to its owner's phone, as they do on the app's page, and holds the phone to what was
-// with our servers: the repo's file under its own version, push and signer, and one log, which goes on at the phone from
-// the position api's stopped at. Answers the network's files for the close.
+// with our servers: the repo's file under its own version, push and signer, and one log. api's goes on up to its stop, as
+// their yes names the phone the storage's holder in it; the phone's has every entry of that and goes on from there, while
+// api takes no entry any more. Answers the network's files for the close.
 func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Network, phone *userSdkPhone) []*caseRepoFile {
 	t := self.t
 	t.Helper()
@@ -239,14 +245,34 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	if at := core.ConfigFollower().VerifiedState().Pin().GetVersion(); at < stopped.GetVersion() {
 		t.Fatalf("%s's log is at %d, and api's stopped at %d", who, at, stopped.GetVersion())
 	}
+	// what api's log took up to its stop is in the phone's as it was, their yes among it
+	left, err := sequencer.Read(ctx, network.NetworkId, before.GetVersion())
+	if err != nil {
+		t.Fatalf("read what %s's log at api took until its stop: %v", network.Name, err)
+	}
+	client := core.ConfigFollower().Client()
+	taken := client.BridgeEntries(before.GetVersion()+1, stopped.GetVersion())
+	if uint64(len(left.Entries)) != stopped.GetVersion()-before.GetVersion() || !slices.EqualFunc(left.Entries, taken, func(entry []byte, read *sidecar.BridgeConfigEntry) bool {
+		return bytes.Equal(entry, read.EntryBytes)
+	}) {
+		t.Fatalf("api's log took %d entries from %d to its stop at %d, and %s holds %d that are not those", len(left.Entries), before.GetVersion(), stopped.GetVersion(), who, len(taken))
+	}
+	if since := userHome8Statements(t, client, before.GetVersion()); !slices.Contains(since[:min(len(since), len(taken))], bridge.SignedType_SIGNED_INDEXER_SET.String()) {
+		t.Fatalf("api's log stopped at %d without the yes that names %s: %v", stopped.GetVersion(), who, since)
+	}
 	userVariantResult(ctx, t, "create a repo on "+who, func(callback sdk.SidecarResultCallback) {
 		app.GetEvs().CreateRepo("general", "at home", false, callback)
 	})
 	if at := core.ConfigFollower().VerifiedState().Pin().GetVersion(); at <= stopped.GetVersion() {
 		t.Fatalf("%s's log did not go on from %d: it is at %d", who, stopped.GetVersion(), at)
 	}
+	// an entry written there now would be in no log that anybody follows, so api refuses it
+	refused := &model.ConfigLogError{}
+	if _, err := sequencer.AppendTick(ctx, network.NetworkId, &bridge.ApiTick{}); !errors.As(err, &refused) || refused.Code != model.ConfigLogCodeLocalStore {
+		t.Fatalf("an entry for api's log after %s took it over: %v", who, err)
+	}
 	tip, err := model.ConfigTip(ctx, network.NetworkId)
-	if err != nil || tip != nil && (tip.GetVersion() != stopped.GetVersion() || !bytes.Equal(tip.GetChain(), stopped.GetChain())) {
+	if err != nil || tip.GetVersion() != stopped.GetVersion() || !bytes.Equal(tip.GetChain(), stopped.GetChain()) {
 		t.Fatalf("api's log went on from %v to %v (%v) after %s took it over", stopped, tip, err, who)
 	}
 
@@ -313,7 +339,8 @@ func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone
 	}
 	account, signOut := openUserSdkAccountApi(ctx, t, phone.space, root)
 	defer signOut()
-	// the person is on Wi-Fi, which their app reports: a phone that never did waits as on mobile data
+	// the phone is on Wi-Fi, as its app says at its start (SidecarAppHost.SetMetered): on mobile data, or where nothing was said,
+	// the page has its person wait or press for it
 	phone.app.Core().SetMetered(false)
 	page := phone.app.OpenStorageMoveViewController(account)
 	defer page.Close()
@@ -502,13 +529,17 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name, teamSettings.OwnerDeviceCount = "acme", 1
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
-		// as the world's other plans, so that the credit pays for every byte
+		// the Team's own plan stores nothing either, so the credit pays for every byte (newUserTierStorageWorld), from the
+		// first one on
 		teamSettings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
 			t.Fatal(err)
 		}
 		networkId := team.NetworkId
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		world.awaitCredited(ctx, networkId)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
@@ -530,9 +561,6 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		if _, err := worldKeysAwaitGeneration(ctx, ben.Devices()[0], repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("Ben's device receives the shared repo's key: %v", err)
 		}
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
-		awaitEvsHeardOfCredit(ctx, t, world.usage, networkId)
 		teamLimits := requireUserHomeDowngradeLimits(ctx, t, world.World, ben.Devices()[0], model.NetworkTierTeam)
 		library := world.write(ctx, ana.laptop, repoId, "library", 1, 8)
 		noteText := closing.currentCapture().CanaryText("library note")
@@ -755,7 +783,7 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 			t.Fatalf("the laptop does not follow the log the deletion left: %v", err)
 		}
 		// the laptop makes its listeners repo by itself ten seconds in (DESIGN-COMPUTE 26.6), before or after the tip was read
-		since := userHome8Statements(t, acme.laptop, tip.GetVersion())
+		since := userHome8Statements(t, acme.laptop.Follower().Client(), tip.GetVersion())
 		others := slices.DeleteFunc(slices.Clone(since), func(statement string) bool {
 			return statement == bridge.SignedType_SIGNED_REPO_CREATE.String()+" "+protocol.RepoKind_REPO_KIND_LISTENERS.String()
 		})

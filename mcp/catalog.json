@@ -3829,6 +3829,9 @@
                   },
                   "left_known": {
                     "type": "boolean"
+                  },
+                  "person_only": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -8289,6 +8292,226 @@
             },
             "required": [
               "status"
+            ],
+            "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
+          "marker_broken": {
+            "type": "boolean"
+          },
+          "metered_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offline": {
+            "type": "object",
+            "properties": {
+              "holder": {
+                "type": "string"
+              },
+              "holder_id": {
+                "type": "string"
+              },
+              "since_millis": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "holder",
+              "holder_id"
+            ]
+          },
+          "resource": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "trust": {
+            "type": "string",
+            "enum": [
+              "own",
+              "member",
+              "untrusted"
+            ]
+          }
+        },
+        "required": [
+          "trust",
+          "source",
+          "metered_bytes"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "go_build",
+      "title": "Go build",
+      "tier": "W",
+      "group": "compute",
+      "milestone": "M14",
+      "local": "served",
+      "hosted": "needs_enclave",
+      "description": "Build a folder of Go in the network's storage into a Go app, one file that runs in a sandbox. repo and path name the folder that has the go.mod, as evs_list names it. Answers the file's sha256, or what in the source is wrong. It adds no module that go.mod doesn't have.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "the repo's id"
+          },
+          "path": {
+            "type": "string",
+            "description": "the folder in it, left out for its root"
+          },
+          "network": {
+            "type": "string",
+            "description": "the network to act on, by id or name; omitted, the project's or the only one"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "marker_broken": {
+            "type": "boolean"
+          },
+          "metered_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offline": {
+            "type": "object",
+            "properties": {
+              "holder": {
+                "type": "string"
+              },
+              "holder_id": {
+                "type": "string"
+              },
+              "since_millis": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "holder",
+              "holder_id"
+            ]
+          },
+          "resource": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "trust": {
+            "type": "string",
+            "enum": [
+              "own",
+              "member",
+              "untrusted"
+            ]
+          }
+        },
+        "required": [
+          "trust",
+          "source",
+          "metered_bytes"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "go_run",
+      "title": "Go run",
+      "tier": "W",
+      "may_act": true,
+      "group": "compute",
+      "milestone": "M14",
+      "local": "served",
+      "hosted": "needs_enclave",
+      "description": "Run a Go app that go_build built, to its end, and get what it printed. sha256 is go_build's: a file that was built again, or whose source changed, is another file. The app has your own rights through the ur packages and no more: no network and none of this computer's files. It is ended after timeout_s seconds, and after half a minute at the latest: one that takes longer runs with ur go run in a shell.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "the repo's id"
+          },
+          "path": {
+            "type": "string",
+            "description": "the folder in it, left out for its root"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "the file's, from go_build"
+          },
+          "timeout_s": {
+            "type": "integer",
+            "description": "how many seconds it may run, at most what one call here has"
+          },
+          "network": {
+            "type": "string",
+            "description": "the network to act on, by id or name; omitted, the project's or the only one"
+          }
+        },
+        "required": [
+          "repo",
+          "sha256"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
             ],
             "additionalProperties": false
           },

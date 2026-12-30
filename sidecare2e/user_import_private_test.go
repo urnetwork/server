@@ -285,9 +285,6 @@ func requireNoPackText(t testing.TB, what string, text string, pack *computetest
 // showed, her harnesses stay as `ur install` left them, and neither her agents nor another enclave of hers meet a word of it.
 func TestE2eUserImp21(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-21")
-	// what this release's `ur install` writes, its support skill with them (owner decision 1196): a process of its own, it
-	// reads the release's manifest, in whose place the world has this process read its scripted model's
-	release := sidecar.SkillSet(sidecar.DefaultSidecarSettings())
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs, settings.Product = []string{computetest.FakePackMarketplace}, true
 	closing := newCaseClose(t, "IMP-21", nil)
@@ -299,6 +296,10 @@ func TestE2eUserImp21(t *testing.T) {
 		}
 		skills := []string{"outline", "proofread"}
 		lines := []string{"Outlines a page.", "Reads a page for mistakes.", "Answer in plain words, and name what you read.", "session-start"}
+		// the built ur is its release's, whose support is on, whichever manifest the case gives the devices of this process
+		installed := sidecar.DefaultSidecarSettings()
+		installed.Support.ServiceEnabled = true
+		release := sidecar.SkillSet(installed)
 		started := map[string]int{userImportPrivatePlugin + "/bin/session-start": 1, userImportPrivatePlugin + "/bin/clock": 1}
 		closing.Plant(closing.currentCapture(), "import's source", pack.Repo)
 		for _, line := range lines[:3] {

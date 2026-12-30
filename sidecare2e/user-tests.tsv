@@ -619,3 +619,4 @@ NOTICE-12	TestE2eUserNotice12	P0	-	default	-
 NOTICE-13	TestE2eUserNotice13	P0	-	default	-
 NOTICE-14	TestE2eUserNotice14	P1	-	default	-
 BOUNCE-1	TestE2eUserBounce1	P0	-	hosted	-
+WASM-14	TestE2eUserWasm14	P0	-	default	-

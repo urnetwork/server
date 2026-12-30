@@ -29,7 +29,7 @@ type userSite4Browser struct {
 var errUserSite4Scope = errors.New("the fixture browser refused this document or credential kind")
 
 // Only the fixture's top-level shop document can request the synthetic
-// login and code. Passkey UI and browser fill transport have no shipped seam.
+// login and code.
 func (self *userSite4Browser) fill(ctx context.Context, topOrigin string, frameOrigin string, nested bool, kind string, entryId sidecar.Id, at time.Time) (string, error) {
 	if kind != "login" && kind != "code" {
 		return "", errUserSite4Scope
@@ -53,7 +53,7 @@ func (self *userSite4Browser) fill(ctx context.Context, topOrigin string, frameO
 }
 
 // The data an extension would fill, beside SITE-4's journey (user_site_native_host_test.go): the real mail vault and a
-// second enrolled device. The browser's policy is fixture code, since the extension has none yet.
+// second enrolled device. The browser's policy is fixture code: what a paired browser gets is TestE2eUserSite4Fill's.
 func TestE2eSiteVaultHoldsWhatAFillNeeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)

@@ -39,7 +39,9 @@ func (self *NetworkConfigRemovedError) HttpErrorResultBody() any {
 
 // The answer to a read of the log authErr refused: a NetworkConfigRemovedError where the credential is one api signed,
 // unexpired, of a client bound to a sidecar the caller's own network's log removed by a signed statement; nil, for the
-// plain refusal, in every other case, a log api does not hold (Community's) and a read that fails among them.
+// plain refusal, in every other case, a log api does not hold (Community's) and a read that fails among them. The log
+// alone says so, never the identity's row, which the entry's effects mark a moment later: a member's removal ends their
+// clients before it is signed, and their devices ask once it is (§7.10).
 func NetworkConfigRefusal(clientSession *session.ClientSession, req *http.Request, authErr error) (refusal error) {
 	if r := server.HandleError(func() {
 		ctx := clientSession.Ctx
@@ -48,7 +50,7 @@ func NetworkConfigRefusal(clientSession *session.ClientSession, req *http.Reques
 			return
 		}
 		identity := model.GetSidecarIdentityByClient(ctx, byJwt.NetworkId, *byJwt.ClientId)
-		if identity == nil || identity.NetworkId != byJwt.NetworkId || identity.Status != model.SidecarIdentityStatusRevoked {
+		if identity == nil || identity.NetworkId != byJwt.NetworkId {
 			return
 		}
 		if err := model.ConfigLogReadLocalCheck(ctx, byJwt.NetworkId); err != nil {

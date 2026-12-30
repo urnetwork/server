@@ -144,30 +144,30 @@ func userTeam2Act(t testing.TB, what string, answer string, err error) *userTeam
 	return decoded
 }
 
-// Expects one more statement in the team's log.
-func (self *userTeam2Leaver) signed(statement string) {
-	self.statements = append(self.statements, statement)
-}
-
-// An entry of the team's log, as Ana's app lists it.
-type userTeam2AdminEvent struct {
+// One line of the team's log on Ana's phone.
+type userTeam2LogEvent struct {
 	Action   string    `json:"action"`
 	TargetId server.Id `json:"target_id"`
 }
 
-// The team's whole log on Ana's phone, oldest entry first, and the answer that held it.
-func (self *userTeam2Leaver) adminEvents(t testing.TB) (string, []*userTeam2AdminEvent) {
+// The team's log as Ana's phone reads it, as it came and decoded, the oldest line first.
+func (self *userTeam2Leaver) readLog(t testing.TB) (string, []userTeam2LogEvent) {
 	t.Helper()
 	log, err := self.phone.Team().AdminEvents(`{"after":0,"limit":100}`)
 	page := &struct {
 		userDecTeamAnswer
-		Events []*userTeam2AdminEvent `json:"events"`
-		More   bool                   `json:"more"`
+		Events []userTeam2LogEvent `json:"events"`
+		More   bool                `json:"more"`
 	}{}
 	if err != nil || json.Unmarshal([]byte(log), page) != nil || !page.Ok || page.More {
 		t.Fatalf("Ana's app does not read the team's log: %d bytes, %v", len(log), err)
 	}
 	return log, page.Events
+}
+
+// Expects one more statement in the team's log.
+func (self *userTeam2Leaver) signed(statement string) {
+	self.statements = append(self.statements, statement)
 }
 
 // 1. The provider, the rule that everybody uses it, and the directory's bearer with two groups.
@@ -177,7 +177,7 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 		answer, err := self.phone.Team().SetSsoRequired(`{"required":true}`)
 		return userTeam2Act(t, "requiring the provider", answer, err)
 	}
-	if early := require(); early.Ok || early.Code != sdk.SidecarTeamErrorNoProvider {
+	if early := require(); early.Ok || early.Code != sdk.SidecarTeamErrorNoProvider || early.Message != "Connect an IdP first." {
 		t.Errorf("Ana requires a provider she has not connected: ok %t, %s, %q", early.Ok, early.Code, early.Message)
 	}
 	self.oidc = newUserTeamIdp(t, self.world)
@@ -203,7 +203,8 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 	}
 
 	// she would lock herself out of her own team
-	if early := require(); early.Ok || early.Code != sdk.SidecarTeamErrorOwnSignInFirst {
+	if early := require(); early.Ok || early.Code != sdk.SidecarTeamErrorOwnSignInFirst ||
+		early.Message != "Sign in through your team's IdP yourself first. Then you can require it." {
 		t.Errorf("Ana requires a provider she never came in through: ok %t, %s, %q", early.Ok, early.Code, early.Message)
 	}
 	self.oidc.signInOwner(t, ctx, self.team)
@@ -211,8 +212,8 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 		t.Fatalf("Ana requires the provider: %q, %s", required.Code, required.Message)
 	}
 	// this call made the rule: the team's log ends with it, and holds no other
-	_, events := self.adminEvents(t)
-	made := slices.DeleteFunc(slices.Clone(events), func(event *userTeam2AdminEvent) bool { return event.Action != model.AdminEventActionSsoRequiredOn })
+	_, events := self.readLog(t)
+	made := slices.DeleteFunc(slices.Clone(events), func(event userTeam2LogEvent) bool { return event.Action != model.AdminEventActionSsoRequiredOn })
 	if len(made) != 1 || events[len(events)-1] != made[0] {
 		t.Fatalf("the team's log holds the rule %d times, among %d entries", len(made), len(events))
 	}
@@ -293,8 +294,10 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "dee-email-alone", Subject: "synthetic-other-subject", Email: dee.Email}); err != nil {
 		t.Fatal(err)
 	}
-	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error != nil || !alone.LinkRequired || alone.Pending || alone.Linked || alone.ByJwt != "" {
-		t.Errorf("an email alone signed in: %v", alone.Error)
+	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error != nil || !alone.LinkRequired || alone.LinkCode == "" {
+		t.Errorf("an email alone isn't offered to link its account: %v", alone.Error)
+	} else if alone.Linked || alone.Pending || alone.ByJwt != "" || model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, dee.UserId) != nil {
+		t.Error("an email alone signed in")
 	}
 	self.oidc.assertPending(t, ctx, self.team, self.ana, dee.WorldPerson)
 	waiting := model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, dee.UserId)
@@ -323,15 +326,13 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	self.oidc.assertCredential(t, ctx, self.team, dee.member, active)
 	dee.member.Root = "Bearer " + active.ByJwt
 	dee.phone, dee.close = openUserTeam1TeamPhone(ctx, t, self.world, active.ByJwt, keys)
+	number := awaitUserTeam1Number(ctx, t, dee.phone.app, dee.phone.space.GetApi(), "Dee's phone")
 	if userTeam1KeepsLink(keys, invite.Link) {
 		t.Error("Dee's phone keeps the link it joined by")
 	}
-	number := awaitUserTeam1Number(ctx, t, dee.phone.app, "Dee's phone")
 	self.closing.Screens().Showed("dee's phone", "its number", number)
 	self.closing.Screens().Says("dee's phone", "its number", number)
-	self.person.approve(ctx, t, "ana's phone", self.phone, &casePersonCard{
-		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"admit_role":"member"`},
-	})
+	self.person.approve(ctx, t, "ana's phone", self.phone, userTeam1AdmissionCard(t, number, invite.Role))
 	self.signed("member_admit by Ana's phone")
 	self.signed("sidecar_admit by Ana's phone")
 	dee.config = userTeam1PhoneConfig(ctx, t, dee)
@@ -516,7 +517,7 @@ func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 // Ed is out from that request on, and the second one changes nothing more.
 func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed, qualification *userTeamQualification) {
 	t.Helper()
-	identity := ed.device.Sidecar().Identity()
+	identity, edLog := ed.device.Sidecar().Identity(), ed.device.Follower().Client()
 	self.team.Retire(ed.device)
 	self.expectEdGone(t, ed)
 	asksAgain := func() {}
@@ -601,20 +602,17 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *us
 		t.Error("Ed's laptop reads the handbook again after his deletion")
 	}
 
-	// The directory's removal ended his laptop's client before Ana signed, so it cannot read her signature: once connect's
-	// lease lapses it says by itself that it is out, and never that a signature it did not read says so (§5.6)
-	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "Ed's laptop to say that it is out", func(context.Context) (bool, error) {
-		state := ed.device.Sidecar().Status().State
-		return state == sidecar.SidecarStateUnenrolled || state == sidecar.SidecarStateRevoked, nil
+	// The directory's removal ended his laptop's client before Ana signed. Once connect's lease lapses the laptop is refused,
+	// and it asks until the refusal carries her signature, which alone tells it that it was removed (§5.6)
+	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "Ed's laptop to hold the removal that Ana signed", func(context.Context) (bool, error) {
+		status := ed.device.Sidecar().Status()
+		return status.State == sidecar.SidecarStateRevoked && status.Reason == sidecar.SidecarReasonSigned, nil
 	})
-	verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx)
-	status := ed.device.Sidecar().Status()
-	t.Logf("Ed's laptop stands at %s (%s), its removal verified: %t, %v", status.State, status.Reason, verified, err)
-	if err != nil || verified != (status.State == sidecar.SidecarStateRevoked) || (verified && status.Reason != sidecar.SidecarReasonSigned) {
-		t.Errorf("Ed's laptop stands at %s (%s) with its removal verified: %t, %v", status.State, status.Reason, verified, err)
+	if verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx); err != nil || !verified {
+		t.Errorf("Ed's laptop does not bear out its removal: %t, %v", verified, err)
 	}
-	if row := ed.device.Follower().VerifiedState().SidecarRow(identity.SidecarId); verified != (row.GetRevokedAt() != 0) {
-		t.Errorf("Ed's laptop says %t of a signed removal that its log puts at %d", verified, row.GetRevokedAt())
+	if !edLog.Removed(identity.SidecarId) {
+		t.Error("the log of Ed's laptop does not hold the laptop removed")
 	}
 }
 
@@ -623,17 +621,6 @@ func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
 	t.Helper()
 	clientId := ed.device.Sidecar().Identity().ClientId.String()
 	expectUserStartGone(t, self.closing, "Ed's laptop", clientId)
-	for _, surprise := range []struct {
-		reason  string
-		kind    sidecartest.CaseSurpriseKind
-		pattern string
-	}{
-		{"Ed's laptop is refused and has no signature that says why", sidecartest.CaseSurpriseAlarm, "^" + string(sidecar.SidecarEventRefused) + "$"},
-	} {
-		if err := self.closing.Surprises().Expect(surprise.reason, surprise.kind, surprise.pattern, 0, 2); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // Also: Ana makes a new bearer, and the old one is refused from that answer on. The directory reads Dee under the new
@@ -665,8 +652,8 @@ func (self *userTeam2Leaver) replaceBearer(ctx context.Context, t testing.TB, de
 type userTeam2Removal struct {
 	userDecTeamAnswer
 	Removed     bool              `json:"removed"`
-	SsoRequired bool              `json:"sso_required"`
 	Providers   []json.RawMessage `json:"providers"`
+	SsoRequired bool              `json:"sso_required"`
 	ScimRemoved bool              `json:"scim_removed"`
 	OpenCount   int               `json:"open_count"`
 	Members     []struct {
@@ -677,11 +664,11 @@ type userTeam2Removal struct {
 	} `json:"members"`
 }
 
-// The company leaves its provider, and no other takes its place. Dee can't take it away. Ana can: the team's last provider
-// takes the rule that everybody uses it with it (DESIGN 7.6). Its removal leaves nothing that would end the access of who
-// signs in there, had the provider ended them unseen: the plan names Dee to Ana, and Ana herself, who came in through it
-// before she required it, each with the end they had, and changes nothing. The removal names them again, and so does the
-// team's log, which is where Ana reads it when the removal's answer is lost. The directory's bearer goes with it.
+// The company leaves its provider, and no other takes its place. Ana can stop the rule that everybody uses it and set it
+// again; as the last one the provider takes the rule with it (DESIGN.md 7.6). Dee can't take it away at all. Its removal
+// leaves nothing that would end Ana's access or Dee's, had the provider ended her unseen: the plan names both to Ana,
+// with the end each had, and changes nothing. The removal names them again, and so does the team's log, which is where
+// Ana reads it when the removal's answer is lost. The directory's bearer goes with it.
 func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, qualification *userTeamQualification) {
 	t.Helper()
 	request := fmt.Sprintf(`{"idp_id":%q}`, self.idpId)
@@ -765,7 +752,7 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 		shown, err := self.phone.Team().State()
 		return err == nil && strings.Contains(shown, `"connected":false`) && !strings.Contains(shown, self.idpId) && !strings.Contains(shown, `"sso_required":true`)
 	})
-	log, events := self.adminEvents(t)
+	log, events := self.readLog(t)
 	last := events[max(len(events)-5, 0):]
 	if len(last) != 5 || last[0].Action != model.AdminEventActionIdpRemove || last[1].Action != model.AdminEventActionScimTokenRemove ||
 		last[2].Action != model.AdminEventActionMemberReauthClear || last[2].TargetId != bounds[0].MemberId ||

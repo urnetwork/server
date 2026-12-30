@@ -823,13 +823,16 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		updSays(t, "ur unlock with a wrong pass", on.unlockWith(ctx, t, 1, userStart6NewPass), "pass refused")
 		on.unlockWith(ctx, t, 0, userStart6OldPass)
 	})
-	on.changePass(ctx, t, userStart6OldPass, userStart6NewPass)
+	updSays(t, "ur keychain pass with a wrong pass", on.changePass(ctx, t, 1, userStart6NewPass, userStart6NewPass), "pass refused")
+	on.changePass(ctx, t, 0, userStart6OldPass, userStart6NewPass)
+	self.world.Settings.Pass = userStart6NewPass
 	on.Do(ctx, t, 0, "ur", "lock")
 	on.requireRefused(ctx, t, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
 	on.withoutKeyFile(t, func() {
 		updSays(t, "ur unlock with the old pass", on.unlockWith(ctx, t, 1, userStart6OldPass), "pass refused")
 		on.unlockWith(ctx, t, 0, userStart6NewPass)
 	})
+	updSays(t, "ur keychain pass with the old pass", on.changePass(ctx, t, 1, userStart6OldPass, userStart6OldPass), "pass refused")
 	keychain := []string{"unlock.wrap", "keystore", "net/" + networkId + "/keychain.wrap"}
 	stolen, whole := filepath.Join(self.backups, "stolen"), filepath.Join(self.backups, "whole")
 	on.copyOut(ctx, t, stolen, keychain...)
@@ -895,6 +898,12 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	on.unit(ctx, t, "start")
 	terminal := on.Open(ctx, t, "ur", "unlock")
 	stepCtx, stepCancel := userOffStep(ctx)
+	// the old key file came with it, and where that opens nothing Cleo types her pass
+	if err := terminal.Expect(stepCtx, "pass: "); err == nil {
+		on.Type(t, terminal, userStart6NewPass)
+	} else if !errors.Is(err, computer.ErrNotShown) {
+		t.Fatal(err)
+	}
 	result, err := terminal.Wait(stepCtx)
 	stepCancel()
 	if err != nil {

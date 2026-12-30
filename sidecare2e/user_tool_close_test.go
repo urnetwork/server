@@ -137,6 +137,31 @@ func (self *userToolClose) lostVaults(ctx context.Context, t testing.TB, client 
 	self.signed(lostVaultStatements(ctx, t, client, memberId, self.deviceNames)...)
 }
 
+// Waits until one vault of the member stands in the log client reads: a device whose own came later takes it away in its
+// own time, beside whatever else it signs, and nothing promises which comes first. A case that has a device sign
+// something after such a race waits here before, so that its record has one order.
+func awaitOneMemberVault(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the member to have one vault", func(step context.Context) (bool, error) {
+		if err := client.CatchUp(step); err != nil {
+			return false, err
+		}
+		state, err := client.State().Acl()
+		if err != nil {
+			return false, err
+		}
+		standing := 0
+		for _, repoId := range state.RepoIds() {
+			repo := state.Repo(repoId)
+			if repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && bytes.Equal(repo.GetOwnerMemberId(), memberId.Bytes()) &&
+				repo.GetDeletion() == nil {
+				standing += 1
+			}
+		}
+		return standing == 1, nil
+	})
+}
+
 // What the vaults that lost such a race signed, by the names of the member's devices.
 func lostVaultStatements(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id, deviceNames map[sidecar.Id]string) []string {
 	t.Helper()

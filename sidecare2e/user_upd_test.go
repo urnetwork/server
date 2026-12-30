@@ -425,7 +425,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		clock(0)
 		serve(updRelease5)
 		const old = "is too old to rely on"
-		expired := "The newest signed release of ur " + old + " (it was good until " + newest.Expires.Format(time.DateOnly) + "), so ur can't confirm that it's up to date. ur keeps working."
+		expired := "The newest signed release of ur " + old + " (it was good until " + newest.Expires.UTC().Format(time.DateOnly) + "), so ur can't confirm that it's up to date. ur keeps working."
 		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, old)
 		updSays(tb, "ur status past the expiry", on.Do(ctx, tb, 0, "ur", "status"), "update:     "+expired+"\n", "update:     ur "+updRelease5+" is out (this is "+updRelease3+"): ur update\n")
 		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease5)...)

@@ -419,9 +419,9 @@ func TestE2eUserMaildns3(t *testing.T) {
 		})
 
 		// 5. Sam burns the one that replied. DNS refuses its mail from then on, for good (section 15.9; owner decision 1301).
-		// The null MX is a record of the label's own, so the wildcard answers nothing below the label any more and the copy
-		// there goes with its write; the selector goes once it retired. The label keeps its own copy beside the null MX, so
-		// that all but its MX is still the wildcard's (section 12.7), and the check expects none of it.
+		// The null MX is a record of the label's own, so no wildcard answers below the label any more and the copies there go
+		// with its write (QD-1190); the selector's end takes its key alone. The label keeps its own copy beside the null MX,
+		// so that all but its MX is still the wildcard's (section 12.7), and the check expects none of it.
 		replied := set.serial(ctx, t)
 		if err := sam.mail.Burn(ctx, replying.Address); err != nil {
 			t.Fatal(err)
@@ -429,6 +429,7 @@ func TestE2eUserMaildns3(t *testing.T) {
 		awaitBurnedNullMx(ctx, t, set.world, replyingDomain)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
 		ended := set.journal(ctx, t, replied, sam.apex)
+		key := dnsservice.DnsRecordKey{Owner: selector + "._domainkey." + replyingApex, Type: dns.TypeTXT}
 		below, gone := map[dnsservice.DnsRecordKey]bool{}, map[dnsservice.DnsRecordKey]bool{}
 		for _, record := range wrote[0].Upserts {
 			if record.Owner != replyingApex {
@@ -441,7 +442,7 @@ func TestE2eUserMaildns3(t *testing.T) {
 			}
 		}
 		if len(ended) != 2 || len(ended[0].Upserts) != 1 || ended[0].Upserts[0].Owner != replyingApex || ended[0].Upserts[0].Type != dns.TypeMX ||
-			len(ended[1].Upserts) != 0 || len(ended[1].Deletes) != 1 || !maps.Equal(gone, below) {
+			len(ended[1].Upserts) != 0 || !slices.Equal(ended[1].Deletes, []dnsservice.DnsRecordKey{key}) || !maps.Equal(gone, below) {
 			t.Errorf("the burn and the selector's end wrote %s, not the null MX and then no row, without what the first reply wrote below the label, %+v",
 				maildnsSetRows(ended), wrote[0].Upserts)
 		}

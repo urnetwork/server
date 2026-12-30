@@ -32,7 +32,7 @@ func runUserTeep8(t *testing.T) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
-		text := userTeePublishedText(t, userTeeDisclosure)
+		text := userTeepPublishedText(t)
 		ptest := world.addBeside(text)
 		rota := newUserTeepRota(world)
 		dana := world.addPerson(ctx, "user-teep-8-dana")

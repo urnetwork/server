@@ -12,7 +12,6 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,7 +52,8 @@ func (self *tierSheetPlan) price() string {
 }
 
 // Gives pro.yml the prices of the plans on either side of the compute plans (owner decision 922), which api's sheet reads
-// there as the checkouts do and which the test stack's pro.yml lacks, until the returned pop.
+// there as the checkouts do and which the test stack's pro.yml lacks, until the returned pop. For a world that says by
+// itself what its plans store: tierStoresSellPlans sells them with their storage.
 func tierInstallPlanPrices() func() {
 	config := model.Pro()
 	pro, team := config.Pro, config.Team
@@ -198,37 +198,35 @@ func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTier
 			t.Errorf("the comparison gives %s %q addresses on its own domains", plans[i].site, cell)
 		}
 	}
+	// How many addresses on its own domains a plan has: some, on every one.
+	for i, cell := range self.row(t, "Addresses on your own domains Each one counts as a DNS entry") {
+		if cell == "" || cell[0] < '1' || '9' < cell[0] {
+			t.Fatalf("%s has %q addresses on its own domains", plans[i].site, cell)
+		}
+	}
 	const (
 		always  = "Included, always on"
 		cloud   = "Self-service cloud, or on credits"
-		hosted  = "Billed on compute credits Hosted storage, 0.05 credits a GB a month"
-		above   = " hosted Above that, 0.05 credits a GB a month"
+		more    = " Above that, 0.05 credits a GB a month"
+		islands = "Local islands"
 		monthly = "From monthly compute"
 		search  = "Per search, on credits"
 	)
-	// What a plan includes of storage with URnetwork, which costs no credits (owner decisions 1341 and 1365), is the
-	// sheet's; a plan without any keeps its files on the person's own devices, or pays for each GB.
-	storage := []string{}
+	// What a plan includes of storage with URnetwork, which costs no credits (owner decisions 1341 and 1365), as the page
+	// and the sheet of the app both have it; a plan without any keeps its files on the person's own devices.
 	for i, plan := range plans {
-		included := sheet.Plans[i].StorageByteCount
-		// in GB with at most one place, as the terminal prints it
-		size := strconv.FormatFloat(math.Round(float64(included)/1e8)/10, 'f', -1, 64) + " GB"
-		switch {
-		case plan.plan == "network_pro" && 0 < included:
-			storage = append(storage, "Local islands, or "+size+above)
-		case plan.plan == "network_pro" || plan.plan == "community":
-			storage = append(storage, "Local islands")
-		case plan.plan == "team" && 0 < included:
-			storage = append(storage, size+" hosted per seat, shared by the team"+strings.TrimPrefix(above, " hosted"))
-		case 0 < included:
-			storage = append(storage, size+above)
-		default:
-			storage = append(storage, hosted)
+		want := int64(0)
+		if 0 < plan.credits || plan.plan == "team" {
+			want = tierStoresStorageByteCount
+		}
+		if included := sheet.Plans[i].StorageByteCount; included != want {
+			t.Errorf("the app's sheet includes %d bytes in %s, want %d", included, plan.site, want)
 		}
 	}
+	hosted := fmt.Sprintf("%d GB hosted", tierStoresStorageByteCount/1_000_000_000)
 	for name, want := range map[string][]string{
 		"Mail and indexing enclave": {cloud, cloud, always, always, always, "From the shared balance"},
-		"Storage":                   storage,
+		"Storage":                   {islands, islands, hosted + more, hosted + more, hosted + more, hosted + " per seat, shared by the team" + more},
 		"Monthly compute":           {"Local", "Local", "5 credits", "15 credits", "70 credits", "Billed by usage"},
 		"Web search":                {search, search, monthly, monthly, monthly, "Billed by usage"},
 	} {
@@ -337,7 +335,7 @@ func (self *tierPage) requireStack(t testing.TB) {
 				t.Fatalf("with %s open %s stands at %.0f, not under %s at %.0f", key, keys[j], pose.Heights[keys[j]], keys[j-1], pose.Heights[keys[j-1]])
 			}
 		}
-		// L5 to L2 have a screen on their face, which nothing may cover.
+		// L5 to L2 have a screen or a picture on their face, which nothing may cover.
 		if 3 <= i && i < len(keys)-1 && !slices.Equal(pose.Face, []string{key, key, key, key, key}) {
 			t.Fatalf("with %s open its face shows %q", key, pose.Face)
 		}

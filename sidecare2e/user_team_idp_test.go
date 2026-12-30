@@ -472,14 +472,14 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 	ana := team.Owner
 	next := newUserTeamIdpForAddress(t, self.world, "next-idp."+userTeamIdpDomain, self.discoveryEmail)
 	next.registerProvider(ctx, t, team)
-	// her app hears that the team's provider doesn't answer
-	var discovery controller.NetworkSsoDiscoverResult
-	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", &controller.NetworkSsoDiscoverArgs{Email: self.discoveryEmail,
-		State:         base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android"}`)),
+	discover := &controller.NetworkSsoDiscoverArgs{
+		Email: self.discoveryEmail, State: base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android"}`)),
 		CodeChallenge: controller.NetworkSsoCodeChallenge(server.NewId().String()),
-	}, http.StatusOK, &discovery)
-	if discovery.AuthorizationUrl != "" || discovery.Error == nil || discovery.Error.Code != controller.NetworkSsoErrorProviderUnavailable {
-		t.Fatalf("a sign-in through the closed provider was answered %+v, %+v", discovery, discovery.Error)
+	}
+	var unreached controller.NetworkSsoDiscoverResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", discover, http.StatusOK, &unreached)
+	if unreached.AuthorizationUrl != "" || unreached.Error == nil || unreached.Error.Code != controller.NetworkSsoErrorProviderUnavailable {
+		t.Fatalf("the domain of a team whose first provider is closed led to %q, %v", unreached.AuthorizationUrl, unreached.Error)
 	}
 
 	read := func() *model.NetworkTeamIdpState {

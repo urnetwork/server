@@ -95,16 +95,14 @@ func TestE2eUserInst12(t *testing.T) {
 			return strings.Contains(path, "/src/site/")
 		}
 		before := laptop.harnessFiles(t)
+		// where Dana's own Claude Code sends its model calls, which no project's install names
+		telemetry := filepath.Join("ur", "s5", "harness", inst7Telemetry+".json")
 		// whose install each seal holds: Dana's own, or a project's by its name
 		seals := func(files map[string]string) []string {
 			t.Helper()
 			found := []string{}
 			for path, content := range files {
-				// the telemetry pair beside the seals is the instance's, for every harness that exports its model calls
-				if path == mcp.HarnessTelemetryPath(filepath.Join("ur", "s5")) {
-					continue
-				}
-				if filepath.Dir(path) != filepath.Join("ur", "s5", "harness") || !strings.HasSuffix(path, ".json") {
+				if filepath.Dir(path) != filepath.Join("ur", "s5", "harness") || !strings.HasSuffix(path, ".json") || path == telemetry {
 					continue
 				}
 				seal := &mcp.HarnessSeal{}
@@ -205,6 +203,9 @@ func TestE2eUserInst12(t *testing.T) {
 		}
 		if left := seals(after); !slices.Equal(left, []string{"billing-api", "site"}) {
 			t.Fatalf("the seals left are of %q, not of the two projects", left)
+		}
+		if _, kept := after[telemetry]; kept || before[telemetry] == "" {
+			t.Errorf("Claude Code's model calls had a place before %q, and Dana's uninstall kept it: %v", before[telemetry], kept)
 		}
 	})
 }

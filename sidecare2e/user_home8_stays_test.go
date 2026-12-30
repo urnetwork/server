@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -27,13 +26,9 @@ import (
 // writes and reads as before.
 func TestE2eHome8LogStays(t *testing.T) {
 	requireUserSdkFixture(t)
-	binary := os.Getenv("UR_S5_NATIVE_BINARY")
-	if binary == "" {
-		t.Skip("set UR_S5_NATIVE_BINARY to the paired native ur binary")
-	}
+	binary := requireUserTierStorageCli(t)
 	closing := newCaseClose(t, "HOME-8", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		privacy := newUserVariantPrivacy(t)
 		graces := model.DefaultNetworkDowngradeGraceSettings()
 		graces.SnapshotTtl = 0
 		defer model.Testing_SetNetworkDowngradeGraceSettings(graces)()
@@ -44,7 +39,8 @@ func TestE2eHome8LogStays(t *testing.T) {
 		journey := newUserHome8Journey(ctx, t, world, closing)
 		defer journey.jobs.close()
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
-		sam, ada := journey.open(ctx, "sam", privacy.Canary("Sam's hosted notebook")), journey.open(ctx, "ada", privacy.Canary("Ada's old notebook"))
+		capture := closing.currentCapture()
+		sam, ada := journey.open(ctx, "sam", capture.CanaryText("Sam's hosted notebook")), journey.open(ctx, "ada", capture.CanaryText("Ada's old notebook"))
 		if plan := model.GetNetworkStoragePlan(ctx, ada.NetworkId); plan.Tier != model.NetworkTierFree || plan.OnCredits {
 			t.Fatalf("Ada, who never paid, is on the storage plan %+v", plan)
 		}
@@ -60,6 +56,8 @@ func TestE2eHome8LogStays(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		laptopOf := func(network *userHome8Network) string { return network.Name + "'s laptop" }
+
 		// 1. Sam's files have their 30 days, and Ada's no end. Each is told so, by mail and on the laptop.
 		journey.requireNoGrace(ctx, sam, ada)
 		journey.requirePlanEnd(ctx, sam, true, journey.looked)
@@ -68,6 +66,17 @@ func TestE2eHome8LogStays(t *testing.T) {
 		for _, network := range journey.networks {
 			journey.requireShown(ctx, network)
 			journey.requireStays(ctx, network)
+			says := []string{"mode:       hosted"}
+			if network == sam {
+				says = append(says, "ended. URnetwork keeps what you stored until "+sam.planEnd.day.UTC().Format("Jan 2, 2006")+" (",
+					"You can still read everything. New mail and files need a plan or credit.")
+			}
+			words := journey.storageStatus(ctx, binary, network)
+			if network == ada && (strings.Contains(words, "plan:") || strings.Contains(words, "grace:")) {
+				t.Fatalf("ur storage status tells Ada, who never paid, of a plan's end:\n%s", words)
+			}
+			closing.Screens().Showed(laptopOf(network), "storage status", words)
+			closing.Screens().Says(laptopOf(network), "storage status", says...)
 		}
 		if kept := sam.Owner().Sidecar().StorageStatus().PlanEnd; kept == nil || !kept.Chosen || kept.State != sidecar.QuotaPlanEndStateKept {
 			t.Errorf("Sam ended his plan himself, and his laptop has it as %+v", kept)
@@ -81,11 +90,16 @@ func TestE2eHome8LogStays(t *testing.T) {
 
 		// 2. Sam reads what he has, and a new file is refused. Ada writes and reads.
 		journey.requireReadOnly(ctx, sam)
-		const path, text = "after-the-plan.txt", "Ada's old notebook goes on."
+		const path = "after-the-plan.txt"
+		text := capture.CanaryText("Ada's notebook after the plan")
 		reader := ada.Owner().Sidecar().Identity().SidecarId
 		written := requireUserHomeDowngradeWrite(ctx, t, ada.repo, path, text)
-		requireUserHomeDowngradeRead(ctx, t, ada.repo, path, text, written, reader)
-		journey.requireRead(ctx, ada)
+		closing.Screens().Showed(laptopOf(ada), path, requireUserHomeDowngradeRead(ctx, t, ada.repo, path, text, written, reader))
+		closing.Screens().Says(laptopOf(ada), path, text)
+		for _, network := range journey.networks {
+			closing.Screens().Showed(laptopOf(network), userHome8FilePath, journey.requireRead(ctx, network))
+			closing.Screens().Says(laptopOf(network), userHome8FilePath, network.text)
+		}
 
 		// 3. The log of each takes what its laptop signs.
 		for _, network := range journey.networks {
@@ -97,46 +111,44 @@ func TestE2eHome8LogStays(t *testing.T) {
 				t.Fatalf("%s's log takes no statement: %v", network.Name, err)
 			}
 			journey.requireSettingsStay(ctx, network, before.GetVersion()+1)
+			journey.requireRead(ctx, network)
 		}
 
 		expected := []*caseNetwork{}
 		for _, network := range journey.networks {
-			laptop := network.Owner()
-			closing.Screens().Showed("laptop", userHome8FilePath,
-				requireUserHomeDowngradeRead(ctx, t, network.repo, userHome8FilePath, network.text, network.ack, laptop.Sidecar().Identity().SidecarId))
-			files := []*caseRepoFile{{repo: network.repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}}}
+			owner, laptop := network.Owner(), laptopOf(network)
+			files := []*caseRepoFile{{repo: network.repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: laptop, byteCount: len(network.text)}}}}
 			if network == ada {
-				files = append(files, &caseRepoFile{repo: ada.repo, path: path, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(text)}}})
+				files = append(files, &caseRepoFile{repo: ada.repo, path: path, versions: []*caseFileWrite{{deviceName: laptop, byteCount: len(text)}}})
 			}
 			expected = append(expected, &caseNetwork{
-				network: network.T3Network, client: laptop.Follower().Client(),
-				deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop"},
+				network: network.T3Network, client: owner.Follower().Client(),
+				deviceNames: map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: laptop},
 				files:       files,
-				statements:  []string{"repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop"},
+				statements:  []string{"repo_create by " + laptop, "repo_grant by " + laptop, "repo_grant by " + laptop},
 			})
 		}
-		privacy.Check(ctx, t)
+		// both at once: the two draw on one transfer ledger
 		closing.expect(expected...)
 		closing.finish(ctx, t)
 	})
 }
 
-// What `ur storage status` shows on the network's laptop: the shipped program, asking the laptop's own daemon methods.
+// What ur storage status prints in the owner's terminal on the network's laptop.
 func (self *userHome8Journey) storageStatus(ctx context.Context, binary string, network *userHome8Network) string {
 	t := self.t
 	t.Helper()
-	cli := newUserRevokeCli(ctx, t, binary, network.Owner().Sidecar())
-	defer cli.close(t)
+	cli := newUserPay2CliOf(t, ctx, binary, network.Owner().Sidecar(), nil)
 	for _, method := range sidecar.DaemonStorageMethods(cli.daemon) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
 	}
-	shown, err := cli.command(ctx, "storage", "status").CombinedOutput()
+	words, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "storage", "status"))
 	if err != nil {
-		t.Fatalf("ur storage status on %s's laptop: %v\n%s", network.Name, err, shown)
+		t.Fatalf("ur storage status on %s's laptop: %v\n%s", network.Name, err, words)
 	}
-	return string(shown)
+	return string(words)
 }
 
 // After the plan ended and before the move the network's storage stays where it is, and its laptop reads that it can go

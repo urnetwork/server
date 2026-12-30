@@ -35,33 +35,18 @@ const (
 // and has an AI agent's help.
 var notice10Readers = []string{"a person runs and reviews support every day", "is copied on every message", "an AI agent helping sort and answer"}
 
-// A first version from the time when a company read for support, which it names as the signed list does, and the second in
-// QD-1762's words, both over the one company. The text authored today names none, since support runs on URnetwork's own
-// models (owner decision 1420), so the first is written here. It opens with the sentence agents' readers are approved
-// with, the one summary a recorded route takes.
-func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFlSupportRoute) {
-	t.Helper()
-	disclosures := readSafetyDisclosures(t)
-	i := slices.IndexFunc(disclosures, func(disclosure *sidecar.ComputePolicyDisclosure) bool {
-		return disclosure.Id == sidecar.SupportDisclosureId
-	})
-	if i < 0 {
-		t.Fatal("no support notice is authored")
+// Two policy fixtures over the one company (INTEGRATION.md's NOTICE-10): the version of support as a company reads it, and
+// the second in QD-1762's words. The first opens with the sentence agents' readers are approved with, the one summary a
+// recorded route takes. The authored notice names no company since support moved to URnetwork's own models.
+func readNotice10Routes() (first *userFlSupportRoute, second *userFlSupportRoute) {
+	first, second = userDec7Notices()
+	first.company, second.company = notice10Company, notice10Company
+	// its own words throughout, so that the second notice can be seen to keep none of them
+	first.exposed = []string{
+		"Not end-to-end encrypted: URnetwork, and " + notice10Company + " for it, read everything you and your agents send to support, and nothing else of yours.",
+		"Support's service keeps every message, file, log and reply where " + notice10Company + " reads them.",
 	}
-	words := disclosures[i].English()
-	if strings.Contains(strings.Join(append([]string{words.Summary}, words.Exposed...), "\n"), notice10Company) {
-		t.Fatalf("the authored support notice names %s, which reads nothing for support: %+v", notice10Company, words)
-	}
-	first = &userFlSupportRoute{
-		version: 1, company: notice10Company, summary: userFlTriageReads,
-		exposed: []string{
-			"Not end-to-end encrypted: URnetwork, and " + notice10Company + " for it, read everything you and your agents send to support, and nothing else of yours.",
-			"What you send to support, and each reply, stays readable there.",
-		},
-		private: words.Private,
-	}
-	_, second = userDec7Notices()
-	second.company = notice10Company
+	first.private = []string{"Support reads no repo, mail or conversation of yours."}
 	return first, second
 }
 
@@ -98,7 +83,7 @@ func requireNotice10Company(t testing.TB, cleo *userFlSupporter) {
 func TestE2eUserNotice10(t *testing.T) {
 	qualification := qualifyUserReview(t, "NOTICE-10", 2)
 	closing := newCaseClose(t, "NOTICE-10", nil)
-	first, second := readNotice10Routes(t)
+	first, second := readNotice10Routes()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -185,10 +170,11 @@ func TestE2eUserNotice10(t *testing.T) {
 				t.Errorf("the second notice does not say that %s: %q", words, replaced)
 			}
 		}
-		// the words are generic about the model's provider, which the policy's own line for a company alone names
-		if !strings.Contains(second.summary, dec7ModelReads) || strings.Count(replaced, notice10Company) != 1 ||
-			!strings.Contains(replaced, second.companyLine()) {
-			t.Errorf("the second notice is not generic about the model's provider: %q", replaced)
+		// the authored words are generic about the model's provider; with a company on the signed list the notice names it
+		// once, in the line of its own that has the days it keeps what it reads (owner decision 1420)
+		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(second.summary, notice10Company) ||
+			strings.Count(replaced, notice10Company) != 1 || !strings.Contains(replaced, notice10Company+" reads it and keeps it 0 days.") {
+			t.Errorf("the second notice does not name the company beside its generic words: %q", replaced)
 		}
 		requireNotice10Company(t, cleo)
 		screens.Showed(notice10Phone, "the second notice", replaced)

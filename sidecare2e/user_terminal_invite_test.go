@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +133,8 @@ type userTerminalSignIn struct {
 	kill   func()
 	done   chan struct{}
 	ended  error
+	// how often it offered the person their 12 words
+	wordsOffered atomic.Int32
 }
 
 // Starts one command that signs the person in by a code, and answers once the terminal shows it.
@@ -148,8 +151,8 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 	if err != nil {
 		t.Fatal(err)
 	}
-	go answerTerminalSignIn(screen)
 	signIn := &userTerminalSignIn{output: output.Name(), kill: func() { command.Process.Kill() }, done: make(chan struct{})}
+	go signIn.answer(screen)
 	go func() {
 		signIn.ended = command.Wait()
 		screen.Close()
@@ -163,11 +166,14 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 }
 
 // The person at the terminal joins the team that the invitation is for, and wants nothing of what a login offers at its
-// end. Any other question stays without an answer.
-func answerTerminalSignIn(screen *os.File) {
+// end: they get their 12 words another time. Any other question stays without an answer.
+func (self *userTerminalSignIn) answer(screen *os.File) {
 	questionAnswers := map[string]string{"Join this team with your URnetwork sign-in?": "y\n"}
 	for _, offer := range userOffLoginOffers {
-		questionAnswers[offer] = "n\n"
+		// the 12 words are answered below, where they are counted
+		if offer != userOffWordsOffer {
+			questionAnswers[offer] = "n\n"
+		}
 	}
 	shown, buffer := "", make([]byte, 1024)
 	for {
@@ -178,6 +184,11 @@ func answerTerminalSignIn(screen *os.File) {
 				io.WriteString(screen, answer)
 				shown = rest
 			}
+		}
+		if _, rest, asked := strings.Cut(shown, userOffWordsOffer+userOffNoQuestion); asked {
+			self.wordsOffered.Add(1)
+			io.WriteString(screen, "n\n")
+			shown = rest
 		}
 		if err != nil {
 			return

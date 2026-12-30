@@ -403,25 +403,25 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if !invited.Ok || invited.Invite == "" {
 		t.Fatalf("the Admin's invitation answered code %q: %s", invited.Code, invited.Message)
 	}
-	parsed, err := sidecar.ParseMemberInvite(invited.Invite, nil)
-	if err != nil {
-		t.Fatalf("Cleo opens Ben's invitation: %v", err)
+	cleoInvite := keepUserTeam1Invite(t, cleoPerson, bridge.MemberRole_MEMBER_ROLE_MEMBER, invited.Invite)
+	// his phone made the link, so it alone can check what Cleo's laptop proves, and his yes there signs her and the laptop
+	cleoInvite.Admit = func(ctx context.Context, joining *sidecar.Sidecar) error {
+		number, err := joining.SafetyNumber()
+		if err != nil {
+			return err
+		}
+		// as his Team page does when he opens it
+		if _, err := benPhone.app.Core().ReadMemberJoins(ctx); err != nil {
+			return err
+		}
+		approveUserTeam1InTheApp(ctx, t, closing, "Ben", benPhone.app, number, cleoInvite.Role)
+		return nil
 	}
-	defer parsed.Erase()
-	cleo, err := team.Accept(ctx, cleoPerson, &WorldTeamInvite{Email: cleoPerson.Email, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER, InviteId: parsed.InviteId(), invite: parsed})
+	cleo, err := team.Accept(ctx, cleoPerson, cleoInvite)
 	if err != nil {
 		t.Fatalf("Cleo accepts Ben's invitation: %v", err)
 	}
-	if _, err := team.AdmitMember(ctx, desktop, cleo); err != nil {
-		t.Fatal(err)
-	}
-	// Ben's phone made the invitation, so it alone lets her laptop in
-	devices, err := team.EnrollMemberDevices(ctx, cleo, 1, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	letInUserByInvite(ctx, t, newCasePerson(closing, "ben", nil), "Ben's phone", benPhone.app, invited.Invite, cleo, devices[0].Sidecar())
-	if err := team.FollowMemberDevice(ctx, cleo, devices[0]); err != nil {
+	if _, err := team.AddMemberDevices(ctx, cleo, cleoInvite, 1); err != nil {
 		t.Fatal(err)
 	}
 	dee := addUserDec3SeatBuyer(ctx, world, closing, team, ben, ana, benPhone)
@@ -459,8 +459,10 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
+				// Ben's role comes once his phone is in (owner decision 1126)
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop", "admin_set by Ana's desktop",
-				"member_admit by Ana's desktop", "sidecar_admit by Ben's phone",
+				// Cleo, by the link that Ben's phone made, and Dee, by Ana's
+				"member_admit by Ben's phone", "sidecar_admit by Ben's phone",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
 			},
 		},

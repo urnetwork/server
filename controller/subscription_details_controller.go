@@ -104,6 +104,9 @@ type SubscriptionDetail struct {
 
 type SubscriptionDetailsResult struct {
 	Subscriptions []*SubscriptionDetail `json:"subscriptions"`
+	// Whether the network has Pro now, read for each answer. The entries don't tell: a payment that came back takes Pro
+	// away while its subscription goes on, and a compute plan brings Pro with no entry.
+	Pro bool `json:"pro"`
 	// gate for the Stripe billing portal link: the portal errors without one.
 	// True when the server can name the network's Stripe customer
 	// (stripeNetworkHasCustomer), including a checkout's customer that has no
@@ -244,6 +247,7 @@ func clearSubscriptionDetailsCached(ctx context.Context, networkId server.Id) {
 func SubscriptionDetails(clientSession *session.ClientSession) (*SubscriptionDetailsResult, error) {
 	networkId := clientSession.ByJwt.NetworkId
 	if cached := getSubscriptionDetailsCached(clientSession.Ctx, networkId); cached != nil {
+		cached.Pro = model.IsProNetwork(clientSession.Ctx, networkId)
 		return cached, nil
 	}
 	// read before the store lookups: a cancel that lands during them bumps it
@@ -265,8 +269,8 @@ func SubscriptionDetails(clientSession *session.ClientSession) (*SubscriptionDet
 		model.SubscriptionMarketStripe,
 	)
 	result := buildSubscriptionDetails(clientSession.Ctx, renewals, lastStripeRenewal, stripeCustomerId, &subscriptionStoreLookups)
-	isPro := model.IsProNetwork(clientSession.Ctx, networkId)
-	applySubscriptionPlanLabel(result, model.IsNetworkFounder(clientSession.Ctx, networkId, isPro))
+	result.Pro = model.IsProNetwork(clientSession.Ctx, networkId)
+	applySubscriptionPlanLabel(result, model.IsNetworkFounder(clientSession.Ctx, networkId, result.Pro))
 	settings := stripeDunningSettingsFunc()
 	now := stripeDunningNow()
 	applyStripePaymentFailure(

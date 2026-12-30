@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -793,8 +794,11 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 		}
 		home.closes(t, desktop, laptop)
 		// the desktop's own log, which the laptop's repos came into in the move's order: the mail's two, made there by the
-		// laptop, and Sam's vault, merged into the desktop's own, which the laptop is an admin of
-		statements, moved, vaults := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}, 0, 0
+		// laptop, and Sam's vault, merged into the desktop's own. The laptop makes itself an admin of that one, once: by itself
+		// as soon as it holds the vault's key, or as the move comes to it, so the close takes that statement at any place
+		state := desktop.app.Core().ConfigFollower().Client().State()
+		statements, moved := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}, 0
+		vaults, administered := 0, 0
 		for index := range migration.Repos.Len() {
 			repo := migration.Repos.Get(index)
 			kind := strings.ToLower(strings.TrimPrefix(repo.Kind, "REPO_KIND_"))
@@ -803,16 +807,30 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 				statements, moved = append(statements, "repo_create("+kind+") by "+laptop.Name), moved+1
 			case repo.Vault && repo.ClashId != nil:
 				vaults += 1
+				for clashIndex := range migration.Clashes.Len() {
+					clash := migration.Clashes.Get(clashIndex)
+					if clash.ClashId == nil || clash.ClashId.String() != repo.ClashId.String() {
+						continue
+					}
+					vaultId, err := sidecar.ParseId(clash.WithRepoId.String())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if slices.ContainsFunc(state.Repo(vaultId).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+						return bytes.Equal(admin.GetSidecarId(), laptop.sidecarId.Bytes()) && admin.GetRemovedAt() == 0
+					}) {
+						administered += 1
+					}
+				}
 			}
 			t.Logf("the move's repo %d is a %s, a vault %t, clashing %t", index, kind, repo.Vault, repo.ClashId != nil)
 		}
-		if moved != 2 {
-			t.Errorf("the move lists %d of the mail's two repos", moved)
+		if moved != 2 || vaults != 1 {
+			t.Errorf("the move lists %d of the mail's two repos and %d vaults that both had", moved, vaults)
 		}
-		if vaults != 1 {
-			t.Errorf("the move merges %d vaults, not Sam's one", vaults)
+		if administered != vaults {
+			t.Errorf("the laptop merged Sam's vault into the desktop's and is no admin of it")
 		}
-		requireVaultAdmin(t, desktop.app.Core().ConfigFollower().Client(), laptop.Name, laptop.sidecarId)
 		home.finish(t, []*bwApp{desktop, laptop}, statements)
 	})
 }

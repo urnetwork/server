@@ -362,7 +362,7 @@ func updRestart(ctx context.Context, t testing.TB, on *userOffComputer) {
 	updAwaitRestart(ctx, t, on, "", before)
 }
 
-// Waits for the daemon the unit started, opens its keychain and waits for the network.
+// Waits for the daemon the unit started, opens its keychain as a person does after a start, and waits for the network.
 func updUnlock(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	if err := s5Wait(ctx, func() error {

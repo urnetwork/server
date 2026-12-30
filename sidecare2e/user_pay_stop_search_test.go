@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
@@ -439,15 +440,23 @@ func (self *userPay7Payer) requireRefused(ctx context.Context) {
 // Dana takes the web search clause as it stands, and her search client opens.
 func (self *userPay7Payer) admitSearch(ctx context.Context, caller *directComputeCaller) *sidecar.WebSearchClient {
 	self.t.Helper()
-	self.world.acceptSearchClause(self.t, ctx, caller.device)
+	self.world.acceptSearchClause(self.t, ctx, caller.device, nil)
 	return self.openSearch(caller)
 }
 
 // The network's Owner accepts the web search clause on device, without which no search of the network leaves a device.
-func (self *directComputeWorld) acceptSearchClause(t testing.TB, ctx context.Context, device *sidecart3.T3Device) {
+// open says whether its searches are open, for a case whose own stand-in takes them, and nil has them open, as the world's
+// broker takes them (installWorldSearchTerms).
+func (self *directComputeWorld) acceptSearchClause(t testing.TB, ctx context.Context, device *sidecart3.T3Device, open func() bool) {
 	t.Helper()
 	settings := self.computeLedgerWorld.settings
-	t.Cleanup(installWorldSearchTerms(settings, "Synthetic web search clause."))
+	const text = "Synthetic web search clause."
+	if open == nil {
+		t.Cleanup(installWorldSearchTerms(settings, text))
+	} else {
+		clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: text}
+		t.Cleanup(handler.InstallComputeTermsSearchOpenForTest(settings, clause, open))
+	}
 	if _, err := computeledger.ComputeRebuild(self.env, ctx, settings, device.Sidecar().Identity().NetworkId, self.inferenceBudgets); err != nil {
 		t.Fatal(err)
 	}

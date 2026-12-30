@@ -16,9 +16,14 @@ package controller
 //	                 now
 //
 // The team's last Owner is not among them: that deletion is refused
-// (network_remove_providers.go). The sign-in is the deletion's own
-// (model.PrepareAccountRemoval), and one to a Team hears of that Team alone,
-// since the Team's admins may have a hand in such a sign-in.
+// (network_remove_providers.go), and the answer's refusal says so beforehand. An
+// app ends the person's sign-ins at other companies before it asks for the
+// deletion, since nothing can end them after, and it asks here first, so that a
+// refused deletion has ended none.
+//
+// The sign-in is the deletion's own (model.PrepareAccountRemoval), and one to a
+// Team hears of that Team alone, since the Team's admins may have a hand in such
+// a sign-in. The refusal names the Team that the deletion itself would name.
 
 import (
 	"context"
@@ -44,6 +49,20 @@ type AccountRemovalTeam struct {
 
 type GetAccountRemovalTeamsResult struct {
 	Teams []*AccountRemovalTeam `json:"teams"`
+	// what POST /auth/network-delete would answer now, before it changes
+	// anything: the caller is a Team's last Owner, or their sign-in is too old
+	// for it. Left out where neither refuses it
+	Refusal *NetworkRemoveResultError `json:"refusal,omitempty"`
+}
+
+func accountRemovalRefusal(clientSession *session.ClientSession, removal *model.AccountRemoval) *NetworkRemoveResultError {
+	if clientSession.LimitedSignIn() {
+		return &NetworkRemoveResultError{Code: session.SignInAgainCode, Message: session.SignInAgainMessage()}
+	}
+	if last := removal.LastOwnerTeam(clientSession.Ctx); last != nil {
+		return networkRemoveLastTeamOwnerError(last).Error
+	}
+	return nil
 }
 
 func GetAccountRemovalTeams(clientSession *session.ClientSession) (*GetAccountRemovalTeamsResult, error) {
@@ -59,7 +78,7 @@ func accountRemovalTeams(
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Sign in to your account first.")
 	}
 	ctx := clientSession.Ctx
-	result := &GetAccountRemovalTeamsResult{Teams: []*AccountRemovalTeam{}}
+	result := &GetAccountRemovalTeamsResult{Teams: []*AccountRemovalTeam{}, Refusal: accountRemovalRefusal(clientSession, removal)}
 	for _, membership := range removal.SigningMemberships(ctx) {
 		member := membership.Member
 		signatures, err := adminSignatures(ctx, member.NetworkId)

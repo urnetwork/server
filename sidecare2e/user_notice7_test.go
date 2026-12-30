@@ -112,8 +112,7 @@ type notice7Team struct {
 	ownerOfRecord server.Id
 }
 
-// Makes a Team of Ana's with Ben as its second Owner. He has a device in it: nobody becomes an Owner before one of their
-// own stands (sidecar's config_owner.go; owner decisions 1315, 1338).
+// Makes a Team of Ana's with Ben in it as a second Owner, on a device of his own: nobody is made an Owner without one.
 func (self *notice7World) newTeam(ctx context.Context, t testing.TB, name string) *notice7Team {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()

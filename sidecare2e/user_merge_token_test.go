@@ -97,16 +97,35 @@ func (self *mergeTlsSite) saveInvites(ctx context.Context, rules string, emails 
 	return nil
 }
 
-// Has the publisher read its own network's newest rules, as its follower does by itself a moment later.
+// Has the publisher read its own network's newest rules, as its follower does by itself a moment later. A new config is
+// in force at once with every page closed and nobody invited, and its route tables and invitations follow once the
+// publisher has read the head that it names: only then does the front serve by them.
 func (self *mergeTlsSite) follow(ctx context.Context, t testing.TB) {
 	t.Helper()
 	network := self.publisher.network
-	client := self.publisher.device.Follower().Client()
+	follower := self.publisher.device.Follower()
+	client := follower.Client()
 	if err := client.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := network.Sync(ctx, client.Pin().GetVersion()); err != nil {
+	version := client.Pin().GetVersion()
+	if err := network.Sync(ctx, version); err != nil {
 		t.Fatal(err)
+	}
+	acl := follower.AclFollower()
+	for {
+		state, detail := acl.RulesChanged()
+		// the position first: the rules read after it are its own head's, or none yet
+		installed, _ := acl.GrantsChanged()
+		if local, _ := acl.Local(); version <= installed && local != nil {
+			return
+		}
+		select {
+		case <-state:
+		case <-detail:
+		case <-ctx.Done():
+			t.Fatalf("the publisher of %s has the rules at %d and not those of the config at %d: %v", self.host, installed, version, ctx.Err())
+		}
 	}
 }
 

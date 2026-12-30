@@ -51,7 +51,7 @@ func TestE2eUserTier26(t *testing.T) {
 		world.awaitApiProjection(ctx, laptop)
 		credits := 15 * computeLedgerCredit
 		world.paidLot(ctx, sidecar.Id(network.NetworkId), credits)
-		awaitEvsHeardOfCredit(ctx, t, world.usage, network.NetworkId)
+		world.awaitCredited(ctx, network.NetworkId)
 
 		repo, err := network.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {
@@ -269,7 +269,7 @@ func TestE2eUserTier27(t *testing.T) {
 		client := world.client(device)
 		computeledger.RegisterComputeSpendableService("tier-27", computeLedgerStripeBuyer{networkId: networkId})
 		world.paidLot(ctx, networkId, 4*computeLedgerCredit)
-		awaitEvsHeardOfCredit(ctx, t, world.usage, network.NetworkId)
+		world.awaitCredited(ctx, network.NetworkId)
 		world.publishCatalog(ctx)
 		projectId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
@@ -519,7 +519,7 @@ func TestE2eUserTier28(t *testing.T) {
 		world.awaitApiProjection(ctx, cleoLaptop)
 		credits := 6 * computeLedgerCredit
 		world.paidLot(ctx, networkId, credits)
-		awaitEvsHeardOfCredit(ctx, t, world.usage, team.NetworkId)
+		world.awaitCredited(ctx, team.NetworkId)
 		world.publishCatalog(ctx)
 
 		// two members' uploads, one reserve on the one balance
@@ -674,7 +674,7 @@ func TestE2eUserTier29(t *testing.T) {
 		world.awaitApiProjection(ctx, device)
 		credits := 20 * computeLedgerCredit
 		world.paidLot(ctx, networkId, credits)
-		awaitEvsHeardOfCredit(ctx, t, world.usage, network.NetworkId)
+		world.awaitCredited(ctx, network.NetworkId)
 		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatalf("create Dana's project: %v", err)

@@ -323,7 +323,7 @@ func TestE2eUserDue14(t *testing.T) {
 
 		// the bench's last release found less wrong with the drifting model, and her runs went by that
 		before := &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: string(due14Drifting), Family: "synthetic-drifting", ProviderModelId: version,
-			HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: due14Before,
+			GpuCount: userTeeModelGpuCount, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: due14Before,
 			HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: due14Before, DeadlineDriftTurns: 4, DeadlineEstimatePercent: 130}}
 		released := dana.release(ctx, t, signed, before)
 		dana.catalog(ctx, t, due14Before, before)

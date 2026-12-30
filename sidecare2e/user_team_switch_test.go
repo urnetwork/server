@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // TEAM-1 once the invitation is taken: Ben has a network of his own on his phone, joins Ana's team from it and opens the
 // team there, then goes back and forth. What becomes of his own network, its device and its files is §7.5's switch.
@@ -222,10 +222,10 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 		}
 		handset := newUserTeam1Handset(t, world)
 		defer handset.close(t)
-		own := handset.signIn(ctx, t, ben.PersonalNetworkId, ben.PersonalRoot)
-		if _, err := handset.phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-			t.Fatalf("Ben's own network stands: %v", err)
-		}
+		handset.signIn(ctx, t, ben.PersonalNetworkId, ben.PersonalRoot)
+		// an app starts a network only as its person asks for it on the set-up page (owner decision 1148)
+		(&userVariantWorld{Space: handset.phone.space, Credential: handset.root}).standAppOn(ctx, t, handset.phone, sidecar.StorageModeHosted)
+		own := handset.phone.app.Core().Identity()
 		const note = "the ladder is at Rosa's"
 		repo, err := sdk.ParseId(userVariantResult(ctx, t, "make Ben's notes", func(callback sdk.SidecarResultCallback) {
 			handset.phone.app.GetEvs().CreateRepo("general", "Ben's notes", false, callback)
@@ -258,11 +258,10 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 		if joined.SidecarId == own.SidecarId || bytes.Equal(joined.IdentityPublicKey, own.IdentityPublicKey) {
 			t.Error("Ben's phone is the same device in both networks")
 		}
-		askUserTeam1ByKeptLink(ctx, t, handset.phone.app, handset.phone.space.GetApi())
-		number := awaitUserTeam1Number(ctx, t, handset.phone.app, "Ben's phone")
+		number := awaitUserTeam1Number(ctx, t, handset.phone.app, handset.phone.space.GetApi(), "Ben's phone")
 		closing.Screens().Showed("Ben's phone", "its number", number)
 		closing.Screens().Says("Ben's phone", "its number", number)
-		approveUserTeam1OnLaptop(ctx, t, world, laptop, number, joined.SidecarId)
+		approveUserTeam1OnLaptop(ctx, t, world, laptop, number, joined.SidecarId, invite.Role)
 		userRecoveryWait(ctx, t, "Ben's phone to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, handset.phone.app).Admitted, nil
 		})

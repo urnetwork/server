@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -272,6 +273,52 @@ func (self *merge14Team) checkUnserved(ctx context.Context, t testing.TB, world 
 	}
 	if names, err := model.NewSocketStore(nil, nil).LiveTlsNames(ctx, connect.Id(self.NetworkId)); err != nil || len(names) != 0 {
 		t.Fatalf("the Team's live names are %v, %v, want none", names, err)
+	}
+}
+
+// DNS holds nothing for a share of the Team: the policy it reads allows none and publishes no host of Dana's scope, and
+// name answers as a host there that no member has. Both have the addresses of the scope's wildcard, which stands in a
+// verified network for the members' computers that may serve assistants (§12.7).
+func (self *merge14Team) checkNoShareInDns(ctx context.Context, t testing.TB, world *World, name string, zone string, settings *WorldDnsSettings) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	if err := dnsCertsRetry(ctx, settings.RetryInterval, func() error {
+		snapshot, status := self.gate.State(sidecar.Id(self.NetworkId))
+		if status != sidecar.AclGateLoaded || snapshot == nil {
+			return errors.New("the Team's policy is not read")
+		}
+		now := server.NowUtc()
+		published := model.DnsEdgePublishedOf(snapshot.Acl, snapshot.Config, now)
+		scopeHeld, listed := model.DnsEdgeZoneGrantsOf(published, now, nil).ScopeWildcards[merge14Scope]
+		if published.ProgramSharesAllowed || !listed || scopeHeld {
+			return fmt.Errorf("DNS reads shares allowed %t, the scope listed %t and held by a grant %t", published.ProgramSharesAllowed, listed, scopeHeld)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nobody := merge14Host(sidecar.NewId()) + "." + merge14Scope + "." + zone
+	for _, rrType := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		if err := dnsCertsRetry(ctx, settings.RetryInterval, func() error {
+			answers := map[string][]netip.Addr{}
+			for _, host := range []string{name, nobody} {
+				answer, err := world.DnsQuery(ctx, host, rrType, settings)
+				if err != nil {
+					return err
+				}
+				if answer.Rcode != dns.RcodeSuccess {
+					return fmt.Errorf("%s of %s answered %s", dns.TypeToString[rrType], host, dns.RcodeToString[answer.Rcode])
+				}
+				answers[host] = dnsCertsAnswerAddresses(answer, dns.Fqdn(host), rrType)
+			}
+			if want := dnsCertsLbAddresses(world, rrType); !slices.Equal(answers[name], want) || !slices.Equal(answers[nobody], want) {
+				return fmt.Errorf("%s of the share's name is %v and of a name nobody has %v, want %v", dns.TypeToString[rrType], answers[name], answers[nobody], want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -613,7 +660,7 @@ func TestE2eUserMerge14(t *testing.T) {
 			t.Fatalf("a share's sheet under team: %+v", reviewed)
 		}
 
-		// off answers 404 at the next request, then holds no listener
+		// off answers 404 at the next request, then holds no listener, and DNS tells nothing of the share
 		team.setShare(ctx, t, shares, "off")
 		merge14Gone(ctx, t, anonymous, shares.page)
 		for _, path := range []string{"", "/graph", "/program.agentx"} {
@@ -630,14 +677,7 @@ func TestE2eUserMerge14(t *testing.T) {
 		merge14Refused(ctx, t, tlsSettings, "a desktop that serves its share under off", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.ListenProgramSharePublish(ctx, host, &sidecar.ProgramShareHostOrigin{MemberId: team.dana.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
-		// the scope's wildcard answers on: a verified network's computers may serve outside assistants at hosts that no grant
-		// names (§13.9; owner decisions 1596 and 1597), and nothing listens at the share's
-		if _, err := world.AwaitDnsAnswer(ctx, dns.Fqdn(name), dns.TypeA, func(answer *dns.Msg) bool {
-			addresses := dnsCertsAnswerAddresses(answer, dns.Fqdn(name), dns.TypeA)
-			return len(addresses) != 0 && slices.Equal(addresses, dnsCertsLbAddresses(world, dns.TypeA))
-		}, shares.stack.settings.Dns); err != nil {
-			t.Fatal(err)
-		}
+		team.checkNoShareInDns(ctx, t, world, name, zone, shares.stack.settings.Dns)
 
 		// a new share the policy allows again, up on one desktop, is in the check's list by its lease alone
 		team.setShare(ctx, t, shares, "anyone")

@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -79,6 +80,26 @@ func (self *userPlanWorld) requireNoLogin(t testing.TB, ctx context.Context, dev
 	}
 }
 
+// Has each of devices ask after its member's removal, which the admin has signed by now, and waits until it holds that
+// signature: our servers' refusal of its credential carries it, and only that ends what it may use here. One that they
+// refused before the admin signed asks again by itself, and a claim could tell it nothing more.
+func hearUserPlanRemoval(t testing.TB, ctx context.Context, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		core := device.Sidecar()
+		if core.Status().State != sidecar.SidecarStateUnenrolled {
+			if _, err := core.VerifyRevocationClaim(ctx); err != nil {
+				t.Fatalf("%s did not ask after its member's removal: %v", device.Name, err)
+			}
+		}
+		userRecoveryWait(ctx, t, device.Name+" to hold its member's signed removal", func() (bool, error) {
+			status := core.Status()
+			return status.State == sidecar.SidecarStateRevoked && status.Reason == sidecar.SidecarReasonSigned,
+				fmt.Errorf("it stands at %s (%s)", status.State, status.Reason)
+		})
+	}
+}
+
 // Waits until device, whose person ended its login or was removed, uses none: it lists none, or may hold none any more. A
 // device that was removed has no state left to list one by.
 func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice) {
@@ -96,27 +117,6 @@ func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice
 		}
 		return err == nil, err
 	})
-}
-
-// The person's devices learn that they were removed, by the hint that each one's connection hands on. A login is in its
-// device's own state alone (DESIGN-COMPUTE 30.6), so no store refuses it to one that has not heard. The team's directory
-// ends a removed member's clients before the admin's device signs the removal, so a device can be refused before there is
-// anything signed to read: it says that it is out, and never that a removal it did not read says so (DESIGN 5.6,
-// D-CORE-29).
-func (self *userPlanPerson) hearRemoval(t testing.TB, ctx context.Context) {
-	t.Helper()
-	for _, device := range self.devices {
-		core := device.Sidecar()
-		verified, err := core.VerifyRevocationClaim(ctx)
-		if err != nil {
-			t.Fatalf("%s did not judge its own removal: %v", device.Name, err)
-		}
-		status := core.Status()
-		if isOut := !verified && status.State == sidecar.SidecarStateUnenrolled && status.Reason == sidecar.SidecarReasonRefused; !isOut &&
-			(!verified || status.State != sidecar.SidecarStateRevoked) {
-			t.Fatalf("%s stands at %s (%s) after its removal, verified: %t", device.Name, status.State, status.Reason, verified)
-		}
-	}
 }
 
 // device, a page or one that nobody signed in to ChatGPT on, asks OpenAI nothing and is given no answer.

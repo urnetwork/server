@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -63,9 +64,8 @@ type userTeeOffers struct {
 	stateLock sync.Mutex
 	// The provider the broker names in place of the picked one, empty for none.
 	instead string
-	// What the broker answered each create it was sent, and the name each was to have.
-	refusals     []error
-	refusedNames []string
+	// What the broker answered each create it was sent.
+	refusals []error
 }
 
 // What the provider asks for an hour.
@@ -183,7 +183,6 @@ func (self *userTeeOffers) Run(ctx context.Context, review sidecar.EnclaveLaunch
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.refusals = append(self.refusals, err)
-		self.refusedNames = append(self.refusedNames, review.Name)
 		return nil, errors.Join(sidecar.ErrSidecarEffectNotDone, err)
 	}
 	return review.EnclaveId.Bytes(), nil
@@ -333,8 +332,7 @@ func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, re
 	}
 }
 
-// Nothing waits on her phone, no machine runs, and the broker was sent requests creates. The app shows each of those as
-// failed, which it does for ten minutes, and no other enclave.
+// Nothing waits on her phone, no machine runs, no card stands, and the broker was sent requests creates.
 func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when string, requests int) {
 	t := self.dana.world.t
 	t.Helper()
@@ -346,26 +344,14 @@ func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when strin
 	if err != nil || len(machines) != 0 {
 		t.Fatalf("%s: the broker runs %d machines, %v", when, len(machines), err)
 	}
-	listed, err := self.dana.app.Enclaves().List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cards []*sidecar.EnclaveSummary
-	if err := json.Unmarshal([]byte(listed), &cards); err != nil {
-		t.Fatal(err)
+	// a create that the broker refused made nothing, which whoever asked heard from it, so no card stays of it
+	encoded, err := self.dana.app.Enclaves().List()
+	cards := []*sidecar.EnclaveSummary{}
+	if err != nil || json.Unmarshal([]byte(encoded), &cards) != nil || len(cards) != 0 {
+		t.Fatalf("%s: the app shows the enclaves %s, %v", when, encoded, err)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	names := []string{}
-	for _, card := range cards {
-		if card.State != sidecar.EnclaveStartFailed || card.SidecarId != nil {
-			t.Errorf("%s: the app shows %s as %s", when, card.Name, card.State)
-		}
-		names = append(names, card.Name)
-	}
-	if !slices.Equal(names, self.refusedNames) {
-		t.Fatalf("%s: the app shows the enclaves %s, wanted %q", when, listed, self.refusedNames)
-	}
 	if len(self.refusals) != requests {
 		t.Fatalf("%s: the broker was sent %d creates, wanted %d: %v", when, len(self.refusals), requests, self.refusals)
 	}
@@ -681,21 +667,52 @@ func (self *userTeeRegionTrips) connect(_ context.Context, host string) time.Dur
 }
 
 // Publishes a policy that also admits the release's AWS enclaves: AMD machines at AP.
-func (self *userTeeWorld) publishAwsEnclaves() {
+func (self *userTeeWorld) publishAwsEnclaves() *computetest.FakeGceRelease {
 	self.t.Helper()
+	evidence := self.seller.evidence
+	root := sha256.Sum256([]byte("user-tee enclave payload"))
+	profile := evidence.SnpProfile("aws-snp-enclave", evidence.SnpImage("user-tee enclave"))
+	profile.GuestVersion, profile.PayloadRootSha256 = aloneCloudVersion, hex.EncodeToString(root[:])
 	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		evidence := self.seller.evidence
-		root := sha256.Sum256([]byte("user-tee enclave payload"))
-		profile := evidence.SnpProfile("aws-snp-enclave", evidence.SnpImage("user-tee enclave"))
-		profile.PayloadRootSha256 = hex.EncodeToString(root[:])
-		self.cloudRelease = newUserCloudRelease(self.t, evidence)
-		self.cloudRelease.list(sidecar.CloudAws, profile)
 		policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
 			Id: sidecar.EnclaveProviderAws, Cpus: []string{sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelAp,
 			Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
 			Roots:   []*sidecar.ComputePolicyProviderRoot{}, Models: []*sidecar.ComputePolicyModel{}, Profiles: []*sidecar.ComputePolicyProfile{profile},
 		})
 	})
+	signer, err := evidence.NewGce(nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	release, err := signer.Release(&computetest.FakeGceReleaseArgs{Version: aloneCloudVersion, Machines: []*computetest.FakeGceReleaseMachine{
+		{Cloud: sidecar.CloudReleaseCloudAws, MachineType: userTeeAwsMachine, Vcpus: 2, Profile: profile},
+	}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return release
+}
+
+// AWS's cpu-2.
+const userTeeAwsMachine = "m6a.large"
+
+// The disks of an enclave in a cloud account: the smallest data disk, and the machine's own two (sidecar's
+// cloud_aws_price.go).
+const userTeeAwsDisksGiB = 10 + sidecar.CloudAwsBootDiskGiB + sidecar.CloudEnclaveScratchGiB
+
+// Has the devices that settings make check an enclave's image against release, as a program checks it against its own
+// release's: without one no app offers an enclave in a person's own cloud. Nil leaves them as they are.
+func trustUserTeeRelease(t testing.TB, settings *sidecar.CloudSettings, release *computetest.FakeGceRelease) {
+	t.Helper()
+	if release == nil {
+		return
+	}
+	source, err := release.Source()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	settings.SetEnclaveReleaseForTest(source, release.Keys)
 }
 
 // TEE-6's cloud wizard, on her phone: each region of an enclave in her own cloud with its price and round trip, and the
@@ -703,15 +720,18 @@ func (self *userTeeWorld) publishAwsEnclaves() {
 func TestE2eUserTee6CloudRegions(t *testing.T) {
 	const cheaper, dearer = "us-east-2", "eu-west-1"
 	trips := &userTeeRegionTrips{trips: map[string]time.Duration{}}
+	// what her devices, made once the policy is out, check the enclaves' image against
+	var release *computetest.FakeGceRelease
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
+		trustUserTeeRelease(t, settings, release)
+		// what a release names for a stack in her account: comparing regions makes none and asks AWS nothing
+		settings.Aws.TemplateUrl, settings.Aws.DeviceTemplateUrl = userEnc5Template, userEnc5DeviceTemplate
 		// the dated table a release carries
 		settings.Aws.PriceTable = sidecar.CloudPriceTable{
 			Date:                  "2026-12-01",
 			VmNanoUsdPerHour:      map[string]map[string]int64{cheaper: {"m6a.large": 20_000_000}, dearer: {"m6a.large": 22_000_000}},
 			DiskGibNanoUsdPerHour: map[string]int64{cheaper: 100_000, dearer: 100_000},
 		}
-		// a version makes an AWS machine, and so prices one, once its settings name the release's template
-		settings.Aws.TemplateUrl = userEnc5Template
 		settings.SetRegionConnectForTest(trips.connect)
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "comparing regions is a read, which her record takes nothing of")
@@ -720,7 +740,7 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 	}}
 	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
-		world.publishAwsEnclaves()
+		release = world.publishAwsEnclaves()
 		dana := world.addPerson(ctx, "user-tee-6-regions")
 		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
 		// where her machine might stand is between her phone and her cloud
@@ -750,8 +770,13 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 			return nil
 		}
 
-		// the machine's own disks, which each region sells for the same
-		const disks = (sidecar.CloudAwsBootDiskGiB + sidecar.CloudEnclaveScratchGiB) * 100_000
+		// The first ask begins the read of the image's release, and says that nothing is offered until it is in.
+		trips.set(cheaper, 95*time.Millisecond)
+		trips.set(dearer, 12*time.Millisecond)
+		awaitPassiveVaultT3(t, ctx, "the release of the enclaves' image", func(context.Context) (bool, error) {
+			return read().Ok, nil
+		})
+
 		// the cheaper region at each distance from her, and the one the wizard preselects, empty for none
 		for _, step := range []struct {
 			cheaper   time.Duration
@@ -764,9 +789,6 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 		} {
 			trips.set(cheaper, step.cheaper)
 			trips.set(dearer, step.dearer)
-			// the first look has the signed release of the enclaves' image read in the background, and no region offers
-			// an enclave until then (sidecar/cloud_enclave_offer.go)
-			awaitPassiveVaultT3(t, ctx, "the regions on her phone", func(context.Context) (bool, error) { return read().Ok, nil })
 			reply := read()
 			offers := []*sidecar.CloudRegionOffer{}
 			if err := json.Unmarshal(reply.Data, &offers); !reply.Ok || err != nil || len(offers) != 2 {
@@ -776,7 +798,10 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 				region string
 				hour   uint64
 				trip   time.Duration
-			}{{region: cheaper, hour: 23_000_000 + disks, trip: step.cheaper}, {region: dearer, hour: 25_200_000 + disks, trip: step.dearer}} {
+			}{
+				{region: cheaper, hour: 22_000_000 + userTeeAwsDisksGiB*100_000, trip: step.cheaper},
+				{region: dearer, hour: 24_200_000 + userTeeAwsDisksGiB*100_000, trip: step.dearer},
+			} {
 				offer := offers[index]
 				if offer.Region != want.region || offer.HourNanoUsd != want.hour || offer.Preferred != (want.region == step.preselect) ||
 					time.Duration(offer.RoundTripMicros)*time.Microsecond < want.trip || want.trip+time.Microsecond <= time.Duration(offer.RoundTripMicros)*time.Microsecond ||
@@ -859,11 +884,6 @@ func (self *userTeeOwnCloud) requireNoRow(ctx context.Context, when string) {
 // a field the row does not have.
 func (self *userTeeOwnCloud) requireRow(ctx context.Context, size string, want sidecar.CloudEnclaveOffer) {
 	self.world.t.Helper()
-	// the first look finds the signed release of the enclaves' image unread and has it read in the background, and no
-	// enclave has a price until then (sidecar/cloud_enclave_offer.go)
-	awaitPassiveVaultT3(self.world.t, ctx, "her phone's first price of an enclave in her cloud", func(ctx context.Context) (bool, error) {
-		return self.read(ctx, sidecar.CloudKindAgentsEnclave, size).Ok, nil
-	})
 	for _, kind := range []string{sidecar.CloudKindAgentsEnclave, sidecar.CloudKindIndexerEnclave} {
 		reply := self.read(ctx, kind, size)
 		offers := []sidecar.CloudEnclaveOffer{}
@@ -904,8 +924,11 @@ func (self *userTeeOwnCloud) connect(ctx context.Context, cloud string, account 
 // nothing picked. The apps sort it into the providers' offers.
 func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 	clouds := newUserTeeClouds()
+	// what her devices, made once the policy is out, check the enclaves' image against
+	var release *computetest.FakeGceRelease
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
+		trustUserTeeRelease(t, settings, release)
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "a price is a read, which her record takes nothing of; the machine's admission is ENC-5's")
 		closing.Screens().Says(userTeePhone, userTeeOfferOwn, `"holder":"AWS"`, `"label":"AP"`, "could change what it boots without your devices seeing")
@@ -913,19 +936,24 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 	}}
 	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
-		world.publishAwsEnclaves()
+		release = world.publishAwsEnclaves()
 		own := newUserTeeOwnCloud(ctx, world, clouds, "user-tee-6-own-cloud")
 		dana := own.dana
 		own.requireNoRow(ctx, "with no cloud connected")
 		own.connect(ctx, sidecar.CloudAws, clouds.aws.Account(), userEnc5AwsRegion)
 		world.cutAt(ctx, 0, 1, dana)
 
-		// the release's dated price: the machine, AWS's tenth for SEV-SNP, ten GiB of disk beside the machine's own, and its address
+		// The first ask begins the read of the image's release, and says that nothing is offered until it is in.
+		awaitPassiveVaultT3(t, ctx, "the release of the enclaves' image", func(context.Context) (bool, error) {
+			return own.read(ctx, sidecar.CloudKindAgentsEnclave, "cpu-2").Ok, nil
+		})
+
+		// the release's dated price: the machine, AWS's tenth for SEV-SNP, ten GiB of disk, the machine's own disks and its
+		// address
 		own.requireRow(ctx, "cpu-2", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudAws, Region: userEnc5AwsRegion, Shape: "cpu-2", Label: sidecar.ComputeLabelAp, Holder: "AWS",
-			Disclosure: "AWS, and whoever holds this AWS account, could change what it boots without your devices seeing",
-			HourNanoUsd: userEnc5AwsSmallNanoUsd + userEnc5AwsSmallNanoUsd/10 +
-				(10+sidecar.CloudAwsBootDiskGiB+sidecar.CloudEnclaveScratchGiB)*userEnc5AwsDiskNanoUsd + userEnc5AwsAddressNanoUsd,
+			Disclosure:  "AWS, and whoever holds this AWS account, could change what it boots without your devices seeing",
+			HourNanoUsd: userEnc5AwsSmallNanoUsd + userEnc5AwsSmallNanoUsd/10 + userTeeAwsDisksGiB*userEnc5AwsDiskNanoUsd + userEnc5AwsAddressNanoUsd,
 		})
 
 		// a policy that no longer admits AWS's enclaves takes the row away
@@ -940,27 +968,47 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 }
 
 // The policy admits enclaves in her own Google Cloud on both its confidential machines: a TDX one at A1, and an AMD one,
-// whose label is AP whatever the line says.
-func (self *userTeeWorld) publishGoogleEnclaves() {
+// whose label is AP whatever the line says. The answer is the signed release that lists the image for the two machine
+// types an app offers, without which no app offers an enclave there.
+func (self *userTeeWorld) publishGoogleEnclaves(amd string, tdx string) *computetest.FakeGceRelease {
+	self.t.Helper()
+	release, publish := self.signGoogleEnclaves(amd, tdx)
+	publish()
+	return release
+}
+
+// publishGoogleEnclaves with the policy still to come: publish puts it out.
+func (self *userTeeWorld) signGoogleEnclaves(amd string, tdx string) (release *computetest.FakeGceRelease, publish func()) {
 	self.t.Helper()
 	evidence := self.seller.evidence
-	self.cloudRelease = newUserCloudRelease(self.t, evidence)
-	google := self.cloudRelease.google
-	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		root := sha256.Sum256([]byte("user-tee enclave payload"))
-		profiles := []*sidecar.ComputePolicyProfile{
-			google.TdxProfile("gcp-tdx-enclave", evidence.TdxImage("user-tee enclave")), google.SnpProfile("gcp-snp-enclave", "user-tee enclave"),
-		}
-		for _, profile := range profiles {
-			profile.PayloadRootSha256 = hex.EncodeToString(root[:])
-		}
-		self.cloudRelease.list(sidecar.CloudGcp, profiles...)
-		policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
-			Id: sidecar.EnclaveProviderGcp, Cpus: []string{sidecar.ComputePolicyCpuTdx, sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelA1,
-			Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
-			Roots:   google.Roots(), Models: []*sidecar.ComputePolicyModel{}, Profiles: profiles,
+	google, err := evidence.NewGce(nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	root := sha256.Sum256([]byte("user-tee enclave payload"))
+	profiles := []*sidecar.ComputePolicyProfile{
+		google.TdxProfile("gcp-tdx-enclave", evidence.TdxImage("user-tee enclave")), google.SnpProfile("gcp-snp-enclave", "user-tee enclave"),
+	}
+	for _, profile := range profiles {
+		profile.GuestVersion, profile.PayloadRootSha256 = aloneCloudVersion, hex.EncodeToString(root[:])
+	}
+	release, err = google.Release(&computetest.FakeGceReleaseArgs{Version: aloneCloudVersion, Machines: []*computetest.FakeGceReleaseMachine{
+		{Cloud: sidecar.CloudReleaseCloudGcp, MachineType: tdx, Vcpus: 4, Profile: profiles[0]},
+		{Cloud: sidecar.CloudReleaseCloudGcp, MachineType: amd, Vcpus: 2, Profile: profiles[1]},
+	}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return release, func() {
+		self.t.Helper()
+		self.publishPolicy(func(policy *sidecar.ComputePolicy) {
+			policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
+				Id: sidecar.EnclaveProviderGcp, Cpus: []string{sidecar.ComputePolicyCpuTdx, sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelA1,
+				Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
+				Roots:   google.Roots(), Models: []*sidecar.ComputePolicyModel{}, Profiles: profiles,
+			})
 		})
-	})
+	}
 }
 
 // TEE-6's row for her own Google Cloud, beside the providers' offers: once her phone has made a machine in her project,
@@ -974,9 +1022,16 @@ func TestE2eUserTee6CustodianRow(t *testing.T) {
 		sidecartest.FakeGcpEnclaveSkus("n2d", regions...), sidecartest.FakeGcpEnclaveSkus("c3", regions...)[:4]...,
 	)))
 	const checksAll, checksReport = "Your devices check everything it boots", "Google vouches for the rest of what it boots"
+	const amdMachine, tdxMachine = "n2d-standard-2", "c3-standard-4"
+	// what her devices, made once the policy is out, check the enclaves' image against
+	var release *computetest.FakeGceRelease
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
-		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes["cpu-4"] = "c3-standard-4"
+		if machine := settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes["cpu-2"]; machine != amdMachine {
+			t.Errorf("Google Cloud's cpu-2 is a %s, and the release lists %s", machine, amdMachine)
+		}
+		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes["cpu-4"] = tdxMachine
+		trustUserTeeRelease(t, settings, release)
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "a price is a read, which her record takes nothing of; the machine's admission is ENC-5's")
 		closing.Screens().Says(userTeePhone, userTeeOfferOwn, `"holder":"Google Cloud"`, `"label":"A1"`, checksAll)
@@ -984,28 +1039,33 @@ func TestE2eUserTee6CustodianRow(t *testing.T) {
 		closing.Screens().Says(userTeePhone, userTeeOfferOwn, sidecar.CloudCodeNotOffered, "unavailable on this device")
 	}}
 	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
-		world.publishGoogleEnclaves()
+		release = world.publishGoogleEnclaves(amdMachine, tdxMachine)
 		own := newUserTeeOwnCloud(ctx, world, clouds, "user-tee-6-custodian")
 		own.requireNoRow(ctx, "with no cloud connected")
 		own.phone.signInGoogle(ctx, world.t)
 		own.connect(ctx, sidecar.CloudGcp, userEnc5Project, userEnc5GcpRegion)
 		world.cutAt(ctx, 0, 1, own.dana)
 
-		// a vCPU, four GiB of memory and the confidential fee on both for each vCPU; and for the machine ten GiB of disk
-		// beside its own, and its address
+		// The first ask begins the read of the image's release, and says that nothing is offered until it is in.
+		awaitPassiveVaultT3(world.t, ctx, "the release of the enclaves' image", func(context.Context) (bool, error) {
+			return own.read(ctx, sidecar.CloudKindAgentsEnclave, "cpu-2").Ok, nil
+		})
+
+		// a vCPU, four GiB of memory and the confidential fee on both for each vCPU, ten GiB of disk, the machine's own disks
+		// and its address
 		const vcpuNanoUsd = sidecartest.FakeGcpCoreNanoUsd + sidecartest.FakeGcpConfidentialCoreNanoUsd +
 			4*(sidecartest.FakeGcpRamNanoUsd+sidecartest.FakeGcpConfidentialRamNanoUsd)
-		gcp := sidecar.DefaultCloudGcpSettings()
-		machineNanoUsd := uint64((10+gcp.BootDiskGiB+sidecar.CloudEnclaveScratchGiB)*sidecartest.FakeGcpDiskNanoUsd + gcp.PriceAddressNanoUsdPerHour)
+		google := sidecar.DefaultCloudGcpSettings()
+		fixedNanoUsd := uint64((10+google.BootDiskGiB+sidecar.CloudEnclaveScratchGiB)*sidecartest.FakeGcpDiskNanoUsd + google.PriceAddressNanoUsdPerHour)
 		asked := len(clouds.gcp.Calls())
 		own.requireRow(ctx, "cpu-2", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudGcp, Region: userEnc5GcpRegion, Shape: "cpu-2", Label: sidecar.ComputeLabelAp, Holder: "Google Cloud",
 			Disclosure:  "Your devices check its chip's report and its firmware. " + checksReport,
-			HourNanoUsd: 2*vcpuNanoUsd + machineNanoUsd,
+			HourNanoUsd: 2*vcpuNanoUsd + fixedNanoUsd,
 		})
 		own.requireRow(ctx, "cpu-4", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudGcp, Region: userEnc5GcpRegion, Shape: "cpu-4", Label: sidecar.ComputeLabelA1, Holder: "Google Cloud",
-			Disclosure: checksAll, HourNanoUsd: 4*vcpuNanoUsd + machineNanoUsd,
+			Disclosure: checksAll, HourNanoUsd: 4*vcpuNanoUsd + fixedNanoUsd,
 		})
 		if calls := len(clouds.gcp.Calls()); calls != asked {
 			world.t.Fatalf("pricing her own cloud asked Google %d times", calls-asked)

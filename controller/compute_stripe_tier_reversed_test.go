@@ -129,7 +129,8 @@ func TestComputeStripeTierMonthThatWentBackEndsItsPro(t *testing.T) {
 	})
 }
 
-// Hands the webhook the events of a payment that went back, which find nothing of compute's to reverse.
+// Hands the webhook the events of a payment that went back, which find nothing of compute's to reverse. The handlers of
+// plans have them next and record that they matched nothing.
 func (self *testComputePayOnce) wentBackUnseen(step string) {
 	self.t.Helper()
 	for _, sent := range self.rail.Events().All() {
@@ -144,6 +145,27 @@ func (self *testComputePayOnce) wentBackUnseen(step string) {
 		if handled, _, err := self.instance.Webhook(self.ctx, event); err != nil || handled {
 			self.t.Fatalf("%s: %s with no lot yet: handled %t, %v", step, sent.Type, handled, err)
 		}
+		object := &computeStripeEventObject{}
+		if err := json.Unmarshal(event.Data.Object, object); err != nil {
+			self.t.Fatal(err)
+		}
+		reversalIds, chargeId := []string{object.Id}, stripeIdFromRaw(object.Charge)
+		if sent.Type == "charge.refunded" {
+			client, err := self.instance.client()
+			if err != nil {
+				self.t.Fatal(err)
+			}
+			refunds, err := self.instance.refundsOf(self.ctx, client, object.Id)
+			if err != nil {
+				self.t.Fatal(err)
+			}
+			reversalIds, chargeId = refunds.ids, object.Id
+		}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			for _, reversalId := range reversalIds {
+				servermodel.AddComputeStripeReversalInTx(tx, self.ctx, reversalId, chargeId, servermodel.PaymentReconcileActionRefundUnmatched)
+			}
+		})
 	}
 }
 

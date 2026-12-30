@@ -33,9 +33,6 @@ const (
 	thrSessionCheck = "sh test.sh"
 	// how long one repository's checks wait for another's to run beside them
 	thrSessionMeets = time.Minute
-	// For a run in a session to finish. It asks before and after each command whether the session still stands, which its
-	// host answers for one run at a time and from the store: some thousand reads a run.
-	thrSessionFinishes = 2 * time.Minute
 )
 
 // The repositories' tests: every file that still says TODO fails one.
@@ -607,7 +604,7 @@ func thrFinished(review *sidecar.ThreadReview, id string) (string, bool) {
 // Waits until the thread closes on the merge commit the host then has at main, and answers that commit.
 func (self *thrDesk) awaitFinished(ctx context.Context, id string, fullName string, branch string) *computetest.FakeGitCommit {
 	self.t.Helper()
-	review := awaitThrLeftWithin(ctx, self.t, thrSessionFinishes, self.desk.app, branch+" finished", func(review *sidecar.ThreadReview) bool {
+	review := awaitThrFinish(ctx, self.t, self.desk.app, branch+" finished", func(review *sidecar.ThreadReview) bool {
 		_, finished := thrFinished(review, id)
 		return finished
 	})

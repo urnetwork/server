@@ -190,11 +190,11 @@ func (self *userPay6Companion) checkpointAt(ctx context.Context, world *computeL
 		t.Fatal("the PAY-6 fault must stop only the owned EVS block")
 	}
 	self.evidence.DuringHTTP = refusal.Status
-	devices, included := int64(userPay6ProDevices), int64(userPay6ProStorage)
+	devices, storageRule, included := int64(userPay6ProDevices), "", int64(userPay6ProStorage)
 	if tier == model.NetworkTierFree {
-		devices, included = userPay6FreeDevices, userPay6EndedPlanStorage
+		devices, storageRule, included = userPay6FreeDevices, sidecar.QuotaStorageRuleStays, userPay6EndedPlanStorage
 	}
-	requireUserPay6Limits(ctx, t, world.World, phone, tier, devices, included)
+	requireUserPay6Limits(ctx, t, world.World, phone, tier, devices, storageRule, included)
 	if err := world.Start(WorldBlockEvs); err != nil {
 		t.Fatalf("restart PAY-6 EVS on the same private stores: %v", err)
 	}
@@ -208,7 +208,7 @@ func (self *userPay6Companion) checkpointAt(ctx context.Context, world *computeL
 		after.SignerSidecarId != before.SignerSidecarId || after.ClientId != before.ClientId || !bytes.Equal(recovered, body) {
 		t.Fatalf("PAY-6 did not recover the same laptop-signed revision on the same phone: %v", err)
 	}
-	requireUserPay6Limits(ctx, t, world.World, phone, tier, devices, included)
+	requireUserPay6Limits(ctx, t, world.World, phone, tier, devices, storageRule, included)
 	self.evidence.Faults++
 }
 

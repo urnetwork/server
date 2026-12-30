@@ -105,21 +105,24 @@ func runUserTierUpgrade(t *testing.T) {
 		if plans.Plans[2].ComputeCredits != 5 || plans.Plans[3].ComputeCredits != 15 {
 			t.Fatalf("the sheet compares %+v with %+v", plans.Plans[2], plans.Plans[3])
 		}
-		// the Android phone names the App Store on the iPhone that bought the plan, and sells the next one here all the
-		// same (DESIGN-COMPUTE 48.6): a checkout that Dana leaves unpaid changes nothing. ur sends her to the App Store
+		// the plan is the App Store's on the iPhone that bought it, and the Android phone says so
 		world.requireStorePeriod(android, sidecar.ComputeTierMini, "active", mini)
 		const where = "Change Compute Mini in the App Store on " + userTierUpgradeIphone
 		if line := readUserTiers(t, android.app).Period.StoreChangeLine(); line != where {
 			t.Fatalf("the Android phone says %q, want %q", line, where)
 		}
+		// paying is taken where the person is (§48.6): the phone's core, which knows no store, opens Stripe's page for a
+		// plan of its own beside the App Store's, as our own Android build does. Google Play's build never asks for that
+		// page (sdk TestSidecarComputeStoreBuysBesideAnotherStore). Opened and left, it changes nothing
 		sessions := world.stripe.RequestCount(userTierCheckoutRoute)
-		if url, err := android.app.Compute().Subscribe(sidecar.ComputeTierPro.String()); err != nil || !strings.HasPrefix(url, "https://") {
-			t.Fatalf("the Android phone opens %q for Compute Pro, %v", url, err)
+		if url, err := android.app.Compute().Subscribe(sidecar.ComputeTierPro.String()); err != nil || !strings.HasPrefix(url, world.checkoutUrlBase) {
+			t.Fatalf("the Android phone was offered Compute Pro at %q, %v", url, err)
 		}
 		if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 1 {
-			t.Fatalf("Compute Pro beside a plan of the App Store opened %d Stripe checkouts", opened)
+			t.Fatalf("the Android phone's one page opened %d Stripe checkouts", opened)
 		}
 		world.requireStorePeriod(android, sidecar.ComputeTierMini, "active", mini)
+		// `ur` sends the change to the store
 		sessions = world.stripe.RequestCount(userTierCheckoutRoute)
 		terminal := newUserPay2Cli(t, ctx, executable, android.core)
 		output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "compute", "plan", "pro"))
@@ -127,7 +130,7 @@ func runUserTierUpgrade(t *testing.T) {
 			t.Fatalf("ur compute plan pro on an App Store plan: %v\n%s", err, output)
 		}
 		if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 0 {
-			t.Fatalf("ur compute plan pro on an App Store plan opened %d Stripe checkouts", opened)
+			t.Fatalf("ur opened %d Stripe checkouts for a plan from the App Store", opened)
 		}
 
 		// she moves up on the iPhone: its report and the store's notice, each twice, credit it once

@@ -87,7 +87,7 @@ func runUserTeep10(t *testing.T) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		codenames := newUserTeepCodenames(t)
-		pending := userTeePublishedText(t, userTeeDisclosure)
+		pending := userTeepPublishedText(t)
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			policy.Disclosure(userTeeDisclosure).Locales = []*sidecar.ComputePolicyDisclosureText{pending}
 		})
@@ -99,7 +99,7 @@ func runUserTeep10(t *testing.T) {
 		partner := world.addSeller(userTeepStagingSlug, 100, userTeeWeights, userTeeBenchScore)
 		joining := func(seller *userTeeOtherSeller, name string) *sidecar.ComputePolicyChangeSet {
 			return &sidecar.ComputePolicyChangeSet{
-				Providers:   []*sidecar.ComputePolicyProvider{seller.service.PolicyProvider()},
+				Providers:   []*sidecar.ComputePolicyProvider{world.sellerLine(seller.service)},
 				Disclosures: []*sidecar.ComputePolicyDisclosureChange{rota.fact("inference:"+seller.service.Slug(), userTeepNamed(pending, name))},
 			}
 		}
@@ -162,7 +162,7 @@ func runUserTeep10(t *testing.T) {
 		}
 
 		// Step 3: the codename's own slug is no slug, in a policy or in a catalog.
-		hyphenedLine := *partner.service.PolicyProvider()
+		hyphenedLine := *world.sellerLine(partner.service)
 		hyphenedLine.Id = userTeepCodenameSlug
 		for name, builder := range map[string]*sidecar.ComputePolicyBuilder{"staging": userTeepBuilder(world, nil), "production": rota.builder(nil)} {
 			_, err := userTeepSign(world, builder, world.verified.Load(), &sidecar.ComputePolicyChangeSet{Providers: []*sidecar.ComputePolicyProvider{&hyphenedLine}})
@@ -300,7 +300,7 @@ func (self *userTeepCodenames) requireSignerRefusals(rota *userTeepRota, partner
 	german.Locale, german.Summary = "de", "In einer TEE auf einer Maschine von "+userTeepCodename+"."
 	translated := rota.fact(userTeeDisclosure, text)
 	translated.Disclosure.Locales = append(translated.Disclosure.Locales, &german)
-	profile := *partner.service.PolicyProvider().Profiles[0]
+	profile := *world.sellerLine(partner.service).Profiles[0]
 	profile.Id = userTeepCodenameSlug + "-tdx"
 	direct := world.verified.Load().Direct
 	provider := *direct.Providers[0]

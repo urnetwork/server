@@ -151,21 +151,19 @@ func requireUserBot7PlanOnce(t testing.TB, name string, calls []computetest.Fake
 // as a weak harness does.
 func readUserBot7PlanRequest(t testing.TB, request computetest.FakePlanRequest) (tools []string, weak bool) {
 	t.Helper()
-	body := struct {
-		Tools []struct {
-			Type  string `json:"type"`
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-		} `json:"tools"`
-	}{}
-	if err := json.Unmarshal(request.Body, &body); err != nil {
+	declared, err := userPlanTools(request.Body)
+	if err != nil {
 		t.Fatalf("read the request the company took: %v", err)
 	}
-	if len(body.Tools) != 1 || body.Tools[0].Type != "namespace" {
-		t.Fatalf("the company took its tools as %+v, not in one namespace", body.Tools)
+	sent := struct {
+		Tools []struct {
+			Type string `json:"type"`
+		} `json:"tools"`
+	}{}
+	if err := json.Unmarshal(request.Body, &sent); err != nil || len(sent.Tools) != 1 || sent.Tools[0].Type != "namespace" {
+		t.Fatalf("the company took its tools as %+v, not in one namespace: %v", sent.Tools, err)
 	}
-	for _, tool := range body.Tools[0].Tools {
+	for _, tool := range declared {
 		tools = append(tools, tool.Name)
 	}
 	slices.Sort(tools)

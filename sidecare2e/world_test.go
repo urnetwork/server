@@ -247,9 +247,10 @@ type WorldSettings struct {
 	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
 	// case that reads the ledger after each of many writes. 0: production's.
 	EvsUsageWindow time.Duration
-	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout). 0:
-	// worldEvsPurgeDrainTimeout, since production's is over a minute and what the purge leaves is the sweep's; a case that
-	// reads what a stopping evs still deletes sets its own.
+	// How long evs's block, as it stops, waits for the replaced content that falls due (evsservice.PurgerSettings.
+	// DrainTimeout): a second, which leaves the rest in the world's own buckets, and they go with the world. 0:
+	// production's, over a minute, for a case that stops evs and then holds a stored count, a charge for it or the stores'
+	// own objects to a figure. A case that reads them only while evs runs needs none: the wait is a stop's alone.
 	EvsPurgeDrainTimeout time.Duration
 	// What evs's block counts by how long it has taken a network's writes (evsservice.QuotaGateSettings.Clock), for a case
 	// that moves its devices' clock alone past a session claim's term. nil: production's.
@@ -413,6 +414,7 @@ func DefaultWorldSettings() *WorldSettings {
 		NetworkCount:                2,
 		ClientsPerNetwork:           3,
 		EvsInstanceFormat:           sidecar.EvsRepoFormat2,
+		EvsPurgeDrainTimeout:        time.Second,
 		AclContractGate:             false,
 		InternalGateBearerByteCount: server.DefaultInternalGateSettings().BearerByteCount,
 		StopTimeout:                 90 * time.Second,

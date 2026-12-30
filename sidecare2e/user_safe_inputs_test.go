@@ -78,27 +78,7 @@ func (self *safeDesk) approveAddress(ctx context.Context, t testing.TB, gate *si
 // Delivers a plain message to Dana's address from the internet; its id as mail_list and mail_read name it.
 func (self *safeDesk) receiveMail(ctx context.Context, t testing.TB, subject string, body string) string {
 	t.Helper()
-	settings := defaultWorldSmokeMailSettings().Mail
-	_, domain, _ := strings.Cut(self.mailbox.Address, "@")
-	receiver := self.network.Clients[len(self.network.Clients)-1]
-	key, err := receiver.Sidecar().TlsDeviceKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	spki := key.SpkiSha256()
-	dns, err := self.world.AwaitMailDns(ctx, domain, [][]byte{spki[:]}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	messageId := fmt.Sprintf("%x@florist.example", sha256.Sum256([]byte(subject)))
-	if err := self.world.AwaitMailDelivery(ctx, &WorldMailDelivery{Dns: dns, From: safeMailSender, To: []string{self.mailbox.Address},
-		Message: worldMailMessageBytes(safeMailSender, self.mailbox.Address, subject, messageId, body)}, settings); err != nil {
-		self.world.FailProgress(t, "the delivery of "+subject, err, nil)
-	}
-	message, err := self.world.AwaitMailMessage(ctx, self.laptop, self.mailbox.Mail, subject, nil, settings)
-	if err != nil {
-		self.world.FailProgress(t, "Dana's mailbox", err, nil)
-	}
+	message := self.mailbox.receive(ctx, t, self.world, safeMailSender, subject, body)
 	id, err := sidecar.IdFromBytes(message.Entry.Entry.GetId())
 	if err != nil {
 		t.Fatal(err)

@@ -71,8 +71,9 @@ type caseCloseSettings struct {
 	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
 	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
 	RelayMostByteCount int64
-	// What two devices comparing their logs' heads once draw of a relay, both ways, and the most any two of a hosted
-	// network may draw so in a case that says nothing of its own of the relay (case_close_witness_test.go).
+	// What one start of one of two devices sends between them, both ways, its sessions, Hello, head check and tries at a
+	// direct path, and the most any two of a hosted network may draw so in a case that says nothing of its own of the
+	// relay (case_close_witness_test.go).
 	WitnessExchangeByteCount int64
 	WitnessMostByteCount     int64
 	// the most one network's contracts with volunteers' exits may draw
@@ -172,9 +173,14 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		RedisFamilies:      defaultCaseRedisFamilies(),
 		Leases:             defaultCaseLeases(),
 		RelayMostByteCount: 256 * 1024 * 1024,
-		// measured with the Hello and the lists of small cases: 38 KB in START-4, 48 KB in STORE-4 and 68,448 bytes in
-		// BW-12, with room for longer lists
-		WitnessExchangeByteCount: 80 * 1024,
+		// About 65 KB by the design for one start of one of the two, of what no companion contract carries: 23 KB of
+		// identity proofs, three of 7.5 KB, each sent once (connect's EncryptionSettings.IdentityProofResendInterval);
+		// 18 KB of a Hello and its answer, 9.1 KB each (DESIGN 6.5); 5 KB of the head check, in two envelopes; 3 KB of
+		// the TLS handshakes and receipts; and 16 KB of direct setups, eight of 2 KB, which is what connect begins in
+		// the first twelve minutes where the two have no direct path (P2pTransportSettings.ReconnectMaxTimeout).
+		// The logs of 28 December agree: a pair that started once each came to 98 KB before the first repeated proof,
+		// and grew by 16 KB a minute at a setup every 15 s of each side, which is where the 2 KB are from.
+		WitnessExchangeByteCount: 64 * 1024,
 		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
 		CarriedMostByteCount: 256 * 1024 * 1024,
@@ -252,6 +258,8 @@ type caseClose struct {
 	// how often each client connected to the exchange, by its network: the first connection of a start, and each one made
 	// again for one that was lost. server keeps no row of a connection that closed
 	networkIdClientIdConnectionCounts map[server.Id]map[server.Id]int
+	// when each client was there, by its connections to the exchange and its requests (case_close_gone_test.go)
+	presence casePresence
 	// the commands the person typed, for the case's example (case_example_test.go)
 	typedCommands map[*exec.Cmd]*caseTypedCommand
 	// the auth keys that may still admit a device at the case's end, by reason
@@ -489,14 +497,17 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^)]+\), which a release asks for`, 0, 8*len(released)); err != nil {
 		t.Fatal(err)
 	}
+	surprises.Explain(self.presence.explain)
 	surprises.Collect(func(ctx context.Context) error {
 		log, err := self.readServiceLog()
 		if err != nil {
 			return fmt.Errorf("the services' log: %w", err)
 		}
+		now := time.Now()
 		for _, line := range strings.Split(string(log), "\n") {
 			if line != "" {
 				surprises.LogLine("services", line)
+				self.presence.serviceLine(line, sidecartest.CaseLogLineTime(line, now))
 			}
 		}
 		return nil
@@ -626,12 +637,14 @@ const caseExchangeName = "exchange"
 func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
 	if self.settings.DropTraffic {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			self.countConnection(r)
+			_, end := self.countConnection(r)
+			defer end()
 			handler.ServeHTTP(w, r)
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		self.countConnection(r)
+		signedIn, end := self.countConnection(r)
+		defer end()
 		capture := self.currentCapture()
 		if capture == nil {
 			http.Error(w, "the case's capture does not stand yet", http.StatusServiceUnavailable)
@@ -642,7 +655,7 @@ func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
 			defer self.stateLock.Unlock()
 			self.exchangeReached = true
 		}()
-		capture.WrapExchange(caseExchangeName, handler, self.countStart).ServeHTTP(w, r)
+		capture.WrapExchange(caseExchangeName, handler, signedIn).ServeHTTP(w, r)
 	})
 }
 
@@ -719,6 +732,10 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 // The routes of api's that a device's order for a certificate carries its service token to.
 var caseCertRoutes = regexp.MustCompile(`^(GET|POST) /tls/(certs|cert-order|cert-register|custom-(claim|progress|account|challenge))[/?\n]`)
 
+// The one route whose request carries an invitation's bearer in its head: `ur` accepts with a command, whose body the
+// consent page shows (DESIGN 7.5).
+var caseInviteAcceptRoute = regexp.MustCompile(`^POST /network/member-invite-accept[?\n]`)
+
 // The routes of the DNS API that a service of the platform carries its class's bearer to (owner decision 417).
 var caseDnsInternalRoutes = regexp.MustCompile(`^[A-Z]+ /dns/internal/`)
 
@@ -750,9 +767,9 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
-	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it, or the header
-	// where ur login joins, whose command names its hash alone (§7.5); its join secret, which only the two people hold, is
-	// in none and is a kind of its own
+	// others do. A member invite's bearer is in api's answer that mints it and the body that reads it or joins by it,
+	// and in the head of the accept of `ur` alone (below), whose command names its hash alone (§7.5); its join secret,
+	// which only the two people hold, is in none and is a kind of its own
 	expected := [][2]string{
 		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
 		{"member_invite", "api response body"}, {"member_invite", "api request body"},
@@ -780,6 +797,7 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// of a service on its internal ones
 	if err := errors.Join(
 		capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes),
+		capture.ExpectCredentialAt("member_invite", sidecartest.PrivacyClassHandler, "api request head", caseInviteAcceptRoute),
 		capture.ExpectCredentialAt("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head", caseDnsInternalRoutes),
 	); err != nil {
 		t.Fatal(err)
@@ -1250,8 +1268,15 @@ func (self *caseClose) keepLog(client *sidecar.ConfigClient) {
 // Keeps what client holds of its log once it has caught up, for a case that reads the log before its close: the close
 // needs no such call (followLog).
 func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
-	if err := client.CatchUp(ctx); err != nil {
-		return err
+	left := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.logsLeft[weak.Make(client)]
+	}()
+	if !left {
+		if err := client.CatchUp(ctx); err != nil {
+			return err
+		}
 	}
 	self.followLog(client)
 	return nil

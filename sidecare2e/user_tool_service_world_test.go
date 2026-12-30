@@ -269,7 +269,7 @@ func (self *userToolServices) googleDefinition() *sidecar.ServiceDefinition {
 		},
 		Mask: []string{}, Rotation: &sidecar.ServiceRotation{Kind: sidecar.ServiceRotationNone},
 		Revocation: &sidecar.ServiceRevocation{Kind: sidecar.ServiceRevocationRfc7009},
-		ModelRule:  sidecar.ServiceModelLimitedUse, Egress: sidecar.AclComputeEgressAuto,
+		ModelRule:  sidecar.ServiceModelLimitedUse, Confirm: sidecar.ServiceConfirmSession, Egress: sidecar.AclComputeEgressAuto,
 		Gate: "G-CONN-google", Disclosure: "connect:google",
 	}
 }

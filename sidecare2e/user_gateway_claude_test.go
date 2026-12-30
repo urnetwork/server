@@ -203,10 +203,10 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the unpaid question for the search's price carries the query, so the clause is asked for before it leaves
-	// (DESIGN-COMPUTE 21.5)
+	// the unpaid question for the search's price carries the query, so the device asks for the clause before anything
+	// leaves it (DESIGN-COMPUTE 21.5)
 	refused := self.claude.mcp(server, "web_search", string(arguments))
-	if refused.Status == http.StatusOK || !strings.Contains(refused.Body, "terms_required") || !strings.Contains(refused.Body, "ur compute terms accept") ||
+	if refused.Status == http.StatusOK || !strings.HasPrefix(refused.Body, sidecar.WebSearchCodeTermsRequired+": ") || !strings.Contains(refused.Body, "ur compute terms accept") ||
 		!strings.Contains(refused.Body, "Nothing was sent") {
 		t.Fatalf("a search before Dana accepted its clause was answered HTTP %d: %s", refused.Status, refused.Body)
 	}
@@ -224,8 +224,6 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	if run, err := runs.Get(runId); err != nil || run.Tainted {
 		t.Fatalf("the session's run before its search is %+v: %v", run, err)
 	}
-	// the engine that answered stands first, outside the untrusted-data markers (DESIGN-COMPUTE 21.5)
-	const engine = "Searched with Parallel.\n"
 	found := self.claude.mcp(server, "web_search", string(arguments))
 	var envelope struct {
 		Trust mcp.McpTrust `json:"trust"`
@@ -236,8 +234,15 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(found.Body), &envelope); err != nil || found.Status != http.StatusOK || envelope.Trust != mcp.McpTrustUntrusted ||
-		!strings.HasPrefix(envelope.Data.Text, engine+mcp.McpUntrustedBegin) || envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
+		envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
 		t.Fatalf("the MCP search answered %s: %v", found.Body, err)
+	}
+	// ahead of the mark stands one line of our own words alone, which names who answered (DESIGN-COMPUTE 21.6), and every
+	// result stands behind it
+	fenced, named := strings.CutPrefix(envelope.Data.Text, "Searched with Parallel.\n"+mcp.McpUntrustedBegin+"\n[1] ")
+	fenced, ended := strings.CutSuffix(fenced, "\n"+mcp.McpUntrustedEnd)
+	if !named || !ended || strings.Contains(fenced, mcp.McpUntrustedBegin) || strings.Contains(fenced, mcp.McpUntrustedEnd) {
+		t.Fatalf("the MCP search's text is not our own line and then its results between the marks: %q", envelope.Data.Text)
 	}
 	if run, err := runs.Get(runId); err != nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintWebTool) {
 		t.Fatalf("the session's run after its search is %+v: %v", run, err)
@@ -253,7 +258,7 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	request.turns = (&userGateMessageAnswer{calls: []*userGateMessageCall{{id: "toolu_search_1", name: "mcp__ur__web_search", input: string(arguments)}}}).turns(found.Body)
 	self.answer(t, self.claude.call(request.order(t)), "Use what you found.")
 	const excerpt = "Synthetic excerpt"
-	if !strings.Contains(envelope.Data.Text, excerpt) {
+	if !strings.Contains(fenced, excerpt) {
 		t.Fatalf("the search found no page's excerpt: %s", envelope.Data.Text)
 	}
 	self.answered[len(self.answered)-1].searched = excerpt

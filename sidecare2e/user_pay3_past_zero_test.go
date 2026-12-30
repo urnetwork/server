@@ -56,9 +56,9 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		}
 		world.awaitApiProjection(ctx, computer)
 		search.open(ctx, world)
-		// What her plan includes with us needs no credit, whatever her account's state is (owner decision 1341), and she stores
-		// far less than that here: with nothing included, all of it is above, as a longer history of hers would be. She has
-		// credit by now: before that, evs may count her store as unpaid and refuse what she accepts, until it reads again.
+		// Her few files are less than any plan includes, which no credit pays for and no suspension stops (owner decision 1341).
+		// From here on every byte needs credit, as one above that does. The world sets its plans' limits as it starts, so this
+		// comes after it, and after her first credit, without which her store would take nothing.
 		defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()

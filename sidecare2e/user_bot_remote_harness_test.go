@@ -1043,25 +1043,33 @@ func approveUserBot5Request(ctx context.Context, t testing.TB, phone *sdk.Sideca
 	approvalId, teamRecordId, requesterId sidecar.Id, words ...string) (*sidecar.StoredApprovalRequest, string) {
 	t.Helper()
 	var request *sidecar.StoredApprovalRequest
-	awaitPassiveVaultT3(t, ctx, "Ben's request on Dana's phone", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, "Ben's request, and no other of his, on Dana's phone", func(ctx context.Context) (bool, error) {
 		items, err := record.Approvals().Pending(ctx)
 		if err != nil {
 			return false, err
 		}
+		request = nil
+		// one that he took back waits until the phone has read that he did
+		othersCount := 0
 		for _, item := range items {
 			if item.Refused != nil {
 				return false, fmt.Errorf("a request of %s's was refused: %w", item.WriterSidecarId, item.Refused)
 			}
 			if item.Request.ApprovalId() != approvalId {
+				if item.WriterSidecarId == requesterId {
+					othersCount += 1
+				}
 				continue
 			}
 			if item.LogId != teamRecordId || item.WriterSidecarId != requesterId {
 				return false, fmt.Errorf("the request stands in %s, by %s", item.LogId, item.WriterSidecarId)
 			}
+			if request != nil {
+				return false, fmt.Errorf("the request %s waits twice", approvalId)
+			}
 			request = item.Request
-			return true, nil
 		}
-		return false, nil
+		return request != nil && othersCount == 0, nil
 	})
 	shown := awaitUserRecordApprovalItem(ctx, t, phone.GetApprovals(), approvalId)
 	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 ||

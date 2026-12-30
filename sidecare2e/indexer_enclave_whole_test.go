@@ -25,12 +25,13 @@ import (
 // nothing else. A computer that nobody named, another network's device and a second use of its key get nothing. Stopped, it
 // takes no mail; started again, as another computer of the same name, it does. Taken away, it holds nothing any more.
 func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
-	defer model.Testing_SetEnforceConcurrentClients(true)()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		whole := newIndexerWhole(t)
 		world := whole.world
 		defer world.Close()
 		defer whole.close()
+		// after the world, whose own limits enforce none of devices
+		defer model.Testing_SetEnforceConcurrentClients(true)()
 		ctx, cancel := world.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
 		whole.startBroker(ctx)

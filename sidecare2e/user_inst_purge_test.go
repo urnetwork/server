@@ -395,6 +395,7 @@ func TestE2eUserInst17(t *testing.T) {
 			on := world.NewComputer(ctx, tb, name, computetest.FakeInstallByScript, nil, "claude")
 			on.StandKeyStore(tb)
 			on.SignIn(ctx, tb)
+			on.RequireWordsOffered(tb, on.SignedIn)
 			on.RequireKeys(tb, 1)
 			on.AwaitStorage(ctx, tb, sidecar.StorageModeIsland)
 			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
@@ -502,6 +503,7 @@ func TestE2eUserInst17(t *testing.T) {
 				tb.Fatalf("install ur again: %v\n%+v", err, result)
 			}
 			laptop.SignIn(ctx, tb)
+			laptop.RequireWordsOffered(tb, laptop.SignedIn)
 			laptops = append(laptops, laptop.Binding.SidecarId)
 			laptop.AwaitStorage(ctx, tb, sidecar.StorageModeIsland)
 			laptop.Purge(ctx, tb, "", "this device holds its island", "ur storage export <dir>", remove, userOffAnswer{Asked: userOffDataQuestion, Typed: "y"})

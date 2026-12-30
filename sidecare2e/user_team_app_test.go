@@ -383,17 +383,28 @@ func joinUserTeam1InTheApp(ctx context.Context, t testing.TB, world *World, clos
 	joinUserTeam1Phone(ctx, t, world, team, person, invite, func(number string, _ sidecar.Id) {
 		closing.Screens().Showed(device, "its number", number)
 		closing.Screens().Says(device, "its number", number)
-		approveUserTeam1InTheApp(ctx, t, closing, "Ana", ana.phone.app, number)
+		approveUserTeam1InTheApp(ctx, t, closing, "Ana", ana.phone.app, number, invite.Role)
 	})
 }
 
-// The person's yes on the phone that made the link, once they have read there the number the new phone shows.
-func approveUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, name string, app *sdk.Sidecar, number string) {
+// The person's yes on the phone that made the link, once they have read there the number the new phone shows, the role
+// the link invites to and what their yes gives.
+func approveUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, name string, app *sdk.Sidecar, number string, invited bridge.MemberRole) {
 	t.Helper()
-	// an Admin's membership is signed as a member's first, and the AdminSet makes the Admin
-	newCasePerson(closing, name, nil).approve(ctx, t, name+"'s phone", app, &casePersonCard{
-		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"admit_role":"member"`},
-	})
+	newCasePerson(closing, name, nil).approve(ctx, t, name+"'s phone", app, userTeam1AdmissionCard(t, number, invited))
+}
+
+// The card that asks for an invited person's first device: the number it shows, the role that its invitation names, and
+// the one a yes gives. An Admin's membership is signed as a member's first, and the AdminSet makes the Admin.
+func userTeam1AdmissionCard(t testing.TB, number string, invited bridge.MemberRole) *casePersonCard {
+	t.Helper()
+	role, ok := worldTeamServerRole(invited)
+	if !ok {
+		t.Fatalf("no word for the role %s", invited)
+	}
+	return &casePersonCard{
+		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"role":"` + string(role) + `"`, `"admit_role":"member"`},
+	}
 }
 
 // joinUserTeam1InTheApp's steps on the invitee's phone. admit is the inviting person's answer on the device that made
@@ -420,10 +431,11 @@ func joinUserTeam1Phone(ctx context.Context, t testing.TB, world *World, team *W
 		t.Fatalf("%s's app stopped and holds no link to join by", person.Name)
 	}
 	person.phone, person.close = openUserTeam1TeamPhone(ctx, t, world, root, keys)
+	number := awaitUserTeam1Number(ctx, t, person.phone.app, person.phone.space.GetApi(), person.Name+"'s phone")
 	if userTeam1KeepsLink(keys, invite.Link) {
 		t.Errorf("%s's phone keeps the link it joined by", person.Name)
 	}
-	admit(awaitUserTeam1Number(ctx, t, person.phone.app, person.Name+"'s phone"), person.phone.app.Core().Identity().SidecarId)
+	admit(number, person.phone.app.Core().Identity().SidecarId)
 	person.config = userTeam1PhoneConfig(ctx, t, person)
 	requireUserTeam1Joined(ctx, t, team, person, invite)
 	if admission := readUserTeam1Admission(t, person.phone.app); !admission.Admitted || admission.Waiting || admission.SafetyNumber != "" {
@@ -450,9 +462,20 @@ func readUserTeam1Admission(t testing.TB, app *sdk.Sidecar) *userTeam1Admission 
 	return admission
 }
 
-// The number a new device's app shows while it waits to be let in.
-func awaitUserTeam1Number(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string) string {
+// The number a new device's app shows while it waits to be let in. The page it shows meanwhile asks by the invitation
+// that the app kept (DESIGN-UI.md's D-UI-83), and only then does the inviting person's device hear of it.
+func awaitUserTeam1Number(ctx context.Context, t testing.TB, app *sdk.Sidecar, api *sdk.Api, device string) string {
 	t.Helper()
+	page := app.OpenTeamAskViewController(api)
+	defer page.Close()
+	page.Start()
+	userRecoveryWait(ctx, t, device+" to ask to be let in", func() (bool, error) {
+		snapshot := page.GetSnapshot()
+		if snapshot.DeviceId == sdk.SidecarTeamAskIn {
+			return false, errors.New(device + " is in the team before anybody answered")
+		}
+		return snapshot.DeviceId == sdk.SidecarTeamAskWaits && snapshot.SafetyNumber.Len() == 12, fmt.Errorf("the page says %q, %+v", snapshot.DeviceId, snapshot.Read)
+	})
 	number := ""
 	userRecoveryWait(ctx, t, "the number "+device+" shows while it waits", func() (bool, error) {
 		admission := readUserTeam1Admission(t, app)
@@ -490,8 +513,7 @@ func userTeam1KeepsLink(keys *s12SdkKeyStore, link string) bool {
 	return false
 }
 
-// The team's app on a phone whose store an earlier app of the person's left: signed in as root, enrolled and running, and
-// it asked to be let in by the link in that store.
+// The team's app on a phone whose store an earlier app of the person's left: signed in as root, enrolled and running.
 func openUserTeam1TeamPhone(ctx context.Context, t testing.TB, world *World, root string, keys *s12SdkKeyStore) (*userSdkPhone, func()) {
 	t.Helper()
 	space := newUserStart5EntryPhoneSpace(t, world)
@@ -502,28 +524,10 @@ func openUserTeam1TeamPhone(ctx context.Context, t testing.TB, world *World, roo
 	// the phone's own client registered with this space; the person's sign-in is what the Team routes take
 	space.GetApi().SetByJwt(root)
 	phone.app.Team().SetApi(space.GetApi())
-	askUserTeam1ByKeptLink(ctx, t, phone.app, space.GetApi())
 	return phone, func() {
 		phone.close(t)
 		space.Close()
 	}
-}
-
-// The page an app opens on in a team that has yet to let its device in (DESIGN-UI.md's TM2): it asks by the link the app
-// kept when the person joined, and shows the number that whoever invited them compares.
-func askUserTeam1ByKeptLink(ctx context.Context, t testing.TB, app *sdk.Sidecar, api *sdk.Api) {
-	t.Helper()
-	page := app.OpenTeamAskViewController(api)
-	defer page.Close()
-	page.Start()
-	userRecoveryWait(ctx, t, "the app's page to ask by the link it kept", func() (bool, error) {
-		shown := page.GetSnapshot()
-		if shown.DeviceId == sdk.SidecarTeamAskWaits && shown.SafetyNumber.Len() == 12 {
-			return true, nil
-		}
-		words, err := json.Marshal(shown)
-		return false, errors.Join(err, fmt.Errorf("it shows %s", words))
-	})
 }
 
 // The new phone stands in the log the link names, as its person's own first device, let in on the link.

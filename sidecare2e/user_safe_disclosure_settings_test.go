@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,14 +125,12 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 		"enclave:hippius", "enclave:lium", "enclave:cathedral", "enclave:gcp", "enclave:aws",
 		"connect:google", "connect:microsoft", "connect:custom",
 		"listeners:publish", "approvals:auto", "support:urnetwork",
-		"plan:chatgpt", "plan:grok",
+		"plan:chatgpt", "plan:grok", "import:enclave",
 	}
-	// Pin the additional entry to the paired registry, independently of
-	// the JSON. Without that entry the earlier registry must still match.
-	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
-		wantIds = append(wantIds, "plan:google")
+	// no Google AI plan can be connected (owner decision 1599): the registry refuses its id
+	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); !errors.Is(err, sidecar.ErrComputeDisclosureIdInvalid) {
+		t.Fatalf("the registry takes a Google AI plan's disclosure: %v", err)
 	}
-	wantIds = append(wantIds, "import:enclave")
 	if !slices.Equal(ids, wantIds) {
 		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIds)
 	}

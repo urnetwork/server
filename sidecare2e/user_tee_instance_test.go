@@ -144,7 +144,13 @@ func requireUserTeeServedBy(t testing.TB, turn *userTeeTurn, instanceId string) 
 }
 
 // See INTEGRATION.md, TEE-1.
-func TestE2eUserTee1(t *testing.T) {
+func TestE2eUserTee1(t *testing.T) { runUserTee1(t, false) }
+
+// The same on streamed answers, as a release's seller gives them (userTeeWorldArgs.Streams).
+func TestE2eUserTee1Stream(t *testing.T) { runUserTee1(t, true) }
+
+func runUserTee1(t *testing.T, streams bool) {
+	t.Helper()
 	const slowFirstToken = 300 * time.Millisecond
 	machines := userTeeMachines(10)
 	for index, machine := range machines {
@@ -156,7 +162,7 @@ func TestE2eUserTee1(t *testing.T) {
 	// the seller says this one is idle and every other full
 	favored := machines[5]
 	favored.LoadHintMilli = 1
-	runUserTeeCase(t, 1, &userTeeWorldArgs{Instances: machines, CacheLifetime: 24 * time.Hour, FirstTokenP95: time.Millisecond, Close: func(closing *caseClose) {
+	runUserTeeCase(t, 1, &userTeeWorldArgs{Instances: machines, CacheLifetime: 24 * time.Hour, FirstTokenP95: time.Millisecond, Streams: streams, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: line 01 stands.", "Maple canary: line 15 stands.", "The second answers.",
 			"The second takes it.", "A third machine takes it.", "The lines are right.", "The next machine takes it.")

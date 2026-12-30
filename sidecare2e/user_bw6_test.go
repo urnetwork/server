@@ -436,6 +436,13 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	if err := readKey(phoneEvs); !errors.Is(err, sidecar.ErrMailVaultClosed) {
 		t.Errorf("a read of the block key by its path on Dana's own phone: %v", err)
 	}
+	// as the vault's own code reads it, past the device's own gate, so that the services alone refuse the others below
+	vaultReadKey := func(client *sidecar.EvsClient) error {
+		return sidecar.ReadMailBlockKeyForTest(ctx, client, mailboxId)
+	}
+	if err := vaultReadKey(phoneEvs); err != nil {
+		t.Errorf("the vault's own code on Dana's phone cannot read her block key: %v", err)
+	}
 
 	ana, anaLaptop := enrollUserTeam4Member(ctx, t, team.World, team.team, team.Owner, "ana", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	team.deviceNames[anaLaptop.Sidecar().Identity().SidecarId] = "ana's laptop"
@@ -509,8 +516,10 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 		if history, err := keyHistory(client); err == nil {
 			t.Errorf("%s found Dana's block key, in %d versions", name, len(history.Versions))
 		}
-		if err := readKey(client); err == nil {
-			t.Errorf("%s read Dana's block key", name)
+		for _, read := range []func(*sidecar.EvsClient) error{readKey, vaultReadKey} {
+			if err := read(client); err == nil {
+				t.Errorf("%s read Dana's block key", name)
+			}
 		}
 	}
 	if rights := worldEvsAccess(anaLaptop, last.Repo).Rights; rights.Has(sidecar.AclEvsRead) || rights.Has(sidecar.AclEvsWrite) {

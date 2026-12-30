@@ -500,7 +500,7 @@ func (self *worldNightlyCount) storedByteCount(ctx context.Context, networkId se
 	return stored.StoredByteCount(), nil
 }
 
-// storedByteCount by what the bytes are.
+// The same count by family.
 func (self *worldNightlyCount) stored(ctx context.Context, networkId server.Id) (*evsservice.NightlyBytes, error) {
 	pass, err := evsservice.NewNightlyPass(self.host, &evsservice.NightlyPassDeps{})
 	if err != nil {

@@ -6,8 +6,8 @@
 //	the computer   worldIndexerRoom, in place of the seller's: the core's own guest (EnclaveGuest) and daemon
 //	               (EnclaveDaemon) on a device of the world, as a room that gives no evidence. It makes its own keys, waits
 //	               for its bundle, enrolls with it, follows the log and answers EVIDENCE over the network's own links
-//	the broker     the room's side of it, in memory: B, one nonce, and the bundle that the Owner's device sealed; and its
-//	               word on whose computer the room is, which Cleo's device asks for (worldRoomBroker)
+//	the broker     the room's side of it, in memory: B, one nonce, and the bundle that the Owner's device sealed; and
+//	               its one word to a member's device, of where the computer of that B runs
 //	the Owner      lets the answered key in and seals the bundle by the core's EnclaveAdmitter, and names the enclave
 //	               as the network's indexer by DesignateIndexerSidecar
 //
@@ -19,7 +19,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -106,37 +104,6 @@ type worldIndexerRoom struct {
 	ready  chan struct{}
 	device *sidecart3.T3Device
 	ended  chan error
-}
-
-// Our broker as every device of the Team asks it: which seller's computer a room runs on. It sells and starts nothing.
-type worldRoomBroker struct {
-	view atomic.Pointer[protocol.EnclaveView]
-}
-
-// Has the broker name room's computer.
-func (self *worldRoomBroker) runs(room *worldIndexerRoom) {
-	hash := sidecar.EnclaveBootstrapSha256(room.bootstrap)
-	self.view.Store(&protocol.EnclaveView{
-		EnclaveId: room.enclaveId.Bytes(), Incarnation: 1, State: protocol.EnclaveState_ENCLAVE_STATE_RUNNING, Provider: sidecar.EnclaveProviderCathedral,
-		Label: string(sidecar.ComputeLabelNone), Role: protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, BootstrapSha256: hash[:],
-	})
-}
-
-func (self *worldRoomBroker) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.Body != nil {
-		request.Body.Close()
-	}
-	status, contentType, body := http.StatusNotFound, "application/json", []byte(`{"code":"not_found"}`)
-	view := self.view.Load()
-	if view != nil && request.Method == http.MethodGet && request.URL.Path == "/v1/enclaves/"+sidecar.EvsKeyId(sidecar.Id(view.GetEnclaveId())) {
-		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(view)
-		if err != nil {
-			return nil, err
-		}
-		status, contentType, body = http.StatusOK, "application/x-protobuf", encoded
-	}
-	return &http.Response{StatusCode: status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {contentType}},
-		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
 }
 
 const worldIndexerRoomBroker = "https://compute.rooms.example"
@@ -346,9 +313,15 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0
-		configureComputeLedgerWorld(worldSettings, "")
-		broker := &worldRoomBroker{}
-		worldSettings.T3.Sidecar.ComputeTransport = func(_ *sidecart3.T3Api) http.RoundTripper { return broker }
+		// a member's device reads where the computer runs from our broker, at its own origin
+		if worldSettings.T3 == nil {
+			worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
+		}
+		if worldSettings.T3.Sidecar == nil {
+			worldSettings.T3.Sidecar = sidecart3.DefaultT3SidecarSettings()
+		}
+		worldSettings.T3.Sidecar.ServiceNames = append(worldSettings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
+		worldSettings.T3.Sidecar.ComputeTransport = func(api *sidecart3.T3Api) http.RoundTripper { return api.Transport() }
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -361,7 +334,8 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 			device.Enclave = sidecar.DefaultEnclaveSettings()
 			device.Enclave.IndexerMail = true
 		}
-		// which computer it runs on is our broker's word, so Cleo's device has the broker's address, as every app does
+		// as every app and ur daemon are built: a device that takes an indexer's answer adds its provider, which asks
+		// api's compute service
 		settings.MemberDeviceSettings = func(_ string, device *sidecar.SidecarSettings) {
 			device.Infer.ComputeServiceUrl = world.T3().Api().ServiceOrigin(worldBlockComputeLedger)
 		}
@@ -398,8 +372,31 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 			return room.guest.Evidence(ctx, nonce)
 		}
 		defer room.boot(ctx, t)()
-		broker.runs(room)
 		roomId := room.device.Sidecar().Identity().SidecarId
+
+		// The broker's word of this computer, which a check holds to its B before it takes the computer's own answer.
+		bootstrap := &protocol.EnclaveBootstrap{}
+		if err := proto.Unmarshal(room.bootstrap, bootstrap); err != nil {
+			t.Fatal(err)
+		}
+		bootstrapHash := sidecar.EnclaveBootstrapSha256(room.bootstrap)
+		view, err := proto.Marshal(&protocol.EnclaveView{
+			EnclaveId: enclaveId.Bytes(), Incarnation: bootstrap.GetIncarnation(), State: protocol.EnclaveState_ENCLAVE_STATE_RUNNING,
+			Role: protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, Provider: sidecar.EnclaveProviderCathedral, BootstrapSha256: bootstrapHash[:],
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := world.T3().Api().ServeService(worldBlockComputeLedger, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet || request.URL.Path != "/v1/enclaves/"+sidecar.EvsKeyId(enclaveId) {
+				http.NotFound(writer, request)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/x-protobuf")
+			writer.Write(view)
+		})); err != nil {
+			t.Fatal(err)
+		}
 
 		// let in, and not the network's indexer yet: there is nothing to tell and nothing to ask
 		if notice, err := cleo.Sidecar().EnclaveIndexerNotice(ctx); err != nil || notice != nil {

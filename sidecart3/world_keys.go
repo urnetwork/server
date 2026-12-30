@@ -45,11 +45,13 @@ type t3WorldKeys struct {
 	running *sidecar.Sidecar
 	// files a statement as the world files it (T3Network.FileStatement), which the EvsClient's acts use
 	fileStatement func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error
-	log           sidecar.Logger
-	ctx           context.Context
-	cancel        context.CancelFunc
-	gkm           *t3WorldKeysGkm
-	heads         *t3WorldKeysHeads
+	// the evs client's own clock, nil for the device's (T3SidecarSettings.EvsClock)
+	evsClock sidecar.Clock
+	log      sidecar.Logger
+	ctx      context.Context
+	cancel   context.CancelFunc
+	gkm      *t3WorldKeysGkm
+	heads    *t3WorldKeysHeads
 
 	groupLock  sync.Mutex
 	intakeLock sync.Mutex
@@ -72,11 +74,12 @@ type t3WorldKeys struct {
 }
 
 // running's clients, nothing built yet, with their component on the Sidecar, which ends them when it closes.
-func newT3WorldKeys(running *sidecar.Sidecar, log sidecar.Logger, fileStatement func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error) (*t3WorldKeys, error) {
+func newT3WorldKeys(running *sidecar.Sidecar, log sidecar.Logger, evsClock sidecar.Clock, fileStatement func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error) (*t3WorldKeys, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	self := &t3WorldKeys{
 		running:          running,
 		fileStatement:    fileStatement,
+		evsClock:         evsClock,
 		log:              log,
 		ctx:              ctx,
 		cancel:           cancel,
@@ -402,6 +405,9 @@ func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	args, err := self.running.EvsClientArgs(self.gkm, self.verifiedConfig, self.fileStatement)
 	if err != nil {
 		return nil, err
+	}
+	if self.evsClock != nil {
+		args.Clock = self.evsClock
 	}
 	client, err = sidecar.NewEvsClient(args)
 	if err != nil {

@@ -33,6 +33,11 @@ window.tierPage = (() => {
     for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
   };
 
+  // Whether the live read of the plans and prices has ended, with an answer or without one, and every app screen of
+  // the stack has loaded: until then the page holds the places of both.
+  const settled = () =>
+    !one("table[aria-busy]", one("#comparison").closest("section")) && all(".uiwrap").every((screen) => screen.childElementCount > 0);
+
   const rowsOf = (table) =>
     all("tbody tr", table).map((row) => ({
       // A row's note stands under its name.
@@ -287,5 +292,5 @@ window.tierPage = (() => {
   // The person asks for another try where the prices couldn't be read.
   const again = () => one("button", notice()).click();
 
-  return { flat, all, one, until, frames, plans, prices, again, captions, select, beam, still, tabs, scroll };
+  return { flat, all, one, until, frames, settled, plans, prices, again, captions, select, beam, still, tabs, scroll };
 })();

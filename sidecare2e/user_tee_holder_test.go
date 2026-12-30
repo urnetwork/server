@@ -12,7 +12,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -55,8 +54,14 @@ func requireUserTeeClaimOnly(t testing.TB, surface string, text string) {
 }
 
 // See INTEGRATION.md, TEE-3.
-func TestE2eUserTee3(t *testing.T) {
-	args := &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, LocalModel: true}
+func TestE2eUserTee3(t *testing.T) { runUserTee3(t, false) }
+
+// The same on streamed answers, as a release's seller gives them (userTeeWorldArgs.Streams).
+func TestE2eUserTee3Stream(t *testing.T) { runUserTee3(t, true) }
+
+func runUserTee3(t *testing.T, streams bool) {
+	t.Helper()
+	args := &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, LocalModel: true, Streams: streams}
 	// the model with no TEE holds an agent's head too
 	args.Direct = &directComputeExtension{catalog: widenDirectFixtureModel}
 	args.Close = func(closing *caseClose) {
@@ -372,99 +377,90 @@ func plantUserTeeRegion(region string) {
 // Cloud as the machine's custodian, in the region she picked, for as long as the signed policy pins an image for that
 // machine.
 func TestE2eUserTee3CreateSheet(t *testing.T) {
-	const region = "us-central1"
+	const region, amdMachine, tdxMachine = "us-central1", "n2d-standard-2", "c3-standard-4"
+	clouds := newUserTeeClouds()
+	// what her devices check the enclaves' image against, signed before the policy pins one
+	var release *computetest.FakeGceRelease
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
+		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
 		// a shape on each of Google's two kinds of confidential machine
-		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{"cpu-2": "c3-standard-4", "cpu-4": "n2d-standard-4"}
-		// a version makes such a machine once its settings name the sign-in client and the kind's image
-		settings.Gcp.OauthClientId = userEnc5OauthClient
-		settings.Gcp.KindImages = map[string]string{
-			sidecar.CloudKindAgentsEnclave: "projects/ur-images-test/global/images/family/ur-enclave",
-			sidecar.CloudKindIndexer:       "projects/ur-images-test/global/images/family/ur-indexer",
-		}
+		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{"cpu-2": amdMachine, "cpu-4": tdxMachine}
+		trustUserTeeRelease(t, settings, release)
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "a sheet is read before anything is made, so her record takes nothing of it")
 		closing.Screens().Says(userTeePhone, userTeeSheet, "A1 · custodian: Google Cloud, "+region, "AP · custodian: Google Cloud, "+region)
 	}}
 	runUserTeeCase(t, 3, args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
-		// the signed release lists the image on each kind of machine from the start: what changes is what the policy pins
-		evidence, root := world.seller.evidence, sha256.Sum256([]byte("user-tee enclave payload"))
-		world.cloudRelease = newUserCloudRelease(t, evidence)
-		google := world.cloudRelease.google
-		tdx := google.TdxProfile("gcp-tdx-enclave", evidence.TdxImage("user-tee enclave"))
-		snp := google.SnpProfile("gcp-snp-enclave", "user-tee enclave")
-		tdx.PayloadRootSha256, snp.PayloadRootSha256 = hex.EncodeToString(root[:]), hex.EncodeToString(root[:])
-		world.cloudRelease.list(sidecar.CloudGcp, tdx, snp)
+		signed, publish := world.signGoogleEnclaves(amdMachine, tdxMachine)
+		release = signed
 		dana := world.addPerson(ctx, "user-tee-3-sheet")
 		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
 		plantUserTeeRegion(region)
-		plan := func(ctx context.Context, kind string, size string) (*sdk.SidecarCloudPlan, error) {
+		planned := func(kind string, size string) (*sdk.SidecarCloudPlan, error) {
 			t.Helper()
 			callback, answers := connect.NewBlockingApiCallback[*sdk.SidecarCloudPlan](ctx)
 			cloud.Plan(&sdk.SidecarCloudSpec{Cloud: sidecar.CloudGcp, Kind: kind, Region: region, Size: size}, callback)
 			select {
 			case answer := <-answers:
 				if answer.Error == nil && answer.Result == nil {
-					t.Fatalf("her phone answered neither a plan of %s nor an error", kind)
+					t.Fatalf("her phone's plan of %s of %s answered nothing", kind, size)
 				}
 				return answer.Result, answer.Error
 			case <-ctx.Done():
+				t.Fatal(ctx.Err())
 				return nil, ctx.Err()
 			}
 		}
 		// Her sheet for a machine reads want, and says what the label means wherever it shows one.
 		requireSheet := func(kind string, size string, want string) {
 			t.Helper()
-			planned, err := plan(ctx, kind, size)
+			plan, err := planned(kind, size)
 			if err != nil {
 				t.Fatalf("her phone plans no %s of %s: %v", kind, size, err)
 			}
 			line := ""
-			if planned.Label != "" || planned.Holder != "" {
-				line = planned.Label + " · custodian: " + planned.Holder + ", " + planned.Spec.Region
+			if plan.Label != "" || plan.Holder != "" {
+				line = plan.Label + " · custodian: " + plan.Holder + ", " + plan.Spec.Region
 			}
-			if line != want || (planned.Disclosure == "") != (want == "") {
-				t.Fatalf("her phone's sheet for %s of %s reads %q, %q, wanted %q", kind, size, line, planned.Disclosure, want)
+			if line != want || (plan.Disclosure == "") != (want == "") {
+				t.Fatalf("her phone's sheet for %s of %s reads %q, %q, wanted %q", kind, size, line, plan.Disclosure, want)
 			}
-			showUserTee(userTeePhone, userTeeSheet, line+"\n"+planned.Disclosure)
+			showUserTee(userTeePhone, userTeeSheet, line+"\n"+plan.Disclosure)
 		}
-		// No evidence of such a machine could pass, so there is no sheet that could name its custodian: the wizard refuses
-		// to plan what it could not check (sidecar/cloud_wizard.go, canMake).
-		requireNoSheet := func(size string) {
+		// An enclave whose evidence could not pass is offered nowhere, so no sheet opens for one and nobody is named.
+		requireNoSheet := func(when string) {
 			t.Helper()
-			planned, err := plan(ctx, sidecar.CloudKindAgentsEnclave, size)
-			if err == nil || !strings.Contains(err.Error(), sidecar.CloudCodeNotReleased) || !strings.Contains(err.Error(), "the policy pins no enclave image there") {
-				t.Fatalf("her phone answered a machine whose image no policy pins with %+v, %v", planned, err)
+			for _, size := range []string{"cpu-2", "cpu-4"} {
+				if plan, err := planned(sidecar.CloudKindAgentsEnclave, size); plan != nil || userEnc5Code(err) != sidecar.CloudCodeNotReleased ||
+					!strings.Contains(err.Error(), "the policy pins no enclave image there") {
+					t.Fatalf("%s her phone plans an enclave of %s: %+v, %v", when, size, plan, err)
+				}
 			}
 		}
 
-		requireNoSheet("cpu-2")
+		requireNoSheet("before the policy pins an image")
 
-		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
-			policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
-				Id: sidecar.EnclaveProviderGcp, Cpus: []string{sidecar.ComputePolicyCpuTdx, sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelA1,
-				Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
-				Roots:   google.Roots(), Models: []*sidecar.ComputePolicyModel{},
-				Profiles: []*sidecar.ComputePolicyProfile{tdx, snp},
-			})
-		})
+		publish()
 		dana.fetchPolicy(ctx)
 		world.cutAt(ctx, 0, 1, dana)
-		// the first look has the signed release read in the background, and no enclave has a sheet until then
-		awaitPassiveVaultT3(t, ctx, "the sheet of an enclave whose image the policy pins", func(ctx context.Context) (bool, error) {
-			_, err := plan(ctx, sidecar.CloudKindAgentsEnclave, "cpu-2")
+		// the first ask begins the read of the image's release
+		awaitPassiveVaultT3(t, ctx, "the release of the enclaves' image", func(context.Context) (bool, error) {
+			_, err := planned(sidecar.CloudKindAgentsEnclave, "cpu-2")
+			if err != nil && userEnc5Code(err) != sidecar.CloudCodeNotReleased {
+				return false, err
+			}
 			return err == nil, nil
 		})
-		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-2", "A1 · custodian: Google Cloud, "+region)
-		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-4", "AP · custodian: Google Cloud, "+region)
+		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-2", "AP · custodian: Google Cloud, "+region)
+		requireSheet(sidecar.CloudKindAgentsEnclave, "cpu-4", "A1 · custodian: Google Cloud, "+region)
 		// a plain VM is no enclave, whoever holds it
 		requireSheet(sidecar.CloudKindIndexer, "cpu-2", "")
 
-		// the next policy takes the images away, and the name with them
+		// the next policy takes the images away, and the offer with them
 		world.publishPolicy(nil)
 		dana.fetchPolicy(ctx)
-		requireNoSheet("cpu-2")
+		requireNoSheet("once the policy leaves Google Cloud out")
 
 		if calls, requests := world.sentCounts(); calls != 0 || requests != 0 {
 			t.Fatalf("reading the sheet sent %d calls and %d requests", calls, requests)

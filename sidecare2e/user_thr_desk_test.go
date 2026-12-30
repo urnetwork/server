@@ -39,6 +39,11 @@ const (
 	// How often a wait reads what an app shows. Each read brings the app's whole vault up to date, and the case's close
 	// scans all that the world carried within the case's bound (INTEGRATION.md 10.3).
 	thrReadEvery = 250 * time.Millisecond
+	// How long a Finish may take, and how often its wait looks. In a session of another program each step of one asks the
+	// session, the offers and the thread anew, over a thousand requests in all, one after another, and a look asks the
+	// same store. The case's own bound holds beside it.
+	thrFinishWait  = 2 * time.Minute
+	thrFinishEvery = time.Second
 )
 
 // The desk of the THR cases: the person's repositories, their Harness and the clock it reads.
@@ -371,11 +376,17 @@ func thrLeftOf(t testing.TB, app *sdk.Sidecar) *sidecar.ThreadReview {
 // Waits until an app's review holds.
 func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
 	t.Helper()
-	return awaitThrLeftWithin(ctx, t, 30*time.Second, app, what, holds)
+	return awaitThrLeftWithin(ctx, t, app, 30*time.Second, thrReadEvery, what, holds)
 }
 
-// The same wait for work whose own size needs longer.
-func awaitThrLeftWithin(ctx context.Context, t testing.TB, limit time.Duration, app *sdk.Sidecar, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
+// The same wait for what a Finish leaves once it ends.
+func awaitThrFinish(ctx context.Context, t testing.TB, app *sdk.Sidecar, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
+	t.Helper()
+	return awaitThrLeftWithin(ctx, t, app, thrFinishWait, thrFinishEvery, what, holds)
+}
+
+// The same wait for limit, with every between two looks.
+func awaitThrLeftWithin(ctx context.Context, t testing.TB, app *sdk.Sidecar, limit, every time.Duration, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
 	t.Helper()
 	var review *sidecar.ThreadReview
 	defer func() {
@@ -383,10 +394,10 @@ func awaitThrLeftWithin(ctx context.Context, t testing.TB, limit time.Duration, 
 			t.Logf("the review when %s was waited for:\n%s\nand what ran then:\n%s", what, thrLeftText(review), thrRunning())
 		}
 	}()
-	awaitPassiveVaultWithinT3(t, ctx, limit, what, thrPaced(func(context.Context) (bool, error) {
+	awaitPassiveVaultEveryT3(t, ctx, limit, every, what, func(context.Context) (bool, error) {
 		review = thrLeftOf(t, app)
 		return holds(review), nil
-	}))
+	})
 	return review
 }
 

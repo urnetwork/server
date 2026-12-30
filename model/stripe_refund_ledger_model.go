@@ -176,6 +176,51 @@ func GetStripeRefundLedgerActionInConn(connOwner server.PgConn,
 	return
 }
 
+// Whether the ledger holds every one of the refund or dispute ids of compute
+// credit, in the caller's transaction: they were all processed. false for
+// none. A row that says that its charge matched nothing doesn't count: the
+// handlers of plans wrote it, who know no compute credit, as of a payment
+// that went back before its credit was written.
+func StripeReversalsKnownInTx(tx server.PgTx, ctx context.Context, reversalIds []string) (known bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+		SELECT 0 < cardinality($1::text[]) AND NOT EXISTS (
+			SELECT 1 FROM unnest($1::text[]) reversal(id)
+			WHERE NOT EXISTS (
+				SELECT 1 FROM stripe_refund
+				WHERE refund_id = reversal.id AND action IS DISTINCT FROM $2
+			)
+		)
+		`,
+		reversalIds,
+		PaymentReconcileActionRefundUnmatched,
+	).Scan(&known))
+	return
+}
+
+// Records in the caller's transaction that a refund or dispute of compute
+// credit was processed, or a won close under its won/ key, and whether it is
+// new to the ledger, or was there as one that matched nothing. The row names
+// no network: what reads the ledger by network looks for a plan's refund,
+// which this is not.
+func AddComputeStripeReversalInTx(tx server.PgTx, ctx context.Context, reversalId string, chargeId string, action string) (added bool) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		INSERT INTO stripe_refund (refund_id, charge_id, action)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (refund_id) DO UPDATE SET action = EXCLUDED.action
+		WHERE stripe_refund.action = $4
+		`,
+		reversalId,
+		chargeId,
+		action,
+		PaymentReconcileActionRefundUnmatched,
+	))
+	return tag.RowsAffected() != 0
+}
+
 // A refund or a dispute that took a Stripe invoice's payment back before the
 // invoice was credited.
 type StripeInvoiceReversal struct {

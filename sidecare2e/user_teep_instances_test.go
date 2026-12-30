@@ -88,7 +88,7 @@ func runUserTeep8FewInstances(t *testing.T) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
-		ptest := world.addBeside(userTeePublishedText(t, userTeeDisclosure))
+		ptest := world.addBeside(userTeepPublishedText(t))
 		dana := world.addPerson(ctx, "user-teep-8-few-dana")
 		clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Millisecond))
 		world.relistAsBuilt(ctx)

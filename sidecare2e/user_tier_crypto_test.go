@@ -394,12 +394,12 @@ func TestE2eUserTier6(t *testing.T) {
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
 		// not Ivo's: his terminal's purchase is the first that api hears of his network, and it waits for the log
 		world.awaitApiProjection(ctx, sam.Owner())
-		// ur reads the plans before it sells credits, where a payment that is on its way shows, and they name a price list
-		world.publishCatalog(ctx, 1)
 		android := phone.app.Compute()
 		laptop := world.openLaptop(ctx, ivo.Owner())
 		note := world.closing.tierNote(ctx, t, ivo)
 		world.leaveFixturePlan(ctx, sam, ivo)
+		// ur reads the plans before it sells credits (owner decision 1184), and their prices come from the catalog in force.
+		world.publishCatalog(ctx, 1)
 
 		// Every coin is offered, on the chain its wallet pays on.
 		status, body, err := world.t3.Api().Call(ctx, http.MethodGet, "/pay/crypto/assets", tierDeskBearer(sam.NetworkId, sam.OwnerUserId, sam.Name), nil)
@@ -560,7 +560,7 @@ func TestE2eUserTier6(t *testing.T) {
 		buy(sam, tierRailZcash, 20)
 		word, err = android.BuyCredits(105, "card")
 		if code := tierRailRefusal(t, "$105 by card on the first day", word, err); code != "daily_limit" {
-			t.Fatalf("$105 by card on the first day was refused as %s", code)
+			t.Fatalf("$105 by card on the first day was refused as %q", code)
 		}
 		if held := balance(sam); held.BalanceNanoUsd != 125*computeLedgerCredit {
 			t.Fatalf("Sam's first day: %+v", held)

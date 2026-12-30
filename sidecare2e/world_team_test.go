@@ -222,6 +222,9 @@ type WorldTeamInvite struct {
 	Link string
 	// The device that made the fragment, which admits the invitee's first device; nil where an app of no world device did.
 	Inviter *sidecart3.T3Device
+	// The yes to the invitee's first device, once it has asked, where an app that the world doesn't run made the link;
+	// Inviter is nil then.
+	Admit func(ctx context.Context, joining *sidecar.Sidecar) error
 	// Every paid seat is taken, so the person will wait for one more (§20.9).
 	SeatsFull bool
 
@@ -804,13 +807,23 @@ func (self *WorldTeam) FollowMemberDevice(ctx context.Context, member *WorldTeam
 // approval signs member's MemberAdmit too where the log holds none yet. No other device lets a member's first one in.
 // core is what the device runs, and name what the case calls it.
 func (self *WorldTeam) joinCoreByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, core *sidecar.Sidecar) error {
-	_, err := self.LetInAsked(ctx, member, invite, name, core.Identity().SidecarId, func() error {
+	ask := func() error {
 		link, err := sidecar.ParseMemberInvite(invite.Link, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s opens the invitation of %s: %w", name, member.Name, err)
 		}
 		return core.AskToJoin(ctx, link, member.MemberId, false)
-	})
+	}
+	if invite != nil && invite.Admit != nil {
+		if err := ask(); err != nil {
+			return fmt.Errorf("%s asks to join: %w", name, err)
+		}
+		if err := invite.Admit(ctx, core); err != nil {
+			return fmt.Errorf("%s's admission by the app that made its invitation: %w", name, err)
+		}
+		return nil
+	}
+	_, err := self.LetInAsked(ctx, member, invite, name, core.Identity().SidecarId, ask)
 	return err
 }
 
@@ -818,8 +831,11 @@ func (self *WorldTeam) joinCoreByInvite(ctx context.Context, member *WorldTeamMe
 // position in the log that holds the admission.
 func (self *WorldTeam) LetInAsked(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, sidecarId sidecar.Id,
 	ask func() error) (*bridge.AuthPin, error) {
-	if invite == nil || invite.Inviter == nil {
-		return nil, fmt.Errorf("%s's first device joins by an invite that a device of the world made", member.Name)
+	if invite == nil {
+		return nil, fmt.Errorf("%s has no device in the team yet, so %s joins by the invitation that %s accepted, and the case passed none", member.Name, name, member.Name)
+	}
+	if invite.Inviter == nil {
+		return nil, fmt.Errorf("the invitation of %s names no device that made it, which alone can check the proof of %s", member.Name, name)
 	}
 	if err := ask(); err != nil {
 		return nil, fmt.Errorf("%s asks to join: %w", name, err)

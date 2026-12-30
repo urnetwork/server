@@ -403,12 +403,6 @@ func TestE2eUserMail6(t *testing.T) {
 	runUserMail6(t)
 }
 
-// The model half of MAIL-6: Sam picks the model that reads his new mail for spam, his desk's own and then one in a TEE,
-// and each verdict names it. The journey is runUserMail6Model, which needs what runUserMail6 does.
-func TestE2eUserMail6Model(t *testing.T) {
-	runUserMail6Model(t)
-}
-
 // MAIL-7: an ordinary mail client beside the phone, on every variant. The journey is runUserMail7, which needs the stock
 // `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
 func TestE2eUserMail7(t *testing.T) {

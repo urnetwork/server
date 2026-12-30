@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -31,20 +32,31 @@ func (self *userBot4VariantApp) id() sidecar.Id {
 	return self.phone.app.Core().Identity().SidecarId
 }
 
-// Takes the running app's record and Harness, once the app holds the vault's key.
+// Takes the running app's record and Harness, once the app holds the keys of the vault and of the Team's logs it writes.
 func (self *userBot4VariantApp) open(ctx context.Context, t testing.TB, vaultId sidecar.Id) {
 	t.Helper()
 	core := self.phone.app.Core()
 	if err := s5Wait(ctx, func() error {
-		_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(self.id()))
+		// none before the app's own copy of the network's log holds its admission
+		client := core.EvsClient()
+		if client == nil {
+			return errors.New("the app doesn't know yet that it was let in")
+		}
+		_, err := client.Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(self.id()))
 		return err
 	}); err != nil {
 		t.Fatalf("wait for the vault's key: %v", err)
 	}
 	self.record = userBot4Record(t, core)
-	if err := self.record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// each log has keys of its own, and one may come after the vault's. The app's record looks again by itself and keeps
+	// what it has for that log until then, so nothing but a key on its way is waited for
+	userRecoveryWait(ctx, t, "the keys of the logs the app writes", func() (bool, error) {
+		err := self.record.PrepareDirectWrites(ctx)
+		if err != nil && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			t.Fatal(err)
+		}
+		return err == nil, err
+	})
 	self.harness = userBot4Harness(t, core, self.model)
 	self.view = userBot4PhoneView(t, self.phone.app)
 	storage, err := core.SessionStorage()

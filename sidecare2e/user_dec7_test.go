@@ -346,7 +346,8 @@ func TestE2eUserDec7(t *testing.T) {
 		}
 		refuse("after a tap on the first version's text")
 		notice := cleo.requireUserDec7Notice(t, second, 1, false)
-		// the words are generic about the model's provider, which the policy's own line for a company alone names
+		// with a company on the signed list the notice names it once, with the days it keeps what it reads (owner decision
+		// 1420), and its other words stay generic about the model's provider
 		if !strings.Contains(notice, dec7DailyReview) || !strings.Contains(notice, dec7ModelReads) ||
 			strings.Count(notice, dec7Company) != 1 || !strings.Contains(notice, second.companyLine()) {
 			t.Errorf("the second version reads %q", notice)
@@ -354,7 +355,7 @@ func TestE2eUserDec7(t *testing.T) {
 		screens.Showed("Cleo's phone", "the second notice", notice)
 		screens.Says("Cleo's phone", "the second notice", dec7DailyReview, dec7ModelReads)
 		if line, err := policy.store.SupportLine(); err != nil || len(line.Subprocessors) != 1 || line.Subprocessors[0].Name != dec7Company {
-			t.Errorf("the signed list does not name the company the notice calls %s: %+v, %v", dec7ModelReads, line, err)
+			t.Errorf("the signed list does not name %s, which the notice names: %+v, %v", dec7Company, line, err)
 		}
 		refuse("with the second version shown and not accepted")
 		// evs takes her yes to the second version and the phone hears nothing of it: she is not asked again. The yes is her

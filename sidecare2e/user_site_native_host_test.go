@@ -9,7 +9,8 @@
 // unlocked the computer for that one use (owner decision 1102; DESIGN §15.8). The worker has no part that asks for an
 // unlock (cli/unlock_linux.go: ur's packages install it), so what holds here is that nothing secret leaves the daemon
 // without one, whoever asks: the desktop app, or the extension, which may ask to be paired (owner decision 1593; DESIGN
-// §18.8) and gets nothing before Sam allows it. TestE2eUserSite4Fill names what the fill itself needs.
+// §18.8) and gets nothing before Sam allows it. What a paired one gets for its pages is TestE2eUserSite4Fill's
+// (user_site_fill_test.go).
 //
 // The release's `ur` embeds the published extension's ids (sidecar/nativehost/ids.json). UR_SITE4_UR names one built with
 // the test's in their place (testdata/native_host/build.sh), and the stock one refuses those.
@@ -58,7 +59,6 @@ const (
 // One browser profile's end of native messaging.
 type siteExtension struct {
 	t       testing.TB
-	native  *userVariantNative
 	command *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  *bufio.Reader
@@ -78,7 +78,13 @@ type siteExtensionReply struct {
 // Starts `ur native-host` as a browser starts it for the caller arguments name.
 func openSiteExtension(ctx context.Context, t testing.TB, native *userVariantNative, arguments ...string) *siteExtension {
 	t.Helper()
-	self := &siteExtension{t: t, native: native, command: native.command(ctx, append([]string{"native-host"}, arguments...)...)}
+	return startSiteExtension(t, native.command(ctx, append([]string{"native-host"}, arguments...)...))
+}
+
+// Starts command, which runs the native host, with a browser's pipes to it.
+func startSiteExtension(t testing.TB, command *exec.Cmd) *siteExtension {
+	t.Helper()
+	self := &siteExtension{t: t, command: command}
 	self.command.Stderr = &self.stderr
 	stdin, err := self.command.StdinPipe()
 	if err != nil {
@@ -320,6 +326,13 @@ func saveSiteShop(ctx context.Context, t testing.TB, native *userVariantNative, 
 	return self
 }
 
+// Whether a site that registered key takes the signature.
+func siteTakesPasskey(key *ecdsa.PublicKey, authenticatorData []byte, clientDataJson []byte, signature []byte) bool {
+	client := sha256.Sum256(clientDataJson)
+	digest := sha256.Sum256(slices.Concat(authenticatorData, client[:]))
+	return ecdsa.VerifyASN1(key, digest[:], signature)
+}
+
 // What the app answers a site's passkey request (sdk/sidecar_mail_passkeys.go), as far as the shop reads it. Each text is
 // base64url without padding.
 type sitePasskeyAnswer struct {
@@ -399,9 +412,7 @@ func (self *siteShopVault) usePasskey(t testing.TB, phone *sdk.Sidecar) {
 		t.Fatalf("sign in to the shop with the passkey: %s %s", signed.Code, signed.Message)
 	}
 	response := signed.Assertion.Response
-	client := sha256.Sum256(sitePasskeyBytes(t, response.ClientDataJson))
-	digest := sha256.Sum256(slices.Concat(sitePasskeyBytes(t, response.AuthenticatorData), client[:]))
-	if !ecdsa.VerifyASN1(key, digest[:], sitePasskeyBytes(t, response.Signature)) {
+	if !siteTakesPasskey(key, sitePasskeyBytes(t, response.AuthenticatorData), sitePasskeyBytes(t, response.ClientDataJson), sitePasskeyBytes(t, response.Signature)) {
 		t.Fatal("the shop does not take the passkey's signature")
 	}
 	for _, other := range []struct{ rpId, origin string }{
@@ -927,11 +938,4 @@ func checkSiteHostInstall(ctx context.Context, t testing.TB, native *userVariant
 			t.Errorf("the native host served a caller that is not URnetwork's extension, %v: %q (%v)", caller.arguments, output, err)
 		}
 	}
-}
-
-// What SITE-4 asks of the extension itself: a page's login, code and passkey filled, and a burner made on its form. ur's half
-// stands (sidecar/mail_browser.go, whose own tests fill with a scripted unlock).
-func TestE2eUserSite4Fill(t *testing.T) {
-	t.Skip("not run: a pairing and each fill take the computer's unlock (owner decisions 1102, 1593; DESIGN.md 18.8), which on Linux polkit and " +
-		"ur's installed helper ask with the account's password. This worker has none of the three, and the extension checkout beside it opens no native port")
 }

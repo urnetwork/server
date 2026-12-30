@@ -1051,6 +1051,36 @@ func userPlanCalls(t testing.TB, api *computetest.FakePlanApi) []computetest.Fak
 	return calls
 }
 
+// The functions a Responses request declares. ChatGPT's plan takes them inside one namespace of the Harness's, Grok's as
+// they are.
+func userPlanTools(body []byte) ([]*sidecar.InferTool, error) {
+	type function struct {
+		Type       string          `json:"type"`
+		Name       string          `json:"name"`
+		Parameters json.RawMessage `json:"parameters"`
+	}
+	sent := struct {
+		Tools []struct {
+			function
+			Tools []function `json:"tools"`
+		} `json:"tools"`
+	}{}
+	if err := json.Unmarshal(body, &sent); err != nil {
+		return nil, err
+	}
+	tools := []*sidecar.InferTool{}
+	for _, tool := range sent.Tools {
+		functions := tool.Tools
+		if tool.Type != "namespace" {
+			functions = []function{tool.function}
+		}
+		for _, each := range functions {
+			tools = append(tools, &sidecar.InferTool{Name: each.Name, Schema: each.Parameters})
+		}
+	}
+	return tools, nil
+}
+
 // Every credential either company issued or was shown.
 func (self *userPlanWorld) tokens() [][]byte {
 	seen := map[string]bool{}

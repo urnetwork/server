@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,9 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
+
+// What ur connect and ur login say of a new device: the network it is in, and its first generation there.
+var userStartEnrolled = regexp.MustCompile(`(?m)\benrolled in network .+: generation 1\r?$`)
 
 // A CI runner spends its token-file key, sees only its tagged repo, and closes its ephemeral lease.
 func TestE2eUserStart3HostedTaggedRunner(t *testing.T) {
@@ -172,7 +176,7 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 			t.Fatalf("environment refusal consumed the key file or reached enrollment: %v", err)
 		}
 		output, err := runner.connect(ctx, path)
-		if err != nil || !strings.Contains(output, "enrolled: generation 1") {
+		if err != nil || !userStartEnrolled.MatchString(output) {
 			t.Fatalf("ur connect did not enroll the runner: %v, %s", err, sidecar.RedactAuthKey(output))
 		}
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || strings.Contains(output, key.AuthKey) {
@@ -495,7 +499,7 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 		enrollAnchor := &sidecar.SidecarEnrollAnchor{GenesisSha256: anchor.GenesisSha256}
 		first := startUserCiRunner(ctx, t, binary, owner.Settings, transport, enrollAnchor)
 		defer first.close(t)
-		if output, err := first.connect(ctx, first.writeKey(t, key.AuthKey)); err != nil || !strings.Contains(output, "enrolled: generation 1") || used() != 1 {
+		if output, err := first.connect(ctx, first.writeKey(t, key.AuthKey)); err != nil || !userStartEnrolled.MatchString(output) || used() != 1 {
 			t.Fatalf("Ana's key did not enroll the first job: %v, %s", err, sidecar.RedactAuthKey(output))
 		}
 		clients, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
@@ -700,7 +704,7 @@ func runUserCiOauthJob(
 	}()
 	path := runner.writeKey(t, key)
 	output, err := runner.connect(ctx, path)
-	if err != nil || !strings.Contains(output, "enrolled: generation 1") || strings.Contains(output, key) {
+	if err != nil || !userStartEnrolled.MatchString(output) || strings.Contains(output, key) {
 		t.Fatal("the second native runner did not enroll with the OAuth-minted key")
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -1163,7 +1167,8 @@ func startUserCiRunner(ctx context.Context, t testing.TB, binary string, templat
 		if err := core.Enroll(ctx, &sidecar.SidecarEnrollCredential{AuthKey: params.AuthKey, Ephemeral: true, Anchor: anchor}); err != nil {
 			return nil, err
 		}
-		return map[string]int64{"generation": core.BoundGeneration()}, nil
+		// as ur's own daemon answers (urEnrollReply): the network by its id and the name its token gives, and the generation
+		return map[string]any{"generation": core.BoundGeneration(), "network_id": core.NetworkId(), "network": core.TokenNetworkName()}, nil
 	}}); err != nil {
 		t.Fatal(err)
 	}

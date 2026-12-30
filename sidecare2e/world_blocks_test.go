@@ -8,7 +8,6 @@
 package sidecare2e
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,9 +49,6 @@ const worldSmtpPort = 25
 // The port mxedge's router takes smtpedge's LAN splices on, mxedge.yml's lan_port (D-SMTP-13): a key of the block's
 // direct listeners, which binds the world's fixed loopback address for it.
 const worldMxLanPort = 2525
-
-// How long evs's block waits for blobs that fall due as a world closes, unless its settings say otherwise.
-const worldEvsPurgeDrainTimeout = 1 * time.Second
 
 // WorldSettings.TlsEdgeStream: what the edge's engine reads and writes in place of stream, which request opened. Its
 // embedded stream keeps the ticket and the client a charge reads.
@@ -186,8 +182,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		// a resolver holds a statement past the time a push of it is still taken
 		settings.Evs.ResolveStatementLife = max(settings.Evs.ResolveStatementLife, settings.Evs.SealTimeBound+5*time.Minute)
 	}
-	settings.Purger = evsservice.DefaultPurgerSettings()
-	settings.Purger.DrainTimeout = cmp.Or(self.settings.EvsPurgeDrainTimeout, worldEvsPurgeDrainTimeout)
+	if drain := self.settings.EvsPurgeDrainTimeout; 0 < drain {
+		settings.Purger = evsservice.DefaultPurgerSettings()
+		settings.Purger.DrainTimeout = drain
+	}
 	if clock := self.settings.EvsQuotaClock; clock != nil {
 		settings.QuotaGate = evsservice.DefaultQuotaGateSettings()
 		settings.QuotaGate.Clock = clock
