@@ -27,6 +27,9 @@
 // A provider that offers itself to its own network alone stays where it is: nobody else
 // is told its country.
 //
+// A unique exit is its address, so a moved provider whose address is still in another
+// country is not drawn for one (filterUniqueExitCandidates). A proxy that has it keeps it.
+//
 // A dropped provider is a hard exclusion, as a zero-carry verdict is. A moved one is
 // listed in its measured country alone, in no region, city or location group: the pings
 // name a country. in_force carries the export's decision to the location counts and the
@@ -244,6 +247,19 @@ func getProviderCountryVerdictsInForceIn(ctx context.Context, db providerEvidenc
 func providerCountryVerdictHardExclusionSql() string {
 	return `SELECT client_id FROM provider_country_verdict
 			WHERE client_id = ANY($1) AND in_force AND measured_country_code = '' AND expire_time > (now() AT TIME ZONE 'UTC')`
+}
+
+// Whether a verdict in force moved the provider to another country than the given one,
+// for a reader that offers a provider by its address (filterUniqueExitCandidates).
+func providerCountryVerdictAwayFromSql(clientIdExpression string, countryCodeExpression string, nowExpression string) string {
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM provider_country_verdict AS country_verdict
+		WHERE
+			country_verdict.client_id = %s AND
+			country_verdict.in_force AND
+			country_verdict.measured_country_code NOT IN ('', lower(%s)) AND
+			country_verdict.expire_time > %s
+	)`, clientIdExpression, countryCodeExpression, nowExpression)
 }
 
 // Whether a verdict in force drops the provider.

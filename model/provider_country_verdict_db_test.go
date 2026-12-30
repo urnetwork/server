@@ -143,3 +143,43 @@ func TestCountryVerdictKeepsThreeInACountry(t *testing.T) {
 		countryVerdictTestServes(ctx, t, city.CountryLocationId, first, second, older, newer)
 	})
 }
+
+// A unique exit is its address and shows the address's country. A provider that its
+// pings moved away from there is not drawn for one, and any other is: moved to the
+// country its address names, with a verdict that is not in force, or without one.
+func TestCountryVerdictKeepsUniqueExitsWhereTheirAddressIs(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		var providers []*testExitProvider
+		defer testUniqueExitEnv(t, func() []*testExitProvider { return providers })()
+		// their addresses are in the US
+		providers = testExitProviders(ctx, []string{"192.0.2.170", "192.0.2.171", "192.0.2.172", "192.0.2.173"}, 2)
+		away, home, waiting, plain := providers[0].clientId, providers[1].clientId, providers[2].clientId, providers[3].clientId
+		defer testResidentialExits()()
+		networkId, userSession := testUniqueExitProNetwork(ctx)
+		draws := func(want ...server.Id) {
+			t.Helper()
+			candidates, err := drawUniqueExitCandidates(ctx, userSession, networkId, []*ProviderSpec{{BestAvailable: true}}, nil, "", DefaultUniqueExitSettings(), server.NowUtc(), 16)
+			connect.AssertEqual(t, err, nil)
+			drawn := []server.Id{}
+			for _, candidate := range candidates {
+				drawn = append(drawn, candidate.ProviderClientId)
+			}
+			connect.AssertEqual(t, countryFloorTestSortedIds(drawn), countryFloorTestSortedIds(want))
+		}
+		draws(away, home, waiting, plain)
+
+		verdicts := []*ProviderCountryVerdict{
+			countryVerdictTestVerdict(away, "us", "qn", 0),
+			countryVerdictTestVerdict(home, "qn", "us", 0),
+			countryVerdictTestVerdict(waiting, "us", "qn", 0),
+		}
+		SetProviderCountryVerdicts(ctx, verdicts)
+		setProviderCountryVerdictsInForce(ctx, verdicts, map[server.Id]string{away: "qn", home: "us"})
+		draws(home, waiting, plain)
+
+		// the pings agree again
+		SetProviderCountryVerdicts(ctx, nil)
+		draws(away, home, waiting, plain)
+	})
+}

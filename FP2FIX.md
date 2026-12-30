@@ -865,6 +865,9 @@ pings nobody stays as it is.
   country alone, in no region, city or location group. Nothing else follows the
   verdict: not where the connection is listed, which the next derivation starts
   from, nor a payout.
+- **Fixed exits.** A unique exit is its address and shows the address's country, so a
+  moved provider whose address is in another country is not drawn for one. A proxy that
+  has it keeps it. A dropped one is held like any hard exclusion.
 - **The way back.** One derivation whose pings agree with the listed country ends
   the verdict. So do three days without a run that finds it again, and an address
   in another country. The checks and the pings of a dropped provider go on.

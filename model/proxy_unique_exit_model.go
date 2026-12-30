@@ -1090,7 +1090,9 @@ type providerEgressKeyRow struct {
 // filterUniqueExitCandidates keeps, in the given order, the providers with a
 // fresh key the network does not hold, with a free slot under the pin cap
 // (proxyExitSlotCountsSql), either stable or not slot-like, and admitted by the
-// residential lock when exitClass asks for it.
+// residential lock when exitClass asks for it. A provider that its pings moved to
+// another country than its address's is left out: a unique exit is its address,
+// and shows the address's country.
 // The lock is read here whatever the source answered, so a source that
 // returns a hosting exit can never pin a residential-locked proxy to it; a
 // failed read admits no provider.
@@ -1145,10 +1147,12 @@ func filterUniqueExitCandidates(
 				WHERE
 					client_id = ANY($1) AND
 					egress_key IS NOT NULL AND
-					$2 <= egress_key_observed_at
+					$2 <= egress_key_observed_at AND
+					NOT `+providerCountryVerdictAwayFromSql("provider_egress_location.client_id", "provider_egress_location.country_code", "$3")+`
 			`,
 			clientIds,
 			now.UTC().Add(-settings.EgressKeyMaxAge),
+			now.UTC(),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
