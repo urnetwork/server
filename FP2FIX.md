@@ -959,6 +959,7 @@ and ARIN flags are gates; they must not be averaged away into a good score.
 | URL success ratio `r` | `S / N` when `N > 0`; otherwise unknown | Quality/speed gate at `r >= 0.8`, and ranking factor |
 | URL success presence | `S >= 1`, read only when `N >= 2` (2026-10-13) | Passing condition for every bucket, Online included; a published country whose measured Online providers have a success below `online_success_country_floor` is exempt; never a probe-admission or quota input |
 | URL ranking weight | Initially `0.1 + 0.9*r` for measured history; `1` when unknown | Multiplies existing reliability/performance selection weight; stays positive even for online providers with errors. Since 2026-10-13 an online provider at `r = 0` has a single measured run or an exempt country |
+| Measured speed | The best full-test download of the last 26 hours against 2 MB/s or what its round trip allows; `0.1` to `1`, `0.5` when unknown, `1` for everyone while the measuring does not tell the providers apart (2026-12-30) | Multiplies the quality/speed selection weight alone; no gate, no tier, not in online |
 | Quality failure index | `ceil(MaxFailureIndex * (1-r))` for measured history; undefined when `N = 0` | Sample-count-normalized quality-tier penalty; more observations at the same ratio cannot worsen the tier |
 | Relative latency | Existing measured relative latency; separately record DNS, connect, TLS, and TTFB timings for diagnosis | Performance ordering within eligible buckets |
 | Throughput | Successful transferred bytes divided by transfer duration after first response byte | Speed ordering; DNS/connection wait is not transfer time |
@@ -967,7 +968,9 @@ and ARIN flags are gates; they must not be averaged away into a good score.
 | Four-hour scheduling count | Unique completed URL-probe attempts in the trailing four hours, including failures and zero-attempt providers | Lowest count first among currently eligible, paced-due providers; distinct from measured-run quota and eight-hour admission evidence |
 
 For quality/speed, the initial selection weight is
-`reliabilityScale * reliabilityWeight * performanceScale * urlRankingWeight`.
+`reliabilityScale * reliabilityWeight * performanceScale * urlRankingWeight`,
+and since 2026-12-30 also times the share of the provider's measured speed ("The
+draw by measured speed"), which online does not have.
 Retain the existing positive reliability/performance scaling floors and clamp
 normalized factors to their valid range. For online, use
 `reliabilityWeight * urlRankingWeight`, then the existing performance ordering.
