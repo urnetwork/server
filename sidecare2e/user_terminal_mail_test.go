@@ -136,19 +136,14 @@ func testE2eTerminalMailInsideTheNetwork(t *testing.T, settings *userTerminalSet
 			t.Fatalf("a deleted message is still listed: %q", listed)
 		}
 
-		// The computer can send to the internet itself, with nothing fetched first (owner decision 1214).
-		status := &struct {
-			Enabled bool `json:"enabled"`
-			Sender  struct {
-				Running bool `json:"running"`
-			} `json:"sender"`
-		}{}
-		if err := json.Unmarshal([]byte(terminal.mail(t, ctx, "status", "--json")), status); err != nil || !status.Enabled || !status.Sender.Running {
-			t.Fatalf("the network's mail should be on and its sender should run: %+v, %v", status, err)
-		}
-		// A new network can't mail the internet yet, and ur says from when it can.
-		if shown := terminal.mail(t, ctx, "status"); !strings.Contains(shown, "internet:   mail to addresses outside the network can go out ") {
-			t.Fatalf("ur mail status doesn't say when mail to the internet can go out: %q", shown)
+		// The computer can send to the internet itself, with nothing fetched first (owner decision 1214), and a new network
+		// can't mail the internet yet: ur says from when it can.
+		shown = terminal.mail(t, ctx, "status")
+		for _, line := range []string{"mail:       on\n", "sender:     sending\n",
+			"internet:   mail to addresses outside the network can go out "} {
+			if !strings.Contains(shown, line) {
+				t.Fatalf("ur mail status lacks %q: %q", line, shown)
+			}
 		}
 	})
 }

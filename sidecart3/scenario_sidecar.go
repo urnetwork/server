@@ -49,6 +49,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/filedoc"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -727,6 +728,10 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
 	settings.Clock = t3Settings.clockFor(settings)
+	if settings.FileDocuments == nil {
+		// as ur's daemon and the apps set it: pictures, workbooks and documents are files of a kind of their own
+		settings.FileDocuments = filedoc.NewTools(nil)
+	}
 	logger := &t3SidecarLogger{name: name, capture: weak.Make(net.Capture()), api: weak.Make(t3Api), maxLevel: t3Settings.MaxLogLevel}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
