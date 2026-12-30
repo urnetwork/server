@@ -22,6 +22,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 )
 
@@ -1244,6 +1246,12 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	// URL-success rule, its kill switch and floor included, is the one the
 	// score export decided Online by
 	countFilter.onlineSuccessBaseline = getProviderOnlineSuccessBaseline(ctx)
+	// the shares the score export weighted its lists by
+	drawScales, err := readClientScoreDrawScales(ctx, factClientIds, egressSettings.CountryFloorRedisTimeout)
+	if err != nil {
+		glog.Errorf("[provider-status]read draw scales: %s\n", err)
+	}
+	countFilter.drawScales = drawScales
 	now := server.NowUtc()
 	for _, facts := range allFacts {
 		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, minimums)
