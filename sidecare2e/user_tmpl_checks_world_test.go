@@ -253,6 +253,8 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		if self.link != nil {
 			// a connection to a service is kept in versionless records, which the hosted store takes in format 2 alone
 		}
+		// what evs has yet to purge as it stops, over a minute's wait of the case's five, is nothing a template's case reads
+		settings.EvsPurgeDrainTimeout = time.Second
 		self.paid.prepare(settings)
 		if closing != nil {
 			closing.join(settings)
