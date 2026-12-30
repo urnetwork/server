@@ -71,7 +71,7 @@ const (
 // Sam crosses the live device and transfer limits after a signed Pro purchase
 // and the hosted storage limit after a compute plan's, and loses each
 // allowance on its refund. A second market's Pro
-// outlives the first's refund. Ana buys the configured Team price, and her team
+// starts after the first's, and takes its place at the first's refund. Ana buys the configured Team price, and her team
 // grows from three people to five, each past the third waiting until one more
 // seat is approved and paid. A sixth person waits for the seat of one who goes.
 func TestE2eUserPay6(t *testing.T) {
@@ -313,16 +313,19 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	companion.checkpointAt(ctx, world, userPay6RefundRead, phone, laptop, reader, path, contents, written, model.NetworkTierFree)
 }
 
-// Omar pays the App Store, and a Stripe subscription he had started bills too.
-// A new web checkout is refused. Each market's period is credited once with
-// one allowance of data between them, and the App Store's refund leaves him the
-// Pro that Stripe still bills.
+// Omar pays the App Store, and buys Pro by card on the web too: a payment is
+// always taken (owner, 2026-12-22). The card's month starts where the App Store's
+// ends, so no day is paid for twice, and the two have one allowance of data between
+// them. The card plan goes on, so a further checkout is refused before a second
+// charge. Once the App Store refunds its month, the hourly task starts the card's,
+// and Omar keeps Pro.
 func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixture) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	const name, subscriptionId, invoiceId = "omar-two-markets", "sub_fixture_pro", "in_fixture_pro_first"
+	const checkoutId, priceId = "cs_fixture_pro", "price_fixture_pro"
 	const cents = 999
 	omar, err := world.AddNetworkBeforeMove(ctx, name, 1, nil)
 	if err != nil {
@@ -352,29 +355,77 @@ func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixt
 		"subscription": stripeSubscription,
 		"lines": map[string]any{"object": "list", "data": []map[string]any{{
 			"id": "il_fixture_pro", "type": "subscription", "subscription": subscriptionId, "amount": cents, "currency": "usd",
-			"price": map[string]string{"id": "price_fixture_pro"}, "period": map[string]int64{"start": started.Unix(), "end": ends.Unix()},
+			"price": map[string]string{"id": priceId}, "period": map[string]int64{"start": started.Unix(), "end": ends.Unix()},
 		}}},
 	})
+	// the checkout as it is once Omar has paid: nothing reads it before
+	answer("GET /v1/checkout/sessions/"+checkoutId, map[string]any{
+		"id": checkoutId, "object": "checkout.session", "status": "complete", "payment_status": "paid", "mode": "subscription",
+		"client_reference_id": networkId.String(), "customer": "cus_fixture_pro", "subscription": subscriptionId, "invoice": invoiceId,
+		"amount_total": cents, "currency": "usd", "created": started.Unix(),
+	})
 	opened := atomic.Int64{}
-	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, _ *http.Request) {
+	forms := make(chan url.Values, 1)
+	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, r *http.Request) {
 		opened.Add(1)
-		http.Error(w, "the person already pays for Pro", http.StatusConflict)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "invalid fixture Checkout form", http.StatusBadRequest)
+			return
+		}
+		select {
+		case forms <- r.PostForm:
+		default:
+			http.Error(w, "the person already pays for Pro by card", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": checkoutId, "object": "checkout.session", "status": "open", "mode": "subscription", "ui_mode": "hosted",
+			"url": "https://checkout.stripe.example/c/" + checkoutId, "client_reference_id": networkId.String(),
+		})
 	})
 	private := httptest.NewServer(mux)
 	defer private.Close()
 	defer installUserPay6Stripe(t, private)()
+	defer controller.Testing_SetStripeSubscriptionPrices(map[string]map[string]string{model.PriceTierStandard: {model.PlanMonthly: priceId}})()
 
-	requireCheckoutRefused := func() {
+	openCheckout := func() *controller.StripeCreateCheckoutSessionResult {
 		t.Helper()
 		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/stripe/create-checkout-session", store.root,
 			&controller.StripeCreateCheckoutSessionArgs{ItemId: controller.StripeItemProMonthly, StorefrontCountry: "US", UiMode: controller.StripeUiModeHosted})
 		result := &controller.StripeCreateCheckoutSessionResult{}
-		if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error == nil ||
-			result.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed || opened.Load() != 0 {
-			t.Fatalf("a second Pro checkout answered HTTP %d, %+v, with %d sessions opened (%v)", status, result.Error, opened.Load(), err)
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil {
+			t.Fatalf("a Pro checkout answered HTTP %d (%v)", status, err)
+		}
+		return result
+	}
+	requireCheckoutRefused := func() {
+		t.Helper()
+		if result := openCheckout(); result.Error == nil || result.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed ||
+			result.CheckoutUrl != "" || opened.Load() != 1 {
+			t.Fatalf("a second Pro checkout by card answered %+v, with %d sessions opened, want the first alone", result.Error, opened.Load())
 		}
 	}
-	requireCheckoutRefused()
+	// the App Store's plan alone keeps nobody from paying by card
+	if result := openCheckout(); result.Error != nil || result.SessionId != checkoutId || result.CheckoutUrl == "" || opened.Load() != 1 {
+		t.Fatalf("a Pro checkout beside the App Store's plan answered %+v, %+v, with %d sessions opened", result, result.Error, opened.Load())
+	}
+	if form := <-forms; form.Get("mode") != "subscription" || form.Get("line_items[0][price]") != priceId || form.Get("line_items[0][quantity]") != "1" ||
+		form.Get("client_reference_id") != networkId.String() || form.Get("subscription_data[metadata][network_id]") != networkId.String() ||
+		form.Has("subscription_data[trial_period_days]") {
+		t.Fatalf("Pro was sold with the Checkout form %v", form)
+	}
+	storeTerm := model.GetProTerm(ctx, networkId, model.SubscriptionMarketApple, purchase.TransactionId)
+	if storeTerm == nil || !started.Before(storeTerm.PaidEndTime) {
+		t.Fatalf("the App Store's month is recorded as %+v", storeTerm)
+	}
+	requireCardTerm := func(start time.Time) {
+		t.Helper()
+		term := model.GetProTerm(ctx, networkId, model.SubscriptionMarketStripe, invoiceId)
+		if term == nil || !term.StartTime.Equal(start) || !term.PaidEndTime.Equal(start.Add(ends.Sub(started))) {
+			t.Fatalf("the card's month is recorded as %+v, want %s from %s on", term, ends.Sub(started), start)
+		}
+	}
 	for range 2 {
 		deliverUserPay6Invoice(ctx, world, "evt_fixture_pro_first", controller.StripeEventInvoiceObject{
 			Id: invoiceId, Total: cents, Customer: "cus_fixture_pro", Currency: "usd", BillingReason: "subscription_create",
@@ -387,17 +438,31 @@ func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixt
 		}
 		apple := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketApple)
 		card := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
-		if allowances != 1 || apple == nil || card == nil || card.TransactionId != invoiceId || !card.StartTime.Equal(started) {
-			t.Fatalf("two markets billing one month left %d allowances, the App Store's period %+v and Stripe's %+v", allowances, apple, card)
+		if allowances != 1 || apple == nil || apple.TransactionId != purchase.TransactionId || card == nil || card.TransactionId != invoiceId {
+			t.Fatalf("two markets billing one person left %d allowances, the App Store's period %+v and Stripe's %+v", allowances, apple, card)
 		}
+		requireCardTerm(storeTerm.PaidEndTime)
 	}
+	requireCheckoutRefused()
 	if err := store.store.Refund(purchase.TransactionId); err != nil {
 		t.Fatal(err)
 	}
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, store.store.Notifications().Last("REFUND"))
+	// taskworker's hourly task, which this world does not run by itself
+	refunded := server.NowUtc()
+	local := session.NewLocalClientSession(ctx, "", nil)
+	defer local.Cancel()
+	if moved, err := controller.RebaseQueuedGiftYears(&controller.RebaseQueuedGiftYearsArgs{}, local); err != nil || moved.NetworkCount != 1 || moved.YearCount != 1 {
+		t.Fatalf("the hourly task moved %+v after the App Store's refund, want the card's month alone (%v)", moved, err)
+	}
+	card := model.GetProTerm(ctx, networkId, model.SubscriptionMarketStripe, invoiceId)
+	if card == nil || card.StartTime.Before(refunded) || server.NowUtc().Before(card.StartTime) {
+		t.Fatalf("after the App Store's refund at %s the card's month is %+v, want it started", refunded, card)
+	}
+	requireCardTerm(card.StartTime)
 	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierPro)
 	if at, _, ended := model.NetworkDowngradeTime(ctx, networkId); ended {
-		t.Fatalf("the App Store's refund started a downgrade at %s while Stripe bills Pro", at)
+		t.Fatalf("the App Store's refund left a downgrade at %s while Stripe bills Pro", at)
 	}
 	requireCheckoutRefused()
 }

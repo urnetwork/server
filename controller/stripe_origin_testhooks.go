@@ -27,3 +27,11 @@ func Testing_UseLoopbackStripeOrigin(origin string) (func(), error) {
 	stripeApiBaseUrl = origin
 	return func() { stripeApiBaseUrl = previous }, nil
 }
+
+// Sells Pro at the given Stripe prices, by price tier and plan. The configured ones are read once for the process, so a
+// world's own stripe.yml can come too late for them. The answer restores them.
+func Testing_SetStripeSubscriptionPrices(prices map[string]map[string]string) func() {
+	previous := stripeSubscriptionPricesByTier
+	stripeSubscriptionPricesByTier = func() map[string]map[string]string { return prices }
+	return func() { stripeSubscriptionPricesByTier = previous }
+}
