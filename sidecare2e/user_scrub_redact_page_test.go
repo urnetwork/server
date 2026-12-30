@@ -251,15 +251,22 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 		t.Fatal(err)
 	}
 	key.checkListed(t, phone.Core(), listed, string(encoded))
-	// an open list is read again by the person's own pull, not by itself
-	privacy.act(ctx, t, "refresh", map[string]any{})
-	shown, text := privacy.awaitPrivacy(ctx, t, "after the phone's Redact", func(shown *redactPagePrivacy) bool { return len(shown.View.Snapshot.Entries) == 1 })
+	// ur.io's Privacy page lists what is decided; a run's own view has its open questions alone
+	listedAtUrIo := func(what string, count int) string {
+		t.Helper()
+		_, text := page.OpenView(ctx, t, "chat", "privacy", map[string]any{}).awaitPrivacy(ctx, t, what, func(shown *redactPagePrivacy) bool {
+			return len(shown.View.Snapshot.Entries) == count
+		})
+		return text
+	}
+	text := listedAtUrIo("after the phone's Redact", 1)
 	if held := key.in(text); len(held) != 0 {
 		t.Errorf("ur.io's list holds the key %v: %s", held, text)
 	}
 
 	// Dana selects the code at ur.io: the same count, and Redact there draws both again
 	recorded = code.recorded(ctx, t, site.phone.record, site.vaultId)
+	shown, _ := privacy.awaitPrivacy(ctx, t, "before the second redaction", func(shown *redactPagePrivacy) bool { return shown.View.Snapshot.Version != 0 })
 	privacy.act(ctx, t, "previewText", map[string]any{"version": shown.View.Snapshot.Version, "text": code.value})
 	shown, text = privacy.awaitPrivacy(ctx, t, "the sheet over the code", func(shown *redactPagePrivacy) bool { return shown.View.Snapshot.Preview != nil })
 	if sheet := shown.View.Snapshot.Preview; !sheet.Complete || sheet.RunCount != 1 || sheet.PlaceCount != recorded[runId.String()] || len(recorded) != 1 {
@@ -270,7 +277,7 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 	}
 	privacy.act(ctx, t, "confirmPreview", map[string]any{"version": shown.View.Snapshot.Version, "confirm": true})
 	redrawn := self.awaitOpen(ctx, t, "the run without both values", masked(key, code))
-	privacy.awaitPrivacy(ctx, t, "after ur.io's Redact", func(shown *redactPagePrivacy) bool { return len(shown.View.Snapshot.Entries) == 2 })
+	listedAtUrIo("after ur.io's Redact", 2)
 
 	// a later result with both reaches the model, the phone and ur.io as markers
 	later := read("again", redactPageAgain, redactAgainPath)
