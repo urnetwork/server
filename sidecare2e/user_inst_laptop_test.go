@@ -627,6 +627,8 @@ type inst1Run struct {
 	Events   []string
 	Tools    []string
 	Observed []string
+	// When the first of its hook events was written, by the clock of the device that took it.
+	FirstEventMillis int64
 	// The harnesses, sources and gaps of its coverage entries.
 	Covered []string
 	Sources []string
@@ -716,6 +718,9 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 				return nil, err
 			}
 			run.Events = append(run.Events, body.GetEvent())
+			if millis := header.GetTimeMillis(); run.FirstEventMillis == 0 || millis < run.FirstEventMillis {
+				run.FirstEventMillis = millis
+			}
 		case sidecar.RecordKindNote:
 			body := &protocol.CoordinationBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
