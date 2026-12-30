@@ -607,7 +607,7 @@ func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range killed {
-		self.expectLateWords(t, agent, senders, "'s new run is handed the last that another device wrote to the run that was killed",
+		self.expectLateWords(t, agent, senders, "'s new run is handed the last that another device wrote to the run that was killed", "0",
 			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
 	}
 }
@@ -617,7 +617,9 @@ func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore
 // sends that again: the NAS has started anew meanwhile, and every other sender gave up after its minute. It logs so once
 // a minute has passed, and nobody waits for it: each speaks with the agent in new sessions at once, and the case's next
 // steps hold its branch and its landing. The NAS holds two such sequences to a peer, for what it asks and what it
-// answers, and the other devices are those an agent's own start asked.
+// answers, and the other devices are those an agent's own start asked. An agent that the NAS wrote to within a minute of the
+// outage still knows the sequence, and asks for the first message that the outage took instead of for its beginning. Only
+// the NAS's run that ended can leave it so: another device sends such a message again.
 func (self *userStore5Swarm) expectOfflineReturn(t testing.TB, offline []*userStore5Agent) {
 	t.Helper()
 	senders := []string{self.world.Nas.Binding.ClientId.String(), self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
@@ -625,17 +627,19 @@ func (self *userStore5Swarm) expectOfflineReturn(t testing.TB, offline []*userSt
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range offline {
-		self.expectLateWords(t, agent, senders, " is handed the end of what a device was sending it as its network went",
+		self.expectLateWords(t, agent, senders, " is handed the end of what a device was sending it as its network went", "0",
 			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+		self.expectLateWords(t, agent, senders[:1], " still knew the NAS's run that ended and is handed its last", "[1-9][0-9]*", 2)
 	}
 }
 
-// Expects up to most ends of what one of senders wrote to agent before, whose beginning nobody sends any more.
-func (self *userStore5Swarm) expectLateWords(t testing.TB, agent *userStore5Agent, senders []string, what string, most int) {
+// Expects up to most ends of what one of senders wrote to agent before, of which nobody sends the message numbered
+// missing any more, a pattern: 0 where the agent knows nothing of the sequence.
+func (self *userStore5Swarm) expectLateWords(t testing.TB, agent *userStore5Agent, senders []string, what string, missing string, most int) {
 	t.Helper()
 	if err := self.closing.Surprises().Expect(agent.native.Name+what, sidecartest.CaseSurpriseError,
 		`^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
-			`\) exit gap timeout expected=0 queued=[0-9]+ age=1m\S+ budget=1m0s$`, 0, most); err != nil {
+			`\) exit gap timeout expected=`+missing+` queued=[0-9]+ age=1m\S+ budget=1m0s$`, 0, most); err != nil {
 		t.Fatal(err)
 	}
 }
