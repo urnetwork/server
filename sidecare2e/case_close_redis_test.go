@@ -38,7 +38,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`stripe-card-failures:(network:`+caseRedisId+`|(customer|intent):`+caseStripeId+`)`)
 	covered("api-1", "the declined cards of each checkout", `stripe-checkout-decline-events:\{`+caseStripeId+`\}`)
 	covered("api-3", "under POST /auth/sso-discover's own key prefix", `sso_discover\.\{address_`+caseRedisHash+`\}\.address`)
-	covered("api-3", "per caller address hash and per invitation id under POST /network/member-invite-read's own key prefix",
+	covered("api-3", "per caller address hash under POST /network/member-invite-read's own key prefix and per invitation under {invite_<invite_id>}",
 		`network_invite_read\.\{(invite_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
