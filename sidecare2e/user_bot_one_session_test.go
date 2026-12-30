@@ -252,6 +252,12 @@ func TestE2eUserBot5OneSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The request is in his record as the command ends. The cancel of one that it takes the place of is filed by
+			// his inbox's next poll (DESIGN 16.6), which may be a moment later. On his computer the record sends each
+			// as it comes. Here only the Flush below sends, so the poll goes first.
+			if err := gate.Inbox().Poll(ctx); err != nil {
+				t.Fatalf("file what Ben took back: %v", err)
+			}
 			if err := benRecord.Flush(ctx); err != nil {
 				t.Fatalf("send Ben's request: %v", err)
 			}
