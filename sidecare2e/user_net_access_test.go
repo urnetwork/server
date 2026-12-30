@@ -201,10 +201,12 @@ func TestE2eUserNet3Access(t *testing.T) {
 		for port, service := range map[int]*userNetService{databasePort: database, notesPort: notes} {
 			mapping := target.Terminal(ctx, t, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port, service.Port()))
 			awaitUserNetPending(t, mapping)
-			ben.approve(ctx, t, "phone", ben.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "expose", Reads: []string{
+			opens := &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "expose", Reads: []string{
 				fmt.Sprintf("target_port: %d", service.Port()), fmt.Sprintf("local_port: %d", port),
 				"asked by sidecar " + target.Binding.SidecarId.String(),
-			}})
+			}}
+			ben.approve(ctx, t, "phone", ben.Phone.app, opens)
+			closing.Screens().Says("phone", "approval", opens.Reads...)
 			exposed := mapping.Finish()
 			if !regexp.MustCompile(fmt.Sprintf(`exposed    100\.[0-9.]+:%d, rule [0-9a-f]+`, port)).MatchString(exposed) {
 				t.Fatalf("ben maps port %d: %q\n%s", port, exposed, target.recentLogs())
@@ -266,6 +268,7 @@ func TestE2eUserNet3Access(t *testing.T) {
 			}, more...)}
 		}
 		ben.approve(ctx, t, "phone", ben.Phone.app, card(databasePort, reason))
+		closing.Screens().Says("phone", "approval", card(databasePort, reason).Reads...)
 		granted := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessGranted, `"can_ask":false`)
 		if length := time.UnixMilli(granted.UntilMillis).Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
 			t.Fatalf("the access ends %s after it was asked, not an hour: %+v", length, granted)
@@ -297,6 +300,7 @@ func TestE2eUserNet3Access(t *testing.T) {
 		page.AskAccess("")
 		page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessWaiting, benId)
 		ben.decline(ctx, t, "phone", ben.Phone.app, card(notesPort))
+		closing.Screens().Says("phone", "approval", card(notesPort).Reads...)
 		refused := page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessRefused, `"can_ask":false`)
 		if refused.AgainMillis <= time.Now().UnixMilli() {
 			t.Fatalf("a refusal says no time to ask again: %+v", refused)
