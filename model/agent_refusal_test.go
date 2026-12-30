@@ -84,8 +84,9 @@ func TestRefusalsOfferAnAgentNoUrPro(t *testing.T) {
 }
 
 // Where the sources offer UR Pro in a refusal, an agent has a text: the literal
-// sets agentMessage, or its message is planRefusalMessage's. A refusal added
-// without one fails here.
+// sets agentMessage, or its message is planRefusalMessage's. A message set on a
+// refusal afterwards has an agentMessage set beside it, in the same block. A
+// refusal added without one fails here.
 func TestEveryRefusalThatOffersUrProHasAnAgentText(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	connect.AssertEqual(t, err, nil)
@@ -98,6 +99,19 @@ func TestEveryRefusalThatOffersUrProHasAnAgentText(t *testing.T) {
 		file, err := parser.ParseFile(fileSet, entry.Name(), nil, 0)
 		connect.AssertEqual(t, err, nil)
 		ast.Inspect(file, func(node ast.Node) bool {
+			if block, ok := node.(*ast.BlockStmt); ok {
+				set := refusalTextsSetIn(block)
+				for name, message := range set["Message"] {
+					if !refusalTextOffersUrPro(message) {
+						continue
+					}
+					offers += 1
+					if agentMessage, ok := set["agentMessage"][name]; !ok || refusalTextOffersUrPro(agentMessage) {
+						t.Errorf("%s offers UR Pro in a refusal with no text for an agent", fileSet.Position(message.Pos()))
+					}
+				}
+				return true
+			}
 			literal, ok := node.(*ast.CompositeLit)
 			if !ok {
 				return true
@@ -127,11 +141,38 @@ func TestEveryRefusalThatOffersUrProHasAnAgentText(t *testing.T) {
 			return true
 		})
 	}
-	// the literals found today; the cap's and the rate's texts are built
+	// the ones found today; the cap's and the rate's texts are built
 	// (TestRefusalsOfferAnAgentNoUrPro)
 	if offers < 9 {
 		t.Fatalf("found %d refusals that offer UR Pro, want at least 9: the check reads nothing", offers)
 	}
+}
+
+// What the block's own statements set a variable's field to, by the field and
+// the variable.
+func refusalTextsSetIn(block *ast.BlockStmt) map[string]map[string]ast.Expr {
+	set := map[string]map[string]ast.Expr{}
+	for _, statement := range block.List {
+		assign, ok := statement.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			continue
+		}
+		for i, target := range assign.Lhs {
+			field, ok := target.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			variable, ok := field.X.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if set[field.Sel.Name] == nil {
+				set[field.Sel.Name] = map[string]ast.Expr{}
+			}
+			set[field.Sel.Name][variable.Name] = assign.Rhs[i]
+		}
+	}
+	return set
 }
 
 func refusalTextOffersUrPro(expr ast.Expr) (offers bool) {
