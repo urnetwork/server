@@ -41,6 +41,7 @@ const (
 	userBot5Before    = "# Rehearsal\n"
 	userBot5After     = "# Rehearsal\nUse the blue rehearsal checklist.\n"
 	userBot5Prompt    = "Read the rehearsal plan."
+	userBot5Answer    = "The rehearsal plan has three parts."
 	userBot5Steer     = "Save the blue rehearsal checklist note."
 	userBot5Follow    = "Confirm the rehearsal note."
 	userBot5Cap       = "Run the bounded rehearsal checklist."
@@ -1077,10 +1078,11 @@ func approveUserBot5Request(ctx context.Context, t testing.TB, phone *sdk.Sideca
 }
 
 // In a Team another member tries. The Team's document leaves Dana's own devices to one another until it turns that off
-// (DESIGN-COMPUTE 7.10, QD-2006): her desktop answers her phone, and Ben's laptop never. Once a rule lets members ask, Ben
-// asks with ur harness request, which opens nothing until Dana, whose desktop it is, approves it on her phone. Then Ben
-// sees the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back. The
-// Team stands from before agent_requests, which nobody has turned on: with it a person's device is asked for one of its
+// (DESIGN-COMPUTE 7.10, QD-2006): her desktop answers her phone, and Ben's laptop never. From then on her phone reads
+// the session in her record alone, as before (owner decision 1144). Once a rule lets members ask, Ben asks with ur
+// harness request, which opens nothing until Dana, whose desktop it is, approves it on her phone. Then Ben sees the
+// agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back. The Team
+// stands from before agent_requests, which nobody has turned on: with it a person's device is asked for one of its
 // agents and never for all of them (DESIGN 16.6).
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-5", "node")
@@ -1088,9 +1090,9 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 	closing := newCaseClose(t, "BOT-5", nil)
 	executable := buildUserGatewayUr(t)
 	closing.leaveOut("two members' devices write the Team's log, each statement of which the case waits for on every device (syncUserBot5)", sidecartest.CaseCheckRecord)
-	closing.leaveOut("no agent of the case is prompted and no file of it is metered", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case's one turn runs on a model of Dana's own and no file of it is metered", sidecartest.CaseCheckMoney)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := newUserBotFileModel(t, nil)
+		model := newUserBotFileModel(t, userBotFileTurns(t, userBot5Prompt, userBot5Answer, nil))
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
@@ -1117,7 +1119,8 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		phone := openUserBot5Phone(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "))
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
-		if _, err := createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+		vaultId, err := createWorldMemberVault(ctx, team.WorldNetwork)
+		if err != nil {
 			t.Fatal(err)
 		}
 		member, laptop := addUserBot5Member(ctx, t, world, team, desktop)
@@ -1207,6 +1210,12 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			session.Close()
 			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
 		}
+		// what the switch leaves on (owner decision 1144): her phone still reads the session in her own record, with a turn
+		// that the desktop made since
+		userBot4Prompt(ctx, t, agent, userBot5Prompt)
+		userBot4Flush(ctx, t, desktopRecord)
+		synced, _ := userBot4Rebuild(ctx, t, phoneRecord, vaultId, runId, core.Identity().SidecarId, computetest.ScriptedModelDefaultName, 1)
+		userBot4AnswerNode(t, synced, userBot5Answer)
 		// Ben asks from his own terminal, and only there
 		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben)
 		// Ben gives his computer's unlock for the first link to another device, which his daemon asks (DESIGN-COMPUTE 7.10)
