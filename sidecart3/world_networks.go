@@ -1640,6 +1640,12 @@ func (self *T3Network) SignStatement(device *T3Device, signedType bridge.SignedT
 	if follower == nil || follower.Client() == nil {
 		return nil, fmt.Errorf("%s files by a follower that stands", device.Name)
 	}
+	return self.SignStatementAt(device, follower.Client().Pin(), signedType, body)
+}
+
+// SignStatement at a pin of the caller's: for a device that follows the log by a follower of its own, which the world
+// does not hold, as an app's copy of the network does.
+func (self *T3Network) SignStatementAt(device *T3Device, at *bridge.AuthPin, signedType bridge.SignedType, body proto.Message) ([]byte, error) {
 	purpose, ok := sidecar.ConfigStatementPurpose(signedType)
 	if !ok {
 		return nil, fmt.Errorf("%s is no statement of the log", signedType)
@@ -1650,7 +1656,7 @@ func (self *T3Network) SignStatement(device *T3Device, signedType bridge.SignedT
 	}
 	header := &bridge.StatementHeader{
 		NetworkId:  sidecar.Id(self.NetworkId).Bytes(),
-		At:         proto.Clone(follower.Client().Pin()).(*bridge.AuthPin),
+		At:         proto.Clone(at).(*bridge.AuthPin),
 		Nonce:      nonce,
 		NotAfterMs: self.world.host.ClockOrReal().Now().Add(self.world.settings.StatementLife).UnixMilli(),
 	}

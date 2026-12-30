@@ -47,12 +47,21 @@ func (self *userEncTablet) registerKey(ctx context.Context, t testing.TB, team *
 	if self.signer, err = ssh.NewSignerFromKey(privateKey); err != nil {
 		t.Fatal(err)
 	}
-	pin, err := team.FileStatement(ctx, self.device, bridge.SignedType_SIGNED_KEY_REGISTER, &protocol.KeyRegister{
-		KeyId: sidecar.NewId().Bytes(), MemberId: memberId.Bytes(), Alg: bridge.KeyAlg_KEY_ALG_SSH_ED25519, PublicKey: publicKey,
-		Purpose: bridge.KeyPurpose_KEY_PURPOSE_SSH, NotAfter: time.Now().Add(24 * time.Hour).UnixMilli(),
-	})
+	// signed at the pin of the app's own copy of the Team: the world holds no follower of this device
+	signed, err := team.SignStatementAt(self.device, self.device.Sidecar().ConfigFollower().Client().Pin(),
+		bridge.SignedType_SIGNED_KEY_REGISTER, &protocol.KeyRegister{
+			KeyId: sidecar.NewId().Bytes(), MemberId: memberId.Bytes(), Alg: bridge.KeyAlg_KEY_ALG_SSH_ED25519, PublicKey: publicKey,
+			Purpose: bridge.KeyPurpose_KEY_PURPOSE_SSH, NotAfter: time.Now().Add(24 * time.Hour).UnixMilli(),
+		})
+	if err != nil {
+		t.Fatalf("the tablet's changed client signs a key: %v", err)
+	}
+	pin, err := team.PostStatement(ctx, self.device, signed)
 	if err != nil {
 		t.Fatalf("the tablet's changed client registers a key: %v", err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
 	}
 	return pin.GetVersion()
 }
