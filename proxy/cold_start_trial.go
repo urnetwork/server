@@ -152,25 +152,28 @@ func newColdStartTrial(
 	now func() time.Time,
 ) *coldStartTrial {
 	labels := []string{"first_exit", "open", "payers"}
-	counter := func(name string, help string, labels ...string) *prometheus.CounterVec {
-		return prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "urnetwork", Subsystem: "proxy", Name: name, Help: help,
-		}, labels)
-	}
 	trial := &coldStartTrial{
-		settings:  settings,
-		percent:   percent,
-		draw:      draw,
-		now:       now,
-		devices:   counter("cold_start_devices_total", "Hosted devices opened, by the way each drew to start", labels...),
-		requested: counter("cold_start_requested_total", "Hosted devices that took a first request, by the way each drew to start", labels...),
-		firstDial: counter("cold_start_first_dial_total", "The outcome of the first dial through each hosted device (ok, timeout, error), by the way it drew to start", append(slices.Clone(labels), "outcome")...),
+		settings: settings,
+		percent:  percent,
+		draw:     draw,
+		now:      now,
+		devices: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_devices_total", Help: "Hosted devices opened, by the way each drew to start",
+		}, labels),
+		requested: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_requested_total", Help: "Hosted devices that took a first request, by the way each drew to start",
+		}, labels),
+		firstDial: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_first_dial_total", Help: "The outcome of the first dial through each hosted device (ok, timeout, error), by the way it drew to start",
+		}, append(slices.Clone(labels), "outcome")),
 		firstByte: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_first_byte_seconds",
 			Help:    "Time from each hosted device's first request to the first byte a destination returned over any of its connections, by the way the device drew to start. A requested device that is not in it got none",
 			Buckets: coldStartBuckets,
 		}, labels),
-		contracts: counter("cold_start_contracts_total", "Contracts the hosted devices were given, by the way each device drew to start", "first_exit", "payers"),
+		contracts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_contracts_total", Help: "Contracts the hosted devices were given, by the way each device drew to start",
+		}, []string{"first_exit", "payers"}),
 		live: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "cold_start_devices_live", Help: "Hosted devices that drew a way to start and are open, by that way",
 		}, []string{"first_exit"}),
