@@ -82,8 +82,8 @@
 // (contractHorizonSettledPassTime). The cursor also counts the contracts its
 // pass kept, by reason: what waits for the next pass.
 //
-// The pass is read by the control's count of workers, two by default since
-// 2026-11-28 (contract_horizon_reaper_workers.go): each owns a disjoint range
+// The pass is read by the control's count of workers, four by default
+// (contract_horizon_reaper_workers.go): each owns a disjoint range
 // of the ids by their last byte and reads that range as the single pass reads
 // every id, with its own position, batch size, kept counts and rescan in the
 // cursor. One worker is the single pass of before.
