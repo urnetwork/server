@@ -715,14 +715,20 @@ func (self *userStore1Journey) landAgain(ctx context.Context, t testing.TB, clon
 		_, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
 		return err == nil, nil
 	})
-	userRecoveryWait(ctx, t, "the store takes what the device queued", func() (bool, error) {
-		words, err := clone.native.run(ctx, "storage", "status")
+	awaitUserQueueTaken(ctx, t, clone.native, 35*time.Second)
+	self.acknowledged = append(self.acknowledged, clone.head(ctx, t))
+}
+
+// Waits until the store has taken all that native queued for it, for limit at most.
+func awaitUserQueueTaken(ctx context.Context, t testing.TB, native *userVariantNative, limit time.Duration) {
+	t.Helper()
+	userRecoveryWaitWithin(ctx, t, limit, "the store takes what the "+native.Name+" queued", func() (bool, error) {
+		words, err := native.run(ctx, "storage", "status")
 		if err != nil || strings.Contains(words, "queued:") {
 			return false, fmt.Errorf("ur storage status: %v\n%s", err, words)
 		}
 		return true, nil
 	})
-	self.acknowledged = append(self.acknowledged, clone.head(ctx, t))
 }
 
 // Eight clones commit and push at the same moment. One whose push lost the race merges and pushes again, as git tells
