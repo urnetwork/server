@@ -453,12 +453,31 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 		expectHome4Away(t, closing, "NAS", nas.Binding.ClientId)
 		nas.Stop()
 		await("the copy to be offered in the NAS's place", func() bool { return row != nil && row.ActionId == sdk.SidecarStorageCopyActionTakeOver })
-		page.AskTakeOver(computerId.String())
-		await("the question about the copy", func() bool { return shown.TakeOverQuestion != nil && shown.TakeOverQuestion.MissingKnown })
-		if question := shown.TakeOverQuestion; question.MissingCount != 0 || question.LeftOutCount != 0 {
-			t.Fatalf("the copy lacks some of the storage: %+v", question)
+		takesOver := func() {
+			t.Helper()
+			page.DismissNotice()
+			page.AskTakeOver(computerId.String())
+			await("the question about the copy", func() bool { return shown.TakeOverQuestion != nil && shown.TakeOverQuestion.MissingKnown })
+			if question := shown.TakeOverQuestion; question.MissingCount != 0 || question.LeftOutCount != 0 {
+				t.Fatalf("the copy lacks some of the storage: %+v", question)
+			}
+			page.ConfirmTakeOver(shown.TakeOverQuestion.QuestionVersion)
 		}
-		page.ConfirmTakeOver(shown.TakeOverQuestion.QuestionVersion)
+		takesOver()
+		// the computer gives the NAS up by what it knows itself, and can have missed it for a shorter time than the phone. The page says so
+		// then, and that she can try again, which she does. No other refusal is asked again
+		await("the computer to take her yes", func() bool {
+			if shown.TakeOverId == "" &&
+				strings.Contains(shown.NoticeText, "the device with that copy hasn't missed it for long enough yet, so nothing changed: try again in ") {
+				t.Logf("her yes came too soon: %q", shown.NoticeText)
+				takesOver()
+				return false
+			}
+			return shown.TakeOverId != "" || shown.NoticeId != ""
+		})
+		if shown.TakeOverId == "" {
+			t.Fatalf("her yes was refused: %q", shown.NoticeText)
+		}
 		await("the copy in the NAS's place", func() bool {
 			if shown.TakeOverId == sdk.SidecarStorageTakeOverWaits {
 				page.RemoveLost()
