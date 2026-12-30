@@ -30,8 +30,11 @@ func TestE2eTerminalMailWithTheInternetAndANameOnCommunity(t *testing.T) {
 		var edge *aloneEdge
 		terminal := newUserTerminal(t, ctx, binary, password, &userTerminalSettings{
 			internet: true, proofVerifier: e2eProofVerifier(t),
-			world:   func(settings *WorldSettings) { settings.Blocks = withoutDnsBlocks(settings.Blocks) },
-			started: func(world *World) { edge = startAloneEdge(t, world) },
+			world: func(settings *WorldSettings) { settings.Blocks = withoutDnsBlocks(settings.Blocks) },
+			started: func(world *World) {
+				edge = startAloneEdge(t, world)
+				userVariantCleanup(t, edge.stop)
+			},
 		})
 		if local, _, err := model.NetworkLogLocal(ctx, terminal.network.NetworkId); err != nil || !local {
 			t.Fatalf("the network's log should be on its own computer: %t, %v", local, err)

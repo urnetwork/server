@@ -48,7 +48,7 @@ func installUserTerminalTeam(t testing.TB, world *World) {
 	t.Cleanup(installSite1DeviceGrant(t))
 	t.Cleanup(worldInstallTeamLimits(DefaultWorldTeamSidecarLimits()))
 	t.Cleanup(worldInstallTeamData(DefaultWorldTeamSettings().GrantDataByteCount))
-	t.Cleanup(worldRunConfigLogEffects(world.T3().Context()))
+	userVariantCleanup(t, worldRunConfigLogEffects(world.T3().Context()))
 }
 
 // A Team whose Owner's one computer founded it with ur alone, and the Owner's credential for it.
@@ -78,7 +78,7 @@ func newUserTerminalTeam(t testing.TB, ctx context.Context, binary string, passw
 	}
 	network := &WorldNetwork{T3Network: team}
 	ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil)
-	t.Cleanup(ur.close)
+	userVariantCleanup(t, ur.close)
 	owner = newUserTerminalOn(t, ctx, world, network, ur, password)
 	connectS5NativeUr(t, ctx, ur, world, network, credential)
 	// base 1 is what the first device writes to found its network
@@ -303,7 +303,7 @@ func TestE2eTerminalInviteLetsAPersonIn(t *testing.T) {
 		owner.ur.close()
 
 		ur := startS5NativeUrBeside(t, ctx, owner.ur)
-		t.Cleanup(func() { ur.close() })
+		userVariantCleanup(t, func() { ur.close() })
 		person := newUserTerminalOn(t, ctx, owner.world, owner.network, ur, password)
 		number := ""
 		if !person.step(t, ctx, "join by the link", func(t testing.TB, ctx context.Context) {
@@ -422,7 +422,7 @@ func TestE2eTerminalInviteEndsWithItsInviter(t *testing.T) {
 		}
 
 		ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil)
-		t.Cleanup(ur.close)
+		userVariantCleanup(t, ur.close)
 		person := newUserTerminalOn(t, ctx, world, team.WorldNetwork, ur, password)
 		// before the person's sign-in is asked for
 		printed, ended := ur.run(ctx, "login", "--device", "--invite="+link.Link)
