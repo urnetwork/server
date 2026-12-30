@@ -250,7 +250,7 @@ func contractHorizonReaperUnobservable(target string, reasons string, gateway st
 		baseline:  "One fresh series for each run count by stop and for the block points kept, and, when the reaper ran, for its mode, lag and pass start.",
 		observed:  "visibility_reason=" + reasons + " metrics_gateway=" + gateway,
 		evidence:  "Only fixed structural reasons are exported; raw samples are discarded.",
-		context:   "The reaper ships off (mode off until an operator sets {contract_horizon}control), and it still runs and counts its off stops then.",
+		context:   "The reaper deletes unless {contract_horizon}control turns it off, and it still runs and counts its off stops then.",
 		action:    "Check that the taskworker build carries the reaper (urnetwork_contract_horizon_runs_total), the scrape of the taskworker blocks, and the query shape. Until it is read, follow the reaper's run log line ([contract_horizon]run, at V(1)) on the taskworker.",
 		verify:    "Every part reads fresh for two cadences.",
 		playbook:  "SIGNALS.md §2.4r",
