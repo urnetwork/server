@@ -122,7 +122,9 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 		statementConstant string
 	}{
 		{filename: "subscription_model.go", functionName: "createTransferEscrowInTx", lockMarker: "if err := lockActiveContractClientsInTx(", writeMarker: creationClockMarker},
-		{filename: "subscription_model.go", functionName: "createContractNoEscrowInTx", lockMarker: "if err := lockActiveContractClientsInTx(", writeMarker: creationClockMarker},
+		// 5c3828406 moved the write out of createContractNoEscrowInTx, which
+		// only calls this one with its own arguments and no payer.
+		{filename: "subscription_model.go", functionName: "createContractNoEscrowForPayerInTx", lockMarker: "if err := lockActiveContractClientsInTx(", writeMarker: creationClockMarker},
 		{filename: "subscription_redis_admission.go", functionName: "createRedisTransferEscrowInTx", lockMarker: "if err := lockActiveContractClientsInTx(", writeMarker: creationClockMarker},
 		// 969bba39's zero escrow contract, the contract degradation valve's
 		// free fallback, is the fourth reviewed transfer_contract writer.
@@ -203,6 +205,13 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 				t.Errorf("%s: want the creation clock (%d) to feed its INSERT (%d)", boundary.functionName, clockIndex, insertIndex)
 			}
 		}
+	}
+
+	noPayerWrapper := functionSource("subscription_model.go", "createContractNoEscrowInTx")
+	if strings.ContainsAny(noPayerWrapper, "`\"") ||
+		strings.Count(noPayerWrapper, "createContractNoEscrowForPayerInTx(") != 1 ||
+		!strings.Contains(noPayerWrapper, "contractTransferByteCount, usageOriginIsSource, nil)") {
+		t.Errorf("createContractNoEscrowInTx: want no statement of its own, only one call of createContractNoEscrowForPayerInTx with its own arguments and no payer")
 	}
 
 	// 7b941e32 moved the deactivation write out of deactivateNetworkClientsInTx
