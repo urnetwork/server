@@ -73,12 +73,14 @@ func newUserSpamModel(t testing.TB, manifest *sidecar.InferManifest) *userSpamMo
 		digest := sha256.Sum256([]byte(content))
 		return hex.EncodeToString(digest[:])
 	}
+	// as beside ur-engine, where a release has it
 	const library, libraryBytes = "lib-spam-fixture.so", "synthetic engine library"
-	write(engineDirectory, library, libraryBytes)
+	libraryDirectory := t.TempDir()
+	write(libraryDirectory, library, libraryBytes)
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	manifest.Engines = append(slices.DeleteFunc(manifest.Engines, func(engine *sidecar.InferManifestEngine) bool { return engine.Platform == platform }),
-		&sidecar.InferManifestEngine{Platform: platform, Version: "v0.19.1", Libraries: []*sidecar.InferManifestFile{{
-			Name: library, Url: "https://models.example/computetest/" + library, ByteCount: int64(len(libraryBytes)), Sha256: digestOf(libraryBytes),
+		&sidecar.InferManifestEngine{Platform: platform, Version: "v0.19.1", Libraries: []*sidecar.InferManifestEngineFile{{
+			Name: library, ByteCount: int64(len(libraryBytes)), Sha256: digestOf(libraryBytes),
 		}}})
 	for _, model := range manifest.Models {
 		for _, file := range model.Files {
@@ -88,7 +90,7 @@ func newUserSpamModel(t testing.TB, manifest *sidecar.InferManifest) *userSpamMo
 		}
 	}
 	self.InferEngineProcess, err = sidecar.NewInferEngineProcess(&sidecar.InferEngineProcessArgs{
-		HelperPath: helper, HelperArgs: []string{"-test.run=^TestUserSpamModelFixture$"}, HelperEnv: []string{userSpamModelEnv + "=1"},
+		HelperPath: helper, HelperArgs: []string{"-test.run=^TestUserSpamModelFixture$"}, HelperEnv: []string{userSpamModelEnv + "=1"}, LibraryDirectory: libraryDirectory,
 		Manifest: manifest, StateDirectory: state, EngineDirectory: engineDirectory, ModelDirectory: self.modelDirectory, Models: self,
 		Capabilities: &sidecar.InferDeviceCapabilities{Platform: platform, Class: sidecar.InferDeviceClassDesktop,
 			MemoryByteCount: 8 * 1024 * 1024 * 1024, Accelerators: []sidecar.InferAccelerator{sidecar.InferAcceleratorCpu}},

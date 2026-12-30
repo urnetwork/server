@@ -73,9 +73,11 @@ func updModels(t *testing.T) []byte {
 		digest := sha256.Sum256([]byte(name))
 		return sidecar.InferManifestFile{Name: name, Url: "https://models.example/" + name, ByteCount: 4096, Sha256: hex.EncodeToString(digest[:])}
 	}
-	library := file("libengine.so")
+	library := sha256.Sum256([]byte(computetest.FakeReleaseLibrary))
 	manifest := &sidecar.InferManifest{Version: 1, Engines: []*sidecar.InferManifestEngine{{
-		Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: "v0.19.1", Libraries: []*sidecar.InferManifestFile{&library}, GpuPlugins: []*sidecar.InferManifestFile{},
+		Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: "v0.19.1", Libraries: []*sidecar.InferManifestEngineFile{{
+			Name: computetest.FakeReleaseLibraryName, ByteCount: int64(len(computetest.FakeReleaseLibrary)), Sha256: hex.EncodeToString(library[:]),
+		}},
 	}}}
 	for _, name := range []string{"gemma-4-e2b", "gemma-4-e4b", "gemma-4-12b", "gemma-4-26b-a4b"} {
 		weights := file(name + ".litertlm")

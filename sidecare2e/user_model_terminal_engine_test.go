@@ -161,7 +161,7 @@ func TestUserModelEngineFixture(t *testing.T) {
 // The running engine cannot open a socket, read what is not its model or its
 // library, or write anywhere, and holds no socket. The kernel's own view of the
 // process agrees, and no other program looks into it.
-func checkUserModelEngineReach(t testing.TB, ctx context.Context, terminal *userGatewayCli, pid int, modelSha256 string, engineDirectory string) {
+func checkUserModelEngineReach(t testing.TB, ctx context.Context, terminal *userGatewayCli, pid int, modelSha256 string, engineDirectory string, library string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -182,7 +182,7 @@ func checkUserModelEngineReach(t testing.TB, ctx context.Context, terminal *user
 	modelDirectory := filepath.Join(filepath.Dir(engineDirectory), "models")
 	probe := &userModelEngineProbe{
 		Address: listener.Addr().String(),
-		Read:    []string{private, "/etc/passwd", terminal.executable, terminal.home},
+		Read:    []string{private, "/etc/passwd", terminal.executable, terminal.home, userModelTerminalBeside(library)},
 		Write:   []string{private, filepath.Join(modelDirectory, "added"), filepath.Join(engineDirectory, "added"), "/tmp/ur-engine-added"},
 	}
 	request, err := json.Marshal(probe)

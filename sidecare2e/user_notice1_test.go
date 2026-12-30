@@ -232,8 +232,8 @@ func (self *noticeReleases) shapes(ctx context.Context) []string {
 // An entry whole in every part but, for the browser, its platform.
 func noticeEngineManifest(platform string) *sidecar.InferManifest {
 	return &sidecar.InferManifest{Version: 1, Support: true, Models: []*sidecar.InferManifestModel{}, Engines: []*sidecar.InferManifestEngine{{
-		Platform: platform, Version: "v0.19.1", GpuPlugins: []*sidecar.InferManifestFile{},
-		Libraries: []*sidecar.InferManifestFile{{Name: "engine.bin", Url: "https://engines.example/engine.bin", ByteCount: 1024 * 1024, Sha256: strings.Repeat("a1", 32)}},
+		Platform: platform, Version: "v0.19.1",
+		Libraries: []*sidecar.InferManifestEngineFile{{Name: "engine.bin", ByteCount: 1024 * 1024, Sha256: strings.Repeat("a1", 32)}},
 	}}}
 }
 

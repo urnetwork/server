@@ -27,7 +27,7 @@ import (
 // Holds that install.sh's layout is there for a release: its folder with every file of the archive's, and three links.
 func upd11LaidOut(t testing.TB, on *userOffComputer, version string) {
 	t.Helper()
-	for _, name := range []string{"ur", "ur-engine", "LICENSE", "NOTICE"} {
+	for _, name := range []string{"ur", "ur-engine", computetest.FakeReleaseLibraryName, "LICENSE", "NOTICE"} {
 		if info, err := os.Lstat(on.Host(updFolder + version + "/" + name)); err != nil || !info.Mode().IsRegular() {
 			t.Errorf("%s: %s holds no file %s: %v", on.Name, updFolder+version, name, err)
 		}

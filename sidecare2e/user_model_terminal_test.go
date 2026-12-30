@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -123,19 +122,19 @@ func TestE2eUserModel2(t *testing.T) {
 			t.Fatalf("Dana's funded starting account: %+v, %v", before, err)
 		}
 
-		terminal, daemon, engineDirectory, replaceEngine := newUserModelTerminal(t, ctx, world, running, executable, helper)
+		terminal, daemon, engineDirectory, library, replaceEngine := newUserModelTerminal(t, ctx, world, running, executable, helper)
 		output, err := terminal.command(ctx, executable, "models", "pull", userLocalModel).CombinedOutput()
 		if err != nil || !bytes.Contains(output, []byte(userLocalModel+" is on this device")) {
-			t.Fatalf("pull the desktop model and engine: %v\n%s", err, output)
+			t.Fatalf("pull the desktop model: %v\n%s", err, output)
 		}
 		closing.ran("laptop", "models pull "+userLocalModel, output)
 		closing.plant(userModelAsked, userModelTerminalRead)
 		closing.plant("a workspace note", userModelTerminalNote)
-		if mirror.indexes.Load() != 1 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || traffic.libraries.Load() != 1 || mirror.credentials.Load() != 0 {
-			t.Fatalf("the verified model pull read %d indexes, %d chunks, %d libraries, and attached credentials %d times",
-				mirror.indexes.Load(), traffic.chunks.Load(), traffic.libraries.Load(), mirror.credentials.Load())
+		if mirror.indexes.Load() != 1 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.credentials.Load() != 0 {
+			t.Fatalf("the verified model pull read %d indexes and %d chunks, and attached credentials %d times",
+				mirror.indexes.Load(), traffic.chunks.Load(), mirror.credentials.Load())
 		}
-		t.Log("the native CLI retrieved and checked the model's index, chunks and desktop library")
+		t.Log("the native CLI retrieved and checked the model's index and chunks; the engine's library came with ur")
 
 		pid := inferUserModelTerminal(t, ctx, terminal, "Answer at the local terminal.")
 		if asked := traffic.brokerRequests(); len(asked) != 0 {
@@ -168,14 +167,13 @@ func TestE2eUserModel2(t *testing.T) {
 		cutEvsAt(userModel2AfterRetry, toolAgent)
 
 		runUserModelTerminalGateway(t, ctx, daemon, running, owner.Settings, replacementPid)
-		checkUserModelEngineReach(t, ctx, terminal, replacementPid, mirror.index.FileSha256(), engineDirectory)
+		checkUserModelEngineReach(t, ctx, terminal, replacementPid, mirror.index.FileSha256(), engineDirectory, library)
 		shareUserModelTerminalMemory(t, ctx, terminal)
 		if asked := traffic.brokerRequests(); len(asked) != 0 || mirror.inferenceRequests.Load() != 0 ||
 			world.authorizeCount.Load() != 0 || world.signer.sign.Load() != 0 || len(world.provider.Calls()) != 0 {
 			t.Fatalf("local terminal, Harness or gateway inference contacted the compute broker or provider: %v", asked)
 		}
 
-		library := filepath.Join(engineDirectory, userModelTerminalLibrary)
 		if err := os.WriteFile(library, bytes.Repeat([]byte{0}, len(userModelTerminalBytes)), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +433,6 @@ func (self *userModel2VaultRead) readSignedAnswer(ctx context.Context, t testing
 // Counts network observations independently of the provider, ledger and CLI.
 type userModelTerminalTraffic struct {
 	chunks    atomic.Int64
-	libraries atomic.Int64
 	stateLock sync.Mutex
 	broker    []string
 }
@@ -463,18 +460,17 @@ func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
 	self.broker = append(self.broker, request.Method+" "+path)
 }
 
-// The stock API supplies model weights. The synthetic engine file is served
-// beside them, pinned by the same local release manifest.
+// The stock API supplies model weights. The synthetic engine file, which came
+// with ur, is pinned by the same local release manifest.
 func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *directComputeWorld) (*userModelMirror, *userModelTerminalTraffic) {
 	t.Helper()
 	mirror := newUserModelMirror(ctx, t, world.World)
 	traffic := &userModelTerminalTraffic{}
-	const libraryPath = "/user-model-terminal-engine"
 	digest := sha256.Sum256([]byte(userModelTerminalBytes))
 	manifest := mirror.manifest()
 	manifest.Engines = append(manifest.Engines, &sidecar.InferManifestEngine{
 		Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: "v0.19.1",
-		Libraries: []*sidecar.InferManifestFile{{Name: userModelTerminalLibrary, Url: mirror.phoneApi + libraryPath,
+		Libraries: []*sidecar.InferManifestEngineFile{{Name: userModelTerminalLibrary,
 			ByteCount: int64(len(userModelTerminalBytes)), Sha256: hex.EncodeToString(digest[:])}},
 	})
 	// A second model as large in memory as the first. The device holds one.
@@ -495,22 +491,16 @@ func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *direct
 			traffic.chunks.Add(1)
 		}
 		traffic.observeBroker(request)
-		if request.URL.Path == libraryPath {
-			traffic.libraries.Add(1)
-			if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
-				mirror.credentials.Add(1)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
-				ContentLength: int64(len(userModelTerminalBytes)), Body: io.NopCloser(strings.NewReader(userModelTerminalBytes))}, nil
-		}
 		return mirror.observe(request, serve)
 	})
 	return mirror, traffic
 }
 
 // The native CLI uses a private daemon socket over the enrolled device.  The
-// real pull and process client share the ordinary desktop engine directories.
-func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComputeWorld, running *sidecar.Sidecar, executable, helper string) (*userGatewayCli, *sidecar.Daemon, string, func()) {
+// real pull and process client share the ordinary desktop model directory. The
+// engine's library, whose path it returns, lies in a folder with another file,
+// as it does beside ur.
+func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComputeWorld, running *sidecar.Sidecar, executable, helper string) (*userGatewayCli, *sidecar.Daemon, string, string, func()) {
 	t.Helper()
 	directory := t.TempDir()
 	stateDirectory := filepath.Join(directory, "state", "ur", userModelTerminalInstance)
@@ -520,8 +510,14 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{stateDirectory, engineDirectory, modelDirectory} {
+	library := filepath.Join(directory, "installed", userModelTerminalLibrary)
+	for _, path := range []string{stateDirectory, engineDirectory, modelDirectory, filepath.Dir(library)} {
 		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{library: userModelTerminalBytes, userModelTerminalBeside(library): "Synthetic file beside the library.\n"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -530,8 +526,8 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 	var engine *sidecar.InferEngineProcess
 	pull, err := sidecar.NewInferPull(&sidecar.InferPullArgs{
 		ApiUrl: world.T3().Api().Settings().ApiOrigin, Transport: world.T3().Api().Transport(), Manifest: manifest,
-		EngineDirectory: engineDirectory, ModelDirectory: modelDirectory,
-		Device: func(ctx context.Context) (*sidecar.InferDeviceCapabilities, error) { return engine.Capabilities(ctx) },
+		ModelDirectory: modelDirectory,
+		Device:         func(ctx context.Context) (*sidecar.InferDeviceCapabilities, error) { return engine.Capabilities(ctx) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -541,7 +537,7 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 			engine.Close()
 		}
 		engine, err = sidecar.NewInferEngineProcess(&sidecar.InferEngineProcessArgs{
-			HelperPath: helper, HelperArgs: []string{"-test.run=^TestUserModelEngineFixture$"},
+			HelperPath: helper, HelperArgs: []string{"-test.run=^TestUserModelEngineFixture$"}, LibraryDirectory: filepath.Dir(library),
 			HelperEnv: []string{userModelEngineEnv + "=1"}, Manifest: manifest, Capabilities: device,
 			StateDirectory: stateDirectory, EngineDirectory: engineDirectory, ModelDirectory: modelDirectory, Models: pull,
 		})
@@ -581,7 +577,12 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 	return &userGatewayCli{executable: executable, home: directory, instance: userModelTerminalInstance, env: []string{
 		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + userModelTerminalInstance, "TERM=dumb",
-	}}, daemon, engineDirectory, replaceEngine
+	}}, daemon, engineDirectory, library, replaceEngine
+}
+
+// Another file that lies in the folder of the engine's library.
+func userModelTerminalBeside(library string) string {
+	return filepath.Join(filepath.Dir(library), "beside.txt")
 }
 
 // Gets the generated text and the PID of the confined helper that served it.
