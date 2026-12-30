@@ -1720,6 +1720,9 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 				run.AddFaults(2)
 			}
 			for _, native := range []*userVariantNative{from, to} {
+				// what she pushed while the store moved waited for it, and the queue sends all that waits for one branch as one
+				// push (section 11.11): with nothing waiting, this push is a version of its own
+				awaitUserQueueTaken(ctx, t, native, home3Redial)
 				write(native, "Go on at the "+to.Name)
 				fresh := journeys[native].clone(ctx, t, native)
 				if have, want := fresh.head(ctx, t), clones[native].head(ctx, t); have != want {
