@@ -31,15 +31,18 @@ import (
 
 const (
 	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
-	// none. The tenth of it that history leaves free holds the run that passed the cap, the headers of the two after it
-	// and what the network keeps besides
-	userBot4ShareByteCount = 8 * 1024 * 1024
+	// none. The tenth of it that history leaves free holds the run that passed the cap, what the two after it write
+	// that is no history (headers, transcripts, index files) and what the network keeps besides. Of 8 MiB these took the
+	// whole tenth now and then, 838 KB, with the bodies held back as they should be, and left the person's file no room
+	userBot4ShareByteCount = 12 * 1024 * 1024
 	// how long the store gathers what it took before it reports it, so the count the app reads follows each run
 	userBot4ShareUsageWindow = time.Second
 	// the most runs the journey takes to fill it
 	userBot4ShareRunCount = 64
 	// each prompt's bytes
 	userBot4SharePromptByteCount = 64 * 1024
+	// the prompts of the runs before the warning, long, so that they fill the greater share in no more runs
+	userBot4ShareFillPromptByteCount = 96 * 1024
 	// the prompts of the runs after the warning, short, so that the run which passes the cap passes it by little: each run
 	// past it still writes what is no history, its headers, its transcript and its index files, over 200 KB in the store
 	userBot4ShareLastPromptByteCount = 16 * 1024
@@ -246,7 +249,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		}
 		// each run waits for the app's count of the one before it, so that the store is never full before the app knows
 		for ; sizes.Caps.Warning == "" && index < userBot4ShareRunCount; index += 1 {
-			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
+			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4ShareFillPromptByteCount)
 			userBot4Flush(ctx, t, record)
 			sizes = userBot4AwaitStored(ctx, t, world, network.NetworkId, runs)
 		}
