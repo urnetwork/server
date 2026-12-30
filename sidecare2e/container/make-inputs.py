@@ -137,6 +137,24 @@ def go_release(host, part):
     return {"UR_E2E_GO_ROOT": folder}
 
 
+def agent_go_apps(host, part):
+    """The files of the Go programs that WASM-14's agent writes, for the engine that runs Go apps. Each is named by the
+    SHA-256 of its source, by which the case finds it: a source that was not compiled here has none."""
+    sidecar, folder = host.checkout("sidecar"), host.output / part
+    recipe, source, overlay = RECIPES / part, folder / "work/main.go", folder / "work/overlay.json"
+    source.parent.mkdir(parents=True)
+    # the program imports Sidecar's ur, so it stands in Sidecar's module, for the compiler alone
+    overlay.write_text(json.dumps({"Replace": {str(sidecar / "goapptestprogram/main.go"): str(source)}}), encoding="utf-8")
+    program = (recipe / "main.go").read_text(encoding="utf-8")
+    for said in (recipe / "said.txt").read_text(encoding="utf-8").splitlines():
+        source.write_text(program.replace("SAID", said), encoding="utf-8")
+        host.run(part, [host.go, "build", "-overlay", overlay, "-tags", "ur_standin", "-buildmode", "c-shared", f"-ldflags={worker.LINK_FLAGS}",
+                        "-o", folder / f"{worker.sha256(source)}.wasm", "./goapptestprogram"], sidecar,
+                 GOOS="wasip1", GOARCH="wasm", CGO_ENABLED="0")
+    shutil.rmtree(source.parent)
+    return {"UR_WASM14_APPS": folder}
+
+
 def uninstall_site(host, part):
     folder = host.stage(part, "inst20", host.checkout("mmm"), host.checkout("sdk"), host.site_packages())
     return {"UR_INST20_SITE": folder / "site"}
@@ -320,6 +338,7 @@ PARTS = {
     "page": (page, "go", ("UR_E2E_PAGE",)),
     "native-host": (native_host, "go", ("UR_SITE4_UR",)),
     "go-release": (go_release, "go", ("UR_E2E_GO_ROOT",)),
+    "wasm14": (agent_go_apps, "go", ("UR_WASM14_APPS",)),
     "life6-older": (lambda host, part: pinned_release(host, part, "older"), "go",
                     ("UR_LIFE6_EVS_OLDER_BINARY", "UR_LIFE6_EVS_OLDER_SHA256", "UR_LIFE6_OLDER_BINARY")),
     "life6-newer": (lambda host, part: pinned_release(host, part, "newer"), "go",

@@ -83,6 +83,7 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 | `powershell` | `UR_E2E_PWSH` | PowerShell for the worker's platform, with which INST-19 runs `uninstall.ps1` | the archive that `--powershell` names |
 | `native-host` | `UR_SITE4_UR` | an `ur` with a test's extension ids (`testdata/native_host/build.sh`) | `sidecar` |
 | `go-release` | `UR_E2E_GO_ROOT` | this host's Go release for the worker's platform (`testdata/due27/build.sh`) | the toolchain |
+| `wasm14` | `UR_WASM14_APPS` | the Go programs that WASM-14's agent writes (`testdata/wasm14`), compiled for the engine of the Go apps, each named by its source's SHA-256. The worker has neither Go nor Sidecar's Go source | `sidecar`, the toolchain |
 | `tmux` | `UR_E2E_TMUX` | Debian's packages of tmux and of the one library it needs that the image lacks, by the checksums in `testdata/tmux/packages.sha256`. SCRUB-12 unpacks them in the worker | the folder that `--debian` names |
 | `life6-older`, `life6-newer` | `UR_LIFE6_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_SHA256` and the same for `NEWER` | the `ur` and the evs of the two releases that LIFE-6 goes between | the commits in `testdata/life6-stock/workspaces.tsv` |
 | `life6-before-format` | `UR_LIFE6_BEFORE_FORMAT_BINARY` | the last `ur` without the `enclaves` feature | the same table's commits |
