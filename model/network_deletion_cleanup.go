@@ -280,6 +280,8 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_mail_context", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// the day a guest account was last used (guest_use_day_model.go)
 	{table: "guest_use_day", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the early access programs it waits for or is in (early_access_model.go)
+	{table: "network_early_access", keyColumn: "network_id", keyColumns: []string{"network_id", "program"}},
 	// where the sign-up came from (network_acquisition_model.go)
 	{table: "network_acquisition", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_onboarding", keyColumn: "network_id", keyColumns: []string{"network_id"}},

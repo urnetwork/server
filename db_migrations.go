@@ -12587,6 +12587,12 @@ var migrations = []any{
 	// turn's general load, and the comparison each site's trial began under
 	// (db_provider_egress_country_trial.go).
 	providerEgressCountryTrialMigration,
+
+	// Who waits for an early access program and who is in it, the beta of Burner
+	// and Bot first (early_access_schema.go): one new, empty table, created only
+	// when absent, under a five-second lock bound. A running release does not read
+	// it. Apply before deploying the api, which uses it.
+	newSqlMigration(earlyAccessSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
