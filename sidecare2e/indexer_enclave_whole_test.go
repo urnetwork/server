@@ -189,7 +189,7 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		whole.awaitEnd(ctx, first)
 		whole.sync(ctx)
 		whole.checkLog("the stopped computer", firstId, indexerWholeEnded)
-		requireOfflineMailTemporaryReply(t, ctx, world, delivery, whole.mailSettings)
+		requireStoppedComputerDefers(t, ctx, world, delivery, whole.mailSettings)
 		t.Log("stopped, it takes no mail, and the sender tries again later")
 
 		again := sidecar.EnclaveLaunchSpec{StartId: enclaveId, Name: spec.Name}
@@ -225,11 +225,21 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		if notice, err := cleo.Sidecar().EnclaveIndexerNotice(ctx); err != nil || notice != nil {
 			t.Fatalf("Cleo is still told of a computer: %+v, %v", notice, err)
 		}
-		requireOfflineMailTemporaryReply(t, ctx, world, delivery, whole.mailSettings)
+		requireStoppedComputerDefers(t, ctx, world, delivery, whole.mailSettings)
 		awaitIndexerNotice(ctx, t, "another computer can be set up", func(ctx context.Context) (bool, error) {
 			offered, err := launcher.IndexerShape(ctx)
 			return err == nil && offered == shape, err
 		})
 		t.Log("taken away, it holds nothing, and another can be set up")
 	})
+}
+
+// A sender that reaches no receiver is closed at STARTTLS, and its try without it is answered "later". The edge gives that
+// answer to a sender whose handshake it has closed, and 530 to one it has not (owner decision 33).
+func requireStoppedComputerDefers(t testing.TB, ctx context.Context, world *World, delivery *WorldMailDelivery, settings *WorldMailSettings) {
+	t.Helper()
+	if err := world.DeliverMail(ctx, delivery, settings); !offlineMailStartTlsRefused(err) {
+		t.Fatalf("mail for a stopped computer must stop at the STARTTLS refusal: %v", err)
+	}
+	requireOfflineMailTemporaryReply(t, ctx, world, delivery, settings)
 }
