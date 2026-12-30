@@ -16,7 +16,7 @@ import (
 // its connect budget, as a CONNECT does (TestHttpConnectWaitsForARouteBeforeDialing),
 // and opens no stack connection meanwhile. It used to dial at once: the
 // window dropped every SYN while it held no provider, so the dial waited out
-// the stack's SYN backoff, and a window that formed late in the dial's 30 s
+// the stack's SYN backoff, and a window that formed late in the dial's time
 // missed it even though a provider joined in time.
 func TestSocksConnectWaitsForARouteBeforeDialing(t *testing.T) {
 	configureHttpBudgetTest(t)
