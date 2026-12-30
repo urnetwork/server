@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -218,6 +219,15 @@ func TestE2eUserHome12(t *testing.T) {
 	closing.leaveOut("a page through a volunteer's exit is a few bytes, and nothing is bought", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the PC is no device of a network's storage here: nothing is signed", sidecartest.CaseCheckRecord)
 	closing.leaveOut("Dana only reads, a page and the list of her keys, as often as she likes", sidecartest.CaseCheckOnce)
+	// No object and no device's log is there to scan. The services' own log is.
+	closing.settings.Privacy.Classes = slices.DeleteFunc(slices.Clone(closing.settings.Privacy.Classes), func(class sidecartest.PrivacyClass) bool {
+		return class == sidecartest.PrivacyClassObject || class == sidecartest.PrivacyClassLog
+	})
+	closing.settings.Close.NoObjectsReason = "the PC is no device of a network's storage here: its VPN stores nothing with us"
+	closing.settings.Close.Leftovers.SharedGoroutines = append(closing.settings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
+		Frame: "connect.startFirstLoadLogDispatcher", Rest: "chan receive",
+		Reason: "the worker a process starts at its VPN's first page, which writes how long each took to come",
+	})
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		public := newUserPublicNet(t, nil)
 		world, unused := newUserSdkWorld(t, public.configureWorld, closing.join)
