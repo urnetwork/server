@@ -142,7 +142,7 @@ export class FrameWindow {
     const window = this;
     const watching = new Set();
     Object.assign(this, events, {
-      parent: parent ?? this, location: {pathname: "/v1/", hash}, closed: false, allows, isShown, performance, AbortController, IntersectionObserverEntry,
+      parent: parent ?? this, location: {pathname: "/v1/", hash}, closed: false, allows, isShown, performance, console, AbortController, IntersectionObserverEntry,
       navigator: {...navigator, credentials: credentials(parent !== null), clipboard: {writeText: async () => {}}},
       CSS: {supports: () => true}, CSSStyleSheet: class { replaceSync(text) { this.text = text; } },
       setTimeout, clearTimeout, setInterval, clearInterval, watching,
