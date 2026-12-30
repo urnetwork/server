@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// BW-9 (INTEGRATION.md): a list that is left by mail. Dana unsubscribes on her phone and her laptop sends the one plain
-// message to the address the list named. A bounce, a body that asks for HTML, a Done on two devices at once and a laptop
-// that stays off each end as she would expect.
+// BW-9 (INTEGRATION.md): a list that is left by mail. Dana unsubscribes on her phone, which can't prove mail yet, and her
+// laptop sends the one plain message to the address the list named. A bounce, a body that asks for HTML, a Done on two
+// devices at once and a laptop that stays off each end as she would expect.
 
 package sidecare2e
 
@@ -85,6 +85,22 @@ func bw9Sends(settings *bwHomeSettings) *bw9Prover {
 	return prover
 }
 
+// Has Dana's phone never finish measuring itself, and answers its prover. A phone that has sends what is written on it
+// itself, and her laptop leaves that to it for ten minutes; one with no measure leaves it to a computer of hers
+// (D-SMTP-18, owner decision 1214), which is what this case is about.
+func bw9PhoneUnmeasured(settings *bwHomeSettings) *sidecartest.FakeSmtpProver {
+	// the stand-in's Measure fails while it is given none
+	prover := sidecartest.NewFakeSmtpProver(nil)
+	adjust := settings.AdjustCore
+	settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) {
+		adjust(name, core)
+		if name == "phone" {
+			core.Connect.SmtpProver = prover
+		}
+	}
+	return prover
+}
+
 // Opens the wizard on the phone, where list has the one card and may be left by mail, and chooses that.
 func (self *bwHome) chooseBw9Unsubscribe(ctx context.Context, t testing.TB, list *bwList) (string, *sdk.SidecarBlockCard) {
 	t.Helper()
@@ -118,6 +134,21 @@ func (self *bwApp) bw9Outbox(ctx context.Context, t testing.TB) [][]byte {
 			return outcome.Outcome == sidecar.SmtpOutcomeSent
 		})
 	})
+}
+
+// Whether the mailbox's records, as the device reads them, name the device as one that proves Dana's mail, to which her
+// others leave what she writes on it.
+func (self *bwApp) bw9Proves(ctx context.Context, t testing.TB) bool {
+	t.Helper()
+	mailbox, err := self.Mail(ctx, t).SmtpMailbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := mailbox.ListProverRecords(ctx)
+	if err != nil {
+		t.Fatalf("the %s reads which devices prove mail: %v", self.Name, err)
+	}
+	return records[self.sidecarId] != nil
 }
 
 // Waits until the lists' server has taken count messages, and answers the newest.
@@ -347,9 +378,11 @@ func TestE2eUserBw9(t *testing.T) {
 		t.Fatalf("a reply waits %s for one of her computers, not 7 days", product.ReplyTimeout)
 	}
 	var prover *bw9Prover
+	var phoneProver *sidecartest.FakeSmtpProver
 	var clock *sidecartest.CaseClock
 	runBwCase(t, "BW-9", func(settings *bwHomeSettings) {
 		prover = bw9Sends(settings)
+		phoneProver = bw9PhoneUnmeasured(settings)
 		clock = moveBw13Mail(settings, 2*bw9ReplyTimeout)
 	}, func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop, to, screens := bw.Handset, bw.Receiver, bw.Address, bw.closing.Screens()
@@ -389,6 +422,9 @@ func TestE2eUserBw9(t *testing.T) {
 		phone.awaitBw9State(ctx, t, harborKey, "queued")
 		if waiting := phone.bw9Outbox(ctx, t); len(waiting) != 1 {
 			t.Errorf("%d messages wait in Dana's outbox, not one", len(waiting))
+		}
+		if phone.bw9Proves(ctx, t) {
+			t.Fatal("the phone proves its own mail, so Dana's laptop leaves the unsubscribe to it")
 		}
 		if taken := bw.bw9Taken(); len(taken) != 0 || len(prover.Sends()) != 0 {
 			t.Fatalf("the unsubscribe left before a computer could send it: %d messages, %d sends", len(taken), len(prover.Sends()))
@@ -521,7 +557,10 @@ func TestE2eUserBw9(t *testing.T) {
 			t.Errorf("%d blocks hold, not three", history.Count)
 		}
 
-		// Nothing but the two unsubscribes ever left Dana's network.
+		// Nothing but the two unsubscribes ever left Dana's network, and nothing by her phone.
+		if sends := phoneProver.Sends(); len(sends) != 0 {
+			t.Errorf("the phone sent %d times", len(sends))
+		}
 		if taken := bw.bw9Taken(); len(taken) != 2 {
 			t.Errorf("the lists' server took %d messages, not 2", len(taken))
 		}
