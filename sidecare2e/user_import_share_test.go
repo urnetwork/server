@@ -139,12 +139,13 @@ func TestE2eImp3Share(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import's page: status %d", response.StatusCode)
 		}
-		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
+		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "Sign in with URnetwork"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import's page lacks %q:\n%s", want, page)
 			}
 		}
-		private := map[string]string{"its enclave": enclave.String(), "its snapshot": snapshot.String()}
+		// an import is its reference alone, which has no agents of its own to count
+		private := map[string]string{"its enclave": enclave.String(), "its snapshot": snapshot.String(), "a count of agents": "<dt>Agents</dt>"}
 		for name, value := range private {
 			if strings.Contains(string(page), value) {
 				t.Fatalf("the page shows %s", name)
