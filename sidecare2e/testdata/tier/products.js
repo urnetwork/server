@@ -42,6 +42,7 @@ window.tierPage = (() => {
     all("tbody tr", table).map((row) => ({
       // A row's note stands under its name.
       name: flat(one("th", row).firstChild),
+      note: flat(one("th small", row)),
       cells: all("td", row).map((cell) => flat(cell) || (one("svg", cell) ? "yes" : "")),
     }));
 
