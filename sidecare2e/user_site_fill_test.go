@@ -557,11 +557,23 @@ func runUserSite4Fill(t testing.TB, run *userVariantRun, closing *caseClose, bin
 		})
 	}
 	const madeAddresses = "address made for a site"
+	labels := []string{}
 	for _, made := range []string{shop.Address, books.Address, address.Username} {
 		_, domain, _ := strings.Cut(made, "@")
 		label, _, _ := strings.Cut(domain, ".")
+		labels = append(labels, label)
 		closing.Effects().Did(madeAddresses, label)
 	}
+	// The phone's list follows the laptop's work as its logins do. The limit is well below the half minute after which a
+	// list that lost its place in the network's changes would ask again by itself.
+	userRecoveryWaitWithin(ctx, t, 10*time.Second, "the addresses that the laptop made on Sam's phone", func() (bool, error) {
+		listed, err := siteBurners(ctx, phone.app)
+		if err != nil {
+			return false, err
+		}
+		missing := slices.DeleteFunc(slices.Clone(labels), func(label string) bool { return slices.Contains(listed, label) })
+		return len(missing) == 0, fmt.Errorf("it lists %d addresses, and %d of the laptop's %d are missing", len(listed), len(missing), len(labels))
+	})
 	closing.Effects().Read(madeAddresses, func(ctx context.Context) ([]string, error) { return siteBurners(ctx, phone.app) })
 
 	// 3. Sam loses the laptop and takes it out on his phone. Its browsers get nothing from then on, and he is asked nothing.
