@@ -20,7 +20,13 @@ func realCountryTestFields(ctx context.Context, t testing.TB, clientId server.Id
 	fields := []server.Id{}
 	unset := 0
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, `SELECT real_country_location_id, arin_quality_verified FROM network_client_location WHERE client_id = $1`, clientId)
+		// a closed connection's location stays until the sweep
+		result, err := conn.Query(ctx, `
+			SELECT real_country_location_id, arin_quality_verified
+			FROM network_client_location
+			INNER JOIN network_client_connection USING (connection_id)
+			WHERE network_client_location.client_id = $1 AND network_client_connection.connected
+		`, clientId)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var realCountryLocationId *server.Id
@@ -164,6 +170,8 @@ func TestRealCountryIsThereWhenAProviderConnectsAgain(t *testing.T) {
 		disconnect()
 		realCountryTestConnect(ctx, t, clientId, real)
 		realCountryTestFields(ctx, t, clientId, nil)
+		// nor is it counted for the locations its closed connections left
+		connect.AssertEqual(t, *SetProviderRealCountries(ctx), ProviderRealCountryChanges{})
 	})
 }
 

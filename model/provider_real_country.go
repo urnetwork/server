@@ -138,7 +138,14 @@ func SetProviderRealCountries(ctx context.Context) *ProviderRealCountryChanges {
 		changes.Set, changes.Cleared = len(setClientIds), len(clearedClientIds)
 		server.Raise(tx.QueryRow(
 			ctx,
-			`SELECT count(DISTINCT client_id) FROM network_client_location WHERE real_country_location_id IS NOT NULL`,
+			`
+			SELECT count(DISTINCT network_client_location.client_id)
+			FROM network_client_location
+			INNER JOIN network_client_connection ON
+				network_client_connection.connection_id = network_client_location.connection_id AND
+				network_client_connection.connected
+			WHERE network_client_location.real_country_location_id IS NOT NULL
+			`,
 		).Scan(&changes.Located))
 	})
 	return changes

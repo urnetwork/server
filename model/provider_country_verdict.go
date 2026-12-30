@@ -341,8 +341,10 @@ func newClientScoreCountryDrops(
 			self.listedElsewhere += 1
 			continue
 		}
+		// asked before the drop, which the filter reads: a dropped one is no supply
+		offered := offeredFromReserve[clientId] || countFilter.isCountrySupply(row, egressSettings)
 		self.clientIds[clientId] = true
-		if offeredFromReserve[clientId] || countFilter.isCountrySupply(row, egressSettings) {
+		if offered {
 			listedSupplies[verdict.ListedCountryCode] = append(listedSupplies[verdict.ListedCountryCode], verdict)
 		}
 	}
