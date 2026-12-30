@@ -135,6 +135,8 @@ type userTeeGpuState struct {
 	// Whether the device asks NVIDIA about it, rather than see it itself, and the claims NVIDIA then does not hold true.
 	asked  bool
 	claims []string
+	// Whether the policy refuses the shape itself, so the sound machine with the other two.
+	policy bool
 	// The check the device's refusal names.
 	check string
 }
@@ -314,8 +316,8 @@ func (self *userTeePerson) requireGpuRefused(ctx context.Context, agent *userTee
 	service := world.seller.service
 	reads, answered := len(service.EvidenceReads()), len(world.seller.evidence.NrasCalls())
 	passed := 1
-	if state.nras != "" {
-		// the sound machine's GPUs are asked about too
+	if state.nras != "" || state.policy {
+		// the sound machine's GPUs are asked about too, and held to the same policy
 		passed = 0
 	}
 	if err := world.seller.evidence.HoldNras(state.nras); err != nil {
@@ -500,7 +502,7 @@ func TestE2eUserTee11VbiosFloor(t *testing.T) {
 		release("1.2.0")
 		dana := world.addPerson(ctx, "user-tee-11-floor")
 		dana.requireGpuRefused(ctx, dana.newAgent("asking", userTeeModel, sidecar.HarnessHedgeOff),
-			&userTeeGpuState{name: "release-1-2-0", asked: true, claims: []string{}, check: sidecar.AttestCheckGpu})
+			&userTeeGpuState{name: "release-1-2-0", asked: true, claims: []string{}, policy: true, check: sidecar.AttestCheckGpu})
 		world.cutAt(ctx, 0, 1, dana)
 		release("1.2.1")
 		dana.fetchPolicy(ctx)
@@ -565,7 +567,8 @@ func TestE2eUserTee11Ppcie(t *testing.T) {
 			}
 			asked[call.Architecture] += 1
 		}
-		if asked["HOPPER"] == 0 || asked["HOPPER"] != asked["LS10"] {
+		// a check asks about the GPUs first, and one that was still going when the call ended has asked about no switches yet
+		if asked["LS10"] < len(machines) || asked["HOPPER"] < asked["LS10"] {
 			world.t.Fatalf("NVIDIA was asked %v, wanted the switches of each board with its GPUs", asked)
 		}
 		world.cutAt(ctx, 0, 1, dana)
