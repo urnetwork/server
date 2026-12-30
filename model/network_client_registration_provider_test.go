@@ -76,9 +76,16 @@ func TestNetworkClientRegistrationProviderPassesFullNetwork(t *testing.T) {
 		clientSession, request := newNetworkClientRegistrationTest(t, ctx)
 		networkId := clientSession.ByJwt.NetworkId
 		testingFillTopLevelClientCap(ctx, networkId)
-		peerId := server.NewId()
-		Testing_CreateDevice(ctx, networkId, server.NewId(), peerId, "synthetic", "synthetic")
-		AddNetworkPeer(ctx, networkId, &NetworkPeer{ClientId: peerId}, server.NewId(), time.Hour)
+		// the row's number is also how many of its devices may be connected at once, in place of the plan's
+		limit := networkConcurrentClientLimit(ctx, networkId)
+		if limit <= 0 {
+			t.Fatalf("the network's limit of connected devices is %d", limit)
+		}
+		for range limit {
+			peerId := server.NewId()
+			Testing_CreateDevice(ctx, networkId, server.NewId(), peerId, "synthetic", "synthetic")
+			AddNetworkPeer(ctx, networkId, &NetworkPeer{ClientId: peerId}, server.NewId(), time.Hour)
+		}
 
 		device, err := RegisterNetworkClient(&request, clientSession)
 		connect.AssertEqual(t, err, nil)

@@ -39,6 +39,9 @@ func TestNetworkAclShareRefusalsNameTheCallersReason(t *testing.T) {
 			return allowed, nil
 		}))
 		x, y := newBridgeShareTestSide(t, ctx), newBridgeShareTestSide(t, ctx)
+		// only a network that exists has a limit of its own, which is how a plan lapses here
+		Testing_CreateNetwork(ctx, x.networkId, "sharing-network", server.NewId())
+		Testing_CreateNetwork(ctx, y.networkId, "invited-network", server.NewId())
 		_, codeHash, _, targetTable := aclShareTestInvite(t, x, 1, 0)
 		invite := func() error {
 			_, hash := aclShareTestCode(t)

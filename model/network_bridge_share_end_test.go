@@ -225,6 +225,10 @@ func TestNetworkBridgeShareEndOfATeamNeedsTheRole(t *testing.T) {
 		x := newBridgeShareTestSide(t, ctx)
 		networkId, _ := newTestSignInTeam(t, ctx, false)
 		payTestTeam(t, ctx, networkId)
+		// a paid Team's record is with our servers, and an Admin is asked for in it too
+		if err := Testing_HoldNetworkLog(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
 		t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
 		view := sidecartest.NewFakeAclView()
 		team := &bridgeShareTestNetwork{t: t, ctx: ctx, networkId: networkId, view: view, rows: &protocol.AclRows{HasDocument: true}, states: states}

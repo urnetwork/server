@@ -89,8 +89,20 @@ func (self *Platform) AddClient(ctx context.Context, args *sidecartest.BridgeNet
 	networkId := server.Id(args.NetworkId)
 	self.network(networkId)
 	clientId := server.NewId()
-	model.Testing_CreateDevice(self.ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
 	subject := clientId
+	if args.ParentClientId == nil {
+		model.Testing_CreateDevice(self.ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
+	} else {
+		parent := server.Id(*args.ParentClientId)
+		self.stateLock.Lock()
+		parentSubject, found := self.subjects[parent]
+		self.stateLock.Unlock()
+		if !found {
+			return connect.Id{}, errors.New("a window client of an unknown parent")
+		}
+		subject = parentSubject
+		self.addWindowClient(networkId, clientId, parent, subject)
+	}
 	if args.SidecarId != (sidecar.Id{}) {
 		// a sidecar's own client: admin_refused and strict_exp, as POST /network/enroll mints one (§7.4), and bound to
 		// its sidecar at generation 1, as POST /sidecar/bind leaves it (§5.15), so the relationship's query names the
@@ -118,29 +130,43 @@ func (self *Platform) AddClient(ctx context.Context, args *sidecartest.BridgeNet
 			))
 		})
 	}
-	if args.ParentClientId != nil {
-		parent := server.Id(*args.ParentClientId)
-		self.stateLock.Lock()
-		parentSubject, found := self.subjects[parent]
-		self.stateLock.Unlock()
-		if !found {
-			return connect.Id{}, errors.New("a window client of an unknown parent")
-		}
-		subject = parentSubject
-		server.Tx(self.ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(
-				self.ctx,
-				`UPDATE network_client SET source_client_id = $2, acl_subject_client_id = $3 WHERE client_id = $1`,
-				clientId,
-				parent,
-				subject,
-			))
-		})
-	}
 	self.stateLock.Lock()
 	self.subjects[clientId] = subject
 	self.stateLock.Unlock()
 	return connect.Id(clientId), nil
+}
+
+// Writes a window client as a mint does, its parent and subject in its row from the first: a client's place never
+// changes later, and a contract that is being made holds its row only against its removal
+// (TestNetworkClientLifecycleWritesFollowExplicitRowLocks).
+func (self *Platform) addWindowClient(networkId server.Id, clientId server.Id, parentClientId server.Id, subjectClientId server.Id) {
+	deviceId := server.NewId()
+	createTime := server.NowUtc()
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			self.ctx,
+			`
+				INSERT INTO device (device_id, network_id, device_name, device_spec, create_time)
+				VALUES ($1, $2, 'synthetic', 'synthetic', $3)
+			`,
+			deviceId,
+			networkId,
+			createTime,
+		))
+		server.RaisePgResult(tx.Exec(
+			self.ctx,
+			`
+				INSERT INTO network_client (client_id, network_id, device_id, description, create_time, auth_time, source_client_id, acl_subject_client_id)
+				VALUES ($1, $2, $3, 'synthetic', $4, $4, $5, $6)
+			`,
+			clientId,
+			networkId,
+			deviceId,
+			createTime,
+			parentClientId,
+			subjectClientId,
+		))
+	})
 }
 
 // Every control frame to server's controller, as api's control route hands it: contracts, provide modes and keys.

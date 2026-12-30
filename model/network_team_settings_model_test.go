@@ -223,7 +223,8 @@ func TestGetNetworkTeamSettingsAnswersOwnersAndAdminsAlone(t *testing.T) {
 }
 
 // A team as team-create leaves it answers no IdP, SCIM off, no domain and no
-// seats paid, only those its members hold. With an IdP that keeps a sealed client secret, sign-in required, a
+// seats: it holds none that it bought, so the members who used it lately count,
+// and none has. With an IdP that keeps a sealed client secret, sign-in required, a
 // SCIM bearer, a verified domain and one waiting to verify, a live
 // subscription and members' devices, it answers each, never the secret, the
 // bearer's hash or anyone's id. An ended subscription pays no seats, and the
@@ -246,7 +247,7 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		result, err := GetNetworkTeamSettings(ownerSession)
 		requireTeamSettingsRead(t, result, err, "a new team")
 		if result.Idp.Connected || result.Idp.SsoRequired || len(result.Idp.Providers) != 0 || result.Idp.More ||
-			result.Scim.Enabled || len(result.Domains) != 0 || result.MoreDomains || *result.Seats != (NetworkTeamSeats{Used: 3}) {
+			result.Scim.Enabled || len(result.Domains) != 0 || result.MoreDomains || *result.Seats != (NetworkTeamSeats{}) {
 			t.Fatalf("a new team answered %+v %+v %+v %+v", result.Idp, result.Scim, result.Domains, result.Seats)
 		}
 		requireTeamSettingsWire(t, result, people...)
@@ -380,13 +381,14 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 			removeNetworkTeamSeatsInTx(ctx, tx, networkId)
 		})
 
-		// an ended subscription pays no seats, and the seats in use stay
+		// an ended subscription pays no seats, and the seats in use stay: the Owner's and the Admin's, who used the
+		// team lately
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE team_subscription SET end_time = $2 WHERE network_id = $1`, networkId, now))
 		})
 		result, err = GetNetworkTeamSettings(ownerSession)
 		requireTeamSettingsRead(t, result, err, "after the subscription ended")
-		if *result.Seats != (NetworkTeamSeats{Paid: 0, Used: 3}) {
+		if *result.Seats != (NetworkTeamSeats{Paid: 0, Used: 2}) {
 			t.Fatalf("the seats after the subscription ended are %+v", result.Seats)
 		}
 

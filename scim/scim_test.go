@@ -87,10 +87,16 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		settings:      DefaultScimSettings(),
 	}
 	// the team's plan, whose seats let in at once whoever joins
-	server.Tx(ctx, func(tx server.PgTx) {
-		_, err := model.AddTeamGrantInTx(ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(365*24*time.Hour), 0)
-		server.Raise(err)
-	})
+	func() {
+		// a period is written from the plan's data, which the tests' pro.yml may lack
+		data := model.Pro().Pro.Data
+		model.Pro().Pro.Data = 10 * model.Tib
+		defer func() { model.Pro().Pro.Data = data }()
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, err := model.AddTeamGrantInTx(ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(365*24*time.Hour), 0)
+			server.Raise(err)
+		})
+	}()
 	self.owner = model.GetNetworkMemberOfUser(ctx, self.teamNetworkId, ownerUserId)
 	ownerMemberId := self.owner.MemberId
 	self.ownerSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.teamNetworkId, UserId: ownerUserId, MemberId: &ownerMemberId})

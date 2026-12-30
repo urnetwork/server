@@ -5,6 +5,7 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -139,7 +140,9 @@ func TestNetworkRemoveAuthorizationChangesDuringProviderChecks(t *testing.T) {
 			}
 			result, err := removePreparedAccount(caller, target, *steps)
 			requireRefusalAnswer(t, err, http.StatusForbidden, "Could not remove network")
-			if result != nil || len(fake.calls) != 1 || fake.calls[0] != "snapshot" {
+			// the two reads that come before the first cancellation: what the stores renew, and whether the
+			// session store answers
+			if want := []string{"snapshot", "store"}; result != nil || !slices.Equal(fake.calls, want) {
 				t.Fatalf("the stale request reached a cancellation: %v", fake.calls)
 			}
 		}
