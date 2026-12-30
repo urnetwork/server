@@ -31,9 +31,13 @@ type purchaseRefusal struct {
 	Message string
 }
 
+// Whether the network is a team, model.NetworkIsTeam. Replaceable only by
+// hermetic tests, which answer without a database. Production never mutates it.
+var purchaseNetworkIsTeam func(ctx context.Context, networkId server.Id) bool = model.NetworkIsTeam
+
 // Why the network may not buy Pro, nil where it may.
 func proRefusalForTeam(ctx context.Context, networkId server.Id) *purchaseRefusal {
-	if !model.NetworkIsTeam(ctx, networkId) {
+	if !purchaseNetworkIsTeam(ctx, networkId) {
 		return nil
 	}
 	return &purchaseRefusal{Code: PurchaseErrorCodeTeamPlan, Message: purchaseTeamPlanMessage}

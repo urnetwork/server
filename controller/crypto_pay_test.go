@@ -875,6 +875,12 @@ func TestCryptoIntentEarlyRefusals(t *testing.T) {
 	config.Assets[model.CryptoAssetZec].Enabled = false
 	cryptoTestEnable(t, config, map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
 	clientSession := solanaTestPaymentSession(server.NewId())
+	team := false
+	networkIsTeam := purchaseNetworkIsTeam
+	purchaseNetworkIsTeam = func(ctx context.Context, networkId server.Id) bool {
+		return team && networkId == clientSession.ByJwt.NetworkId
+	}
+	t.Cleanup(func() { purchaseNetworkIsTeam = networkIsTeam })
 
 	refusal := func(args *CreateCryptoPaymentIntentArgs) string {
 		t.Helper()
@@ -894,6 +900,10 @@ func TestCryptoIntentEarlyRefusals(t *testing.T) {
 	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ItemId: StripeItemData1Tib}), PurchaseErrorCodeInvalidRequest)
 	// monthly is card only, even when the config lists it
 	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanMonthly}), PurchaseErrorCodePlanUnavailable)
+	// a team's own plan takes the place of Pro
+	team = true
+	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}), PurchaseErrorCodeTeamPlan)
+	team = false
 	connect.AssertEqual(t, refusal(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: "data_2tib"}), PurchaseErrorCodeItemUnavailable)
 
 	// without sign-in: data packs only
