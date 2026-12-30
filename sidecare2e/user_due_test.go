@@ -2896,6 +2896,20 @@ func TestE2eUserDue17(t *testing.T) {
 			world.sample(ctx, t, laptop)
 		}
 		const full = .95
+		// A host has one sample interval to bring its status to the vault. A jump of the clock takes that away, and the host
+		// then writes again with its next report. The five minutes of step 3 count from the statuses of this agent's run, so
+		// the clock goes on by itself until each of hosts had the time for the one of its run's start.
+		const agentName = "dana-survey"
+		settle := func(name string, hosts ...*dueHostDevice) {
+			t.Helper()
+			if name != agentName {
+				return
+			}
+			until := world.clock.Now().Add(interval)
+			for _, host := range hosts {
+				host.host.awaitMeasureFrom(ctx, t, until)
+			}
+		}
 		var asked time.Time
 		// Dana's agent with one helper for each of pages. The laptop is full while they start, so each goes to another
 		// machine. A helper holds its machine at work until the test lets it answer.
@@ -2906,6 +2920,7 @@ func TestE2eUserDue17(t *testing.T) {
 				steps = append(steps, dueScoutStep(page, 1))
 			}
 			scouts := app.openScoutsWithin(ctx, t, laptop, name, "2 hours", all, steps...)
+			settle(name, laptop)
 			// What the agent's own call takes is measured on a quiet laptop first.
 			world.sample(ctx, t, laptop)
 			fill(full)
@@ -2919,12 +2934,12 @@ func TestE2eUserDue17(t *testing.T) {
 				}
 				at[host] = scouts.helpers[host][page]
 			}
+			settle(name, slices.Collect(maps.Keys(at))...)
 			fill(loads[laptop])
 			return scouts, at
 		}
 
 		// Step 1: with work on all three, the run holds each one's whole report.
-		const agentName = "dana-survey"
 		scouts, helpers := survey(agentName, "desk-notes", "build-notes")
 		agentId, run := scouts.id, scouts.agent.Run().Id()
 		if helpers[desktop] == nil || helpers[build1] == nil {
