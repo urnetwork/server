@@ -352,7 +352,8 @@ source_state() {
   done 2>/dev/null | git hash-object --stdin
 }
 
-# The tests on the local stack's MinIO that no other step names, each in the package whose block or host it drives. A test
+# The tests on the local stack's MinIO, and those that need both the pending groups and the hooks, that no other step
+# names, each in the package whose block or host it drives. A test
 # that is one row's run alone (TestFs1OnT3 in ./evshost, for the milestone gates) is the rows' and not named again, and a
 # clause's is the clauses'; sidecart3's TestSidecarT3RunsEveryLocalStackTest fails for any other test that is in no step.
 packages() {
@@ -366,12 +367,24 @@ packages() {
   go_t3 ./api -tags "$tags,sidecar_localstack" -run '^(TestAdmission.*OnT3|TestTheCascadeReadsEveryConfirmationOnT3|TestAclS13GrantStepsOnT3|TestAclMemberAddsOnlyForReadersOnT3|TestAclMemberRemovalDropsEveryRightOnT3|TestAclPolicyCanariesReachNoStoreOnT3|TestFs21TeamOnT3|TestFs97TeamAdminSetMemberOnT3|TestFs97TeamCleanupOnT3|TestTeam.*OnT3|TestS3bMemberAdmitStatementsOnT3|TestS4bMemberRevokeStatementsOnT3)$'
   go_t3 ./api -tags "$tags,sidecar_localstack,sidecar_leaktest" -run '^TestAclPolicyCanaryLeakedIntoPostgresIsCaughtOnT3$'
   # the evs block: stock git and git-lfs, the push histories, the rollback through the block config and on the pinned
-  # build, and then format 2's sweep of every case and clause this package runs, at a merge's seeds
-  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases)$'
+  # build, the purge's rows with their deletes made for real (owner decision 1586), and then format 2's sweep of every case
+  # and clause this package runs, at a merge's seeds
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs64OnT3|TestFs65OnT3|TestFs66OnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases)$'
   # by itself: it took 56 of ./evshost's 80 minutes on a busy machine, 2026-12-25
   go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^TestM10Format2SweepOnT3$'
   go_t3 ./sidecarctl -tags "$tags,sidecar_localstack" -run '^TestEvsDropReindexOnTheLocalStack$'
   go_t3 ./smtpedgehost -tags "$tags,sidecar_localstack" -run '^(TestScenarioS6ProofGatedReleaseOnT3|TestScenarioS6UnauthenticatedMxOnT3|TestScenarioS6DataCeilingOnT3|TestScenarioS6ForwardingOnT3)$'
+  # what only the pending groups and the hooks together build, which test.sh doesn't: the compute ledger's stops, the
+  # tlsedge block's custom hosts, the mail meter, and single hosts' and routes' own
+  go_t3 ./computet3 -tags "$tags" -run '^(TestComputeTeeChutesStreamHost|TestSearchBookingUninterruptedOnT3|TestSearchBookingRecoversBeforeCommitWithRetainedRedisOnT3|TestSearchBookingRecoversAfterDropWithRetainedRedisOnT3|TestComputeEnclaveKeeperStartsOnT3|TestComputeEnclaveKeeperRefusalsOnT3|TestComputeEnclaveKeeperAfterBalanceOnT3|TestComputeStopBetweenHoldAndRowStrandsNoRoom|TestComputeEnclaveRequestedConfirmRechecksRestoredFunding|TestComputeEnclaveRunningReplayRestoresExactFloorReserve|TestComputeTeeGammaHost|TestComputeTeeGammaHostShortBalance|TestComputeTeeChutesUsdcOperatorPage|TestComputeSettlementSurvivesEveryStop|TestComputeRebuildRacingABatchCountsItOnce|TestComputeTeeInstalledHostNeedsBothChecks|TestComputeTeeInstalledHost)$'
+  # a search that committed and was cut before its booking ended is booked once, whatever Redis kept
+  go_t3 ./computet3 -tags "$tags,sidecar_ledger_diagnostics" -run '^(TestSearchBookingRecoversAfterCommitWithRetainedRedisOnT3|TestSearchBookingRecoversAfterCommitWithRebuiltRedisOnT3)$'
+  go_t3 ./tlsedgehost -tags "$tags" -run '^TestT3'
+  go_t3 ./quotahost -tags "$tags" -run '^TestSmtpMeterT3'
+  go_t3 ./searchsignerhost -tags "$tags" -run '^TestSearchSignerJobsRunOnceAcrossTwoHosts$'
+  go_t3 ./controller -tags "$tags" -run '^(TestComputeProviderPricesRunStopsWhereThePolicyIsNoLongerConfirmed|TestComputeTierPriceListReadsTheInstalledPolicy)$'
+  go_t3 ./api -tags "$tags" -run '^TestConfirmedTeamDeletionThroughTheApi$'
+  go_t3 ./feedback -tags "$tags" -run '^TestSupportEndToEndWithTheApp$'
   # what the generic Net runs beside the rows: the schedules registered on T2 alone, single cases of a row, the mail
   # rows' cases, the invariants after every step and the revocation suite
   go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -run '^(TestCloudInviteMintedAsTheAdminCommandOnT3|TestCloudInviteMintSurvivesALostAnswerOnT3|TestCloudAdminCommandsRefuseOnAClosedTier|TestFs14OnT3|TestFs16OnT3|TestFs16ActivationAcrossFoldsOnT3|TestFs21OnT3|TestFs98CliMemberOnT3|TestFs98CliCompromiseOnT3|TestFs98CliProposalOnT3|TestFs98CliProposalExpiresOnT3|TestFs102ForgedOnT3|TestFs124ForgedOnT3|TestFs124CliApprovalsOnT3|TestFs124CliCosignOnT3|TestFs124CliRecoveryRotateOnT3|TestFs137OnT3|TestFs137OneReceiverOnT3|TestFs137SendOnT3|TestFs137DepositOnT3|TestFs143WizardOnT3|TestFs144KeptCredentialOnT3|TestFs145CloudEnclavesOnT3|TestFs148MailOnT3|TestFs148AppHostOnT3|TestFs148SendOnT3|TestAclReadersRowsEqualTheWritersCompileOnT3|TestAclRowsALyingWriterForksEveryFullReaderOnT3|TestFi11RunsAfterEveryStepOnT3|TestFi12RunsAfterEveryStepOnT3|TestFs1HistoriesLinearizeOnT3|TestFs58HistoriesLinearizeOnT3|TestRevocationSuiteDeviceFormOnT3|TestRevocationSuiteMemberFormOnT3|TestStoreViewDecodesEachFamilyOnT3)$'
