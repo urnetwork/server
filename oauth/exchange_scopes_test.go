@@ -64,13 +64,18 @@ type exchangeScopesWorld struct {
 }
 
 // A personal network of a fresh owner at base 1, its owner's first device the
-// genesis's sidecar, and a gate that has not yet heard of it.
-func newExchangeScopesWorld(t testing.TB) *exchangeScopesWorld {
+// genesis's sidecar, and a gate that has not yet heard of it. It starts the test's
+// database, where api's log looks for a hand-back before each append.
+func newExchangeScopesWorld(t *testing.T) *exchangeScopesWorld {
+	t.Helper()
+	server.DefaultTestEnv().Start(t)
 	return newExchangeScopesWorldFor(t, server.NewId(), server.NewId(), server.NewId())
 }
 
+// newExchangeScopesWorld for a test inside its database, by the ids it has: the network's log is api's.
 func newExchangeScopesWorldFor(t testing.TB, networkId server.Id, ownerMemberId server.Id, ownerSidecarId server.Id) *exchangeScopesWorld {
 	t.Helper()
+	hostExchangeNetworkLog(t, networkId)
 	// Fixture clients have no database rows. Forwarding tests supply their own client-to-sidecar mappings.
 	setExchangeScopeForwarding(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -770,6 +775,7 @@ func TestExchangeScopesReseedModeMintsOnlyAdminsAdminScopes(t *testing.T) {
 func TestExchangeInReseedMode(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		fixture := newExchangeFixture(t)
+		fixture.hosted(t)
 		defer server.Testing_PushSidecarConfig("sidecar:\n  reseed: true\n")()
 		setExchangeScopeReseedAdmins(t, map[server.Id]server.Id{fixture.sidecarId: fixture.userId})
 		// the fixture's client has no row to read the mark from, and forwards for nobody
@@ -796,6 +802,7 @@ func TestExchangeInReseedMode(t *testing.T) {
 func TestExchangeLeavesReseedModeAtTheNetworksResumedMarker(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		fixture := newExchangeFixture(t)
+		fixture.hosted(t)
 		defer server.Testing_PushSidecarConfig("sidecar:\n  reseed: true\n")()
 		// a source with no re-seed grant: every request in re-seed mode is restore_required
 		source := &grantEverythingSource{memberId: server.NewId()}
@@ -852,6 +859,7 @@ func TestExchangeLeavesReseedModeAtTheNetworksResumedMarker(t *testing.T) {
 func TestExchangeReadsNoResumedMarkerOutsideARestore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		fixture := newExchangeFixture(t)
+		fixture.hosted(t)
 		source := &grantEverythingSource{memberId: server.NewId()}
 		defer SetExchangeScopeSource(source)()
 		previous := exchangeReseedResumed

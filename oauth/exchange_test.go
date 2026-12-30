@@ -108,6 +108,23 @@ func newExchangeFixture(t testing.TB) *exchangeFixture {
 	return self
 }
 
+// Makes the fixture's network one whose log api holds, as a paid plan's is. One with no plan keeps its log itself from
+// the start (§7.8's Community rows; the community method). Called inside the test's database.
+func (self *exchangeFixture) hosted(t testing.TB) {
+	t.Helper()
+	hostExchangeNetworkLog(t, self.networkId)
+}
+
+func hostExchangeNetworkLog(t testing.TB, networkId server.Id) {
+	t.Helper()
+	if !server.SidecarMg2Linked() {
+		return
+	}
+	if err := model.Testing_HoldNetworkLog(context.Background(), networkId); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A fresh proof of the exchange by key, over token.
 func (self *exchangeFixture) proof(key ed25519.PrivateKey, token string) string {
 	self.jti += 1
@@ -148,6 +165,7 @@ func requireExchangeRefused(t testing.TB, name string, err error, want error) {
 func TestExchangeIssuesAServiceToken(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 
 		result, err := Exchange(t.Context(), self.args("gkm", ""))
 		connect.AssertEqual(t, err, nil)
@@ -179,6 +197,7 @@ func TestExchangeIssuesAServiceToken(t *testing.T) {
 func TestExchangeIssuesASocketsToken(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 
 		result, err := Exchange(t.Context(), self.args("sockets", ""))
 		connect.AssertEqual(t, err, nil)
@@ -203,6 +222,7 @@ func TestExchangeIssuesASocketsToken(t *testing.T) {
 func TestExchangeRefusesACopiedTokenAndAReplayedProof(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 
 		copied := self.args("evs", "")
 		copied.Proofs = nil
@@ -398,6 +418,7 @@ func TestExchangeNeverIssuesTheApiAudience(t *testing.T) {
 func TestExchangeGrantsNoScopeWithoutAProjection(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 		defer SetExchangeScopeSource(nil)()
 		repoId := server.NewId()
 		memberId := server.NewId()
@@ -455,6 +476,7 @@ func (self grantExtraSource) Grant(ctx context.Context, request *ExchangeScopeRe
 func TestExchangeTakesItsScopesFromTheInstalledSource(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 		source := &grantEverythingSource{projVersion: 4242, memberId: server.NewId()}
 		defer SetExchangeScopeSource(source)()
 
@@ -493,7 +515,9 @@ func TestExchangeTakesItsScopesFromTheInstalledSource(t *testing.T) {
 
 // While a restore runs, the exchange holds every request (§19.10).
 func TestExchangeRefusesWhileAReseedRuns(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newExchangeFixture(t)
+	self.hosted(t)
 	defer server.Testing_PushSidecarConfig("sidecar:\n  reseed: true\n")()
 	_, err := Exchange(t.Context(), self.args("evs", ""))
 	requireExchangeRefused(t, "reseed", err, ErrRestoreRequired)
@@ -505,6 +529,7 @@ func TestExchangeRefusesWhileAReseedRuns(t *testing.T) {
 func TestExchangeLogsNoToken(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 
 		args := self.args("evs", "")
 		result, err := Exchange(t.Context(), args)
@@ -728,10 +753,11 @@ func TestExchangeCommunityGraceTakesEvsAndGkmFromApisLastState(t *testing.T) {
 func TestExchangeCommunityRuleOffOrUnreadable(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
+		self.hosted(t)
 		source := &grantEverythingSource{projVersion: 9, memberId: server.NewId()}
 		defer SetExchangeScopeSource(source)()
 
-		// the rule's own default: off, every network's log api's
+		// the rule itself, over the network's rows: its log is held here
 		result, err := Exchange(t.Context(), self.args("sockets", ""))
 		connect.AssertEqual(t, err, nil)
 		claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, "sockets")
