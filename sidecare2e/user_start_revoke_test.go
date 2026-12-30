@@ -567,8 +567,9 @@ type userRevokeCli struct {
 }
 
 // Lets connect log that a device still had something for who, a device that is gone or takes no stream, by its client. Only
-// a device of who's network may have had something, by the clients that api has of it now and at the close, and each for
-// itself: up to three sequences that give up, and the handshake's a second time, as expectUserNetUnsent counts them.
+// a device of who's network may have had something, by the clients that api has of it now and once every device has closed,
+// and each for itself: up to three sequences that give up, and the handshake's a second time, as expectUserNetUnsent counts
+// them.
 func expectUserStartGone(t testing.TB, closing *caseClose, who string, clientId string) {
 	t.Helper()
 	const sequenceEnds, handshakeEnds = 4, 4
@@ -580,9 +581,26 @@ func expectUserStartGone(t testing.TB, closing *caseClose, who string, clientId 
 	if err != nil || !slices.Contains(nowIds, goneId) {
 		t.Fatalf("who may still have something for %s: %d clients of its network, %v", who, len(nowIds), err)
 	}
+	// read once every device has closed: at the close itself the world's database is gone
+	var closedIds []server.Id
+	closedErr := errors.New("the world never closed")
+	func() {
+		closing.stateLock.Lock()
+		defer closing.stateLock.Unlock()
+		closing.closedReads = append(closing.closedReads, func(ctx context.Context) {
+			clientIds, err := worldNetworkClientIds(ctx, networkId)
+			closing.stateLock.Lock()
+			defer closing.stateLock.Unlock()
+			closedIds, closedErr = clientIds, err
+		})
+	}()
 	surprises := closing.Surprises()
 	surprises.Collect(func(ctx context.Context) error {
-		clientIds, err := worldNetworkClientIds(ctx, networkId)
+		clientIds, err := func() ([]server.Id, error) {
+			closing.stateLock.Lock()
+			defer closing.stateLock.Unlock()
+			return closedIds, closedErr
+		}()
 		if err != nil {
 			return fmt.Errorf("who may still have had something for %s: %w", who, err)
 		}
