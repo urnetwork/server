@@ -67,6 +67,7 @@ full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_te
 full stack - sidecare2e TestE2eSitePageHarnessCarrier
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
 # Not scheduled: TestUserModelEngineFixture, for it is the model engine that a test starts as a process of its own.
+# Not scheduled: TestUserSpamModelFixture, for it is the model engine that a test starts as a process of its own.
 # Not scheduled: TestUserDec8HarnessProcess, for it is the Harness that TestE2eUserDec8 starts as a process of its own.
 # Not scheduled: TestUserPay2AgentProcess, for it is the agent that TestE2eUserPay2 starts as a process of its own.
 # Not scheduled: TestLogin, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
@@ -473,7 +474,7 @@ user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPruneRefuses tags=sidecar_native_s5
-# Not scheduled: TestE2eUserMail6Model, for no model can be chosen for spam yet (B20, DESIGN.md 15.9).
+user stack default sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
@@ -1486,7 +1487,8 @@ user stack hosted sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserBw11Model, for no model can be chosen for spam yet (DESIGN.md 15.9, Q-UI-42).
+user stack hosted sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 

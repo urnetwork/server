@@ -9,7 +9,7 @@
 // The assistant is an agent on the laptop, over a scripted local model. The network's policy decides for a newsletter
 // request and a calendar write that a person is asked, so both wait on the phone.
 //
-// Not here, and TestE2eUserMail6Model says why: a model the person picks for spam.
+// The model that a person picks for spam is TestE2eUserMail6Model's (user_mail_spam_model_test.go).
 
 package sidecare2e
 
