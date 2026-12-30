@@ -420,7 +420,7 @@ func TestE2eUserImp5(t *testing.T) {
 		// 1. nobody asks it anything: it stops by itself, holds no machine and draws nothing more
 		target := first.at()
 		awaitUserImport(ctx, t, skills.Name+" to stop by itself", (idleMinutes+4)*time.Minute, func() bool {
-			// the broker's word, since each look at its page reads the vault a hundred times and the close keeps every read
+			// the broker's word, since each look at its page reads the vault too, and the close keeps every read
 			view, err := world.sponsor.view(ctx, target.EnclaveId)
 			return err == nil && view.GetState() == protocol.EnclaveState_ENCLAVE_STATE_STOPPED
 		})

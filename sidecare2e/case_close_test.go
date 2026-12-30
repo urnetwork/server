@@ -935,7 +935,12 @@ const caseCloseMemoryByteCount = 4 * 1024 * 1024 * 1024
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
 func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.stateWitnessed(ctx, t)
+	// what a slow case left is read like a quick one's: its own time may have ended by now
+	func() {
+		witnessCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), self.settings.Close.ProbeTimeout)
+		defer cancel()
+		self.stateWitnessed(witnessCtx, t)
+	}()
 	for _, check := range []sidecartest.CaseCheck{
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen,
 	} {
