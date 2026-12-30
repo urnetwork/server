@@ -682,7 +682,7 @@ func ResolveNetworkSsoLoginInTx(
 		if email != nil {
 			// the id the same IdP was answered when it provisioned the person,
 			// so that its active=false finds them
-			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), now)
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, login.UserId, strings.TrimSpace(*email), now)
 		}
 		var waiting bool
 		var err error
@@ -720,6 +720,10 @@ func ResolveNetworkSsoLoginInTx(
 			event.RequestId = &requestId
 		}
 		AddAdminEventInTx(ctx, tx, event)
+	} else if identity.EmailVerified && identity.Email != "" {
+		// a member by an invitation, maybe to an address the IdP doesn't list:
+		// it says here which person of its directory they are
+		keepNetworkMemberScimUserIdInTx(ctx, tx, idp.NetworkId, member.MemberId, member.UserId, strings.TrimSpace(identity.Email), now)
 	}
 	login.MemberId, login.Pending = member.MemberId, member.Pending
 	server.RaisePgResult(tx.Exec(
