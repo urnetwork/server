@@ -2061,8 +2061,8 @@ func networkPeersConnected(ctx context.Context, networkId server.Id, clientIds [
 //
 // While enforcement is dark this returns false IMMEDIATELY, with no redis and no db
 // lookup, so shipping the gate costs nothing on the auth hot path -- the cost only
-// arrives with the rollout. Exempt intent providers are not counted, and Pro is
-// read live (never from the jwt's stale claim). This is the client-creation gate
+// arrives with the rollout. Exempt intent providers are not counted, and the
+// tier is read live (never from the jwt's stale claim). This is the client-creation gate
 // (AuthNetworkClient refuses with networkConcurrentClientLimitRefusal, which
 // decides the same and says whether an upgrade lifts the limit);
 // AdmitNetworkPeer is the connection-activation gate.

@@ -157,3 +157,54 @@ func TestNetworkDeviceLimits(t *testing.T) {
 		connect.AssertEqual(t, NetworkDeviceLimits(ctx, networkId, nil) == nil, true)
 	})
 }
+
+// Pro's cache entry and the tier's are filled at different times, so one of them can still name a plan that ended, or miss
+// one that began, for a minute. The answer, enrollment and the connection's gate all go by the tier, which the answer names.
+func TestDeviceLimitGoesByTheTierTheLimitsName(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer Testing_ClearNetworkClientLimitCache()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(2, 3)()
+
+		check := func(networkId server.Id, clientIds []server.Id, tier NetworkTier, limit int) {
+			t.Helper()
+			limits := NetworkDeviceLimits(ctx, networkId, NetworkQuotaLimits(ctx, networkId))
+			connect.AssertEqual(t, limits.Tier, string(tier))
+			connect.AssertEqual(t, limits.Limits["concurrent_clients"], int64(limit))
+			for _, clientId := range clientIds[:limit] {
+				connect.AssertEqual(t, networkConcurrentClientLimitRefusal(ctx, networkId) == nil, true)
+				connect.AssertEqual(t, AdmitNetworkPeer(ctx, clientId, false, time.Hour).Admitted, true)
+			}
+			connect.AssertEqual(t, AdmitNetworkPeer(ctx, clientIds[limit], false, time.Hour).Admitted, false)
+			refusal := networkConcurrentClientLimitRefusal(ctx, networkId)
+			if refusal == nil || refusal.Limit != int64(limit) || refusal.UpgradeRequired != (tier == NetworkTierFree) {
+				t.Fatalf("one device past %s's %d is refused with %+v", tier, limit, refusal)
+			}
+		}
+		now := server.NowUtc()
+
+		// the plan ends with no writer, and the tier's entry runs out before Pro's
+		ended, endedClientIds := testingPeerAdmissionClients(t, ctx, 4)
+		testingAddTierBalance(t, ctx, ended, true, now.Add(-time.Hour), now.Add(time.Hour))
+		connect.AssertEqual(t, UpdateProNetwork(ctx, ended), true)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1`, ended, now.Add(-time.Second)))
+		})
+		Testing_ExpireNetworkTierCache(ctx, ended)
+		connect.AssertEqual(t, IsProNetwork(ctx, ended), true)
+		check(ended, endedClientIds, NetworkTierFree, 2)
+
+		// a plan begins with no writer, and Pro's entry still misses it
+		begun, begunClientIds := testingPeerAdmissionClients(t, ctx, 4)
+		connect.AssertEqual(t, IsProNetwork(ctx, begun), false)
+		testingAddTierBalance(t, ctx, begun, true, now.Add(-time.Hour), now.Add(time.Hour))
+		Testing_ExpireNetworkTierCache(ctx, begun)
+		connect.AssertEqual(t, IsProNetwork(ctx, begun), false)
+		check(begun, begunClientIds, NetworkTierPro, 3)
+
+		// limits that were read as the plan stood name its number, whatever the tier is by now
+		before := &sidecar.QuotaLimits{Tier: string(NetworkTierPro), Limits: map[string]int64{}}
+		connect.AssertEqual(t, NetworkDeviceLimits(ctx, ended, before).Limits["concurrent_clients"], int64(3))
+	})
+}

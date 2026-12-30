@@ -264,21 +264,27 @@ func (self *userTierStorageWorld) credit(ctx context.Context, networkId server.I
 	}
 }
 
-// Waits until evs has read that the network's credit pays for what it stores. The network's settings were stored before
-// its first credit, and no plan includes a byte here, so a list that evs read in between refuses its files until the next
-// one, as it does for whoever stores past a plan and only then pays.
+// Waits until evs has read that the network's credit pays for what it stores (worldAwaitCredited).
 func (self *userTierStorageWorld) awaitCredited(ctx context.Context, networkId server.Id) {
 	self.t.Helper()
+	worldAwaitCredited(ctx, self.t, self.usage, networkId)
+}
+
+// Waits until evs has read that the network's credit pays for what it stores. The network's settings were stored before
+// its first credit, and no plan includes a byte in a world that asks this, so a list that evs read in between refuses its
+// files until the next one, as it does for whoever stores past a plan and only then pays.
+func worldAwaitCredited(ctx context.Context, t testing.TB, usage *sidecart3.EvsUsageRecorder, networkId server.Id) {
+	t.Helper()
 	readCtx, cancel := context.WithTimeout(ctx, userTierStorageReportTimeout)
 	defer cancel()
 	// evs reads one list after the other: one without the network, read since the credit, is followed by none with it
-	_, readCount := self.usage.StorageRefusal(connect.Id(networkId))
-	if err := worldAwaitEvsUsage(readCtx, self.usage, func() bool {
-		refusal, count := self.usage.StorageRefusal(connect.Id(networkId))
+	_, readCount := usage.StorageRefusal(connect.Id(networkId))
+	if err := worldAwaitEvsUsage(readCtx, usage, func() bool {
+		refusal, count := usage.StorageRefusal(connect.Id(networkId))
 		return refusal == nil && readCount < count
 	}); err != nil {
-		refusal, count := self.usage.StorageRefusal(connect.Id(networkId))
-		self.t.Fatalf("evs read %d lists since the credit and still refuses the network's files as %+v: %v", count-readCount, refusal, err)
+		refusal, count := usage.StorageRefusal(connect.Id(networkId))
+		t.Fatalf("evs read %d lists since the credit and still refuses the network's files as %+v: %v", count-readCount, refusal, err)
 	}
 }
 

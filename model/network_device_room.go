@@ -46,6 +46,11 @@ func (self *DeviceRoom) Refusal() *sidecar.QuotaRefusal {
 // client of a computer that is gone counts until its registration lapses, up to ExchangeResidentTtl (300 s) and a poll
 // after its last sign of life, where it ended without closing its connection.
 func NetworkDeviceRoom(ctx context.Context, networkId server.Id, without []server.Id) *DeviceRoom {
+	return networkDeviceRoomOnTier(ctx, networkId, "", without)
+}
+
+// NetworkDeviceRoom for a caller that has read the network's tier, "" for one that hasn't.
+func networkDeviceRoomOnTier(ctx context.Context, networkId server.Id, tier NetworkTier, without []server.Id) *DeviceRoom {
 	none := &DeviceRoom{Limit: proSidecarLimitNone}
 	if !ConcurrentClientsEnforced() {
 		return none
@@ -56,7 +61,7 @@ func NetworkDeviceRoom(ctx context.Context, networkId server.Id, without []serve
 			room = none
 			return
 		}
-		limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
+		limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId, tier)
 		if limit <= 0 {
 			room.Limit = proSidecarLimitNone
 		} else {
@@ -88,12 +93,13 @@ func NetworkDeviceRoom(ctx context.Context, networkId server.Id, without []serve
 }
 
 // The limits with the network's devices, as GET /sidecar/limits answers them: concurrent_clients among the limits, -1
-// while nothing counts them, and how many are connected, left out when that did not read.
+// while nothing counts them, and how many are connected, left out when that did not read. The number is that of the tier
+// the limits name, so one answer is of one plan.
 func NetworkDeviceLimits(ctx context.Context, networkId server.Id, limits *sidecar.QuotaLimits) *sidecar.QuotaLimits {
 	if limits == nil {
 		return nil
 	}
-	room := NetworkDeviceRoom(ctx, networkId, nil)
+	room := networkDeviceRoomOnTier(ctx, networkId, NetworkTier(limits.Tier), nil)
 	withDevices := *limits
 	withDevices.Limits = make(map[string]int64, len(limits.Limits)+1)
 	for limitKey, limit := range limits.Limits {

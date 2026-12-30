@@ -369,19 +369,29 @@ func readNetworkClientLimitLocalEntry(ctx context.Context, query server.PgCanQue
 // the network has one, otherwise its tier's pro.yml concurrent_clients. Zero or
 // less is unlimited. The tier is only read for a network without a row.
 func networkConcurrentClientLimit(ctx context.Context, networkId server.Id) int {
-	limit, _, _ := networkConcurrentClientLimitTier(ctx, networkId)
+	limit, _, _ := networkConcurrentClientLimitTier(ctx, networkId, "")
 	return limit
 }
 
 // networkConcurrentClientLimitTier is networkConcurrentClientLimit with where
 // the limit comes from: override is true for an Embed plan row, and isPro is
-// the network's tier, read live (never from a jwt claim) and only for a network
-// without a row, so it is false whenever override is true.
-func networkConcurrentClientLimitTier(ctx context.Context, networkId server.Id) (limit int, override bool, isPro bool) {
+// whether the network's tier is a paid one, only for a network without a row,
+// so it is false whenever override is true.
+//
+// tier is the network's where the caller has read it, and "" has it read here,
+// live (never from a jwt claim). It is NetworkTierOf's, the reading that
+// GET /sidecar/limits names, and not IsProNetwork's: each has a cache entry of
+// its own, so where a plan starts or ends with no writer they can differ for
+// ProCacheTtl and ProLocalCacheTtl, and the answer would name one plan with
+// the other's number of devices.
+func networkConcurrentClientLimitTier(ctx context.Context, networkId server.Id, tier NetworkTier) (limit int, override bool, isPro bool) {
 	if limit, override := networkClientLimitOverride(ctx, networkId); override {
 		return limit, true, false
 	}
-	isPro = IsProNetwork(ctx, networkId)
+	if tier == "" {
+		tier = NetworkTierOf(ctx, networkId)
+	}
+	isPro = tier != NetworkTierFree
 	return Pro().MaxConcurrentClients(isPro), false, isPro
 }
 
@@ -405,7 +415,7 @@ func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.I
 		if networkClientsUncounted(ctx, networkId, NetworkPeersEnabled(ctx, networkId)) {
 			return
 		}
-		limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
+		limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId, "")
 		connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
 		if concurrentClientLimitExceeded(limit, connectedCount) {
 			refusal = concurrentClientLimitRefusal(override, isPro, limit, Pro().MaxConcurrentClients(true), connectedCount)
