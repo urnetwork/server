@@ -84,8 +84,8 @@ func defaultColdStartTrialSettings() *coldStartTrialSettings {
 		Share: &proxyTrialShareSettings{
 			Key:                coldStartTrialKey,
 			MaxPercent:         20,
-			From:               time.Date(2026, 12, 31, 0, 30, 0, 0, time.UTC),
-			Until:              time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC),
+			From:               time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC),
+			Until:              time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC),
 			MinProcessAge:      2 * time.Hour,
 			ConfigReadInterval: time.Minute,
 		},
