@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -173,6 +174,32 @@ func (self *exportRestorePage) requireShut(ctx context.Context, t testing.TB, wh
 		return
 	}
 	t.Fatalf("%s the lost storage is not shut: the restore is %q, %+v (%v), it is in use: %t, the device is let in: %t", when, phase, status, err, inUse, admitted)
+}
+
+// What the end of the restore on device filed in the storage's log, by signer, the device's name in the close: a DelegationRevoke of
+// each forwarding Delegation of lostIds that still stood, and then a SidecarRevoke of each of lostIds, since the storage stays
+// locked until nothing stands that the export brought (DESIGN 11.13.1). An app's device delegates forwarding in its own time (DESIGN
+// 18.6), so the log itself says whether the export had such a Delegation.
+func exportRestoreRemovals(t testing.TB, device *userSdkPhone, signer string, lostIds ...sidecar.Id) []string {
+	t.Helper()
+	core := device.app.Core()
+	state := core.ConfigFollower().Client().VerifiedState()
+	letInAt := state.SidecarRow(core.Identity().SidecarId).GetAdmittedAt()
+	statements := []string{}
+	for _, row := range state.Delegations() {
+		isLost := slices.ContainsFunc(lostIds, func(lostId sidecar.Id) bool { return bytes.Equal(row.GetForwardSidecarId(), lostId.Bytes()) })
+		if !isLost || row.GetSupersededAt() != 0 || row.GetEndedAt() != 0 && row.GetEndedAt() < letInAt {
+			continue
+		}
+		if row.GetEndedAt() == 0 {
+			t.Errorf("after the restore a lost device's forwarding Delegation still stands: %+v", row)
+		}
+		statements = append(statements, "delegation_revoke by "+signer)
+	}
+	for range lostIds {
+		statements = append(statements, "sidecar_revoke by "+signer)
+	}
+	return statements
 }
 
 // Whether held is the storage the device has in use.

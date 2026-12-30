@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -263,10 +264,10 @@ func TestE2eUserHome13(t *testing.T) {
 		core := laptop.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "sidecar_revoke by phone",
-				"authority_proposal by a recovery code",
+			statements: slices.Concat([]string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "sidecar_revoke by phone",
+				"authority_proposal by a recovery code"},
 				// the phone, at the restore's end: the NAS was out already
-				"sidecar_revoke by new laptop", "sidecar_admit by new laptop"},
+				exportRestoreRemovals(t, laptop, "new laptop", phoneIdentity.SidecarId), []string{"sidecar_admit by new laptop"}),
 			deviceNames: map[sidecar.Id]string{oldId: "nas", phoneIdentity.SidecarId: "phone", core.Identity().SidecarId: "new laptop", nas.Binding.SidecarId: "nas again"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "new laptop", byteCount: len(third)},

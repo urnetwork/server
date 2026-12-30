@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,8 +143,8 @@ func runUserStart5Island(t *testing.T, run *userVariantRun) {
 			deviceNames: map[sidecar.Id]string{lostId: "lost phone", freshId: "recovered phone"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(data.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{deviceName: "lost phone", byteCount: len(userRecoveryFile)}}}},
-			statements: []string{"recovery_bind by lost phone", "repo_create by lost phone", "authority_proposal by " + caseRecoverySigner,
-				"sidecar_revoke by recovered phone"},
+			statements: slices.Concat([]string{"recovery_bind by lost phone", "repo_create by lost phone", "authority_proposal by " + caseRecoverySigner},
+				exportRestoreRemovals(t, fresh, "recovered phone", lostId)),
 		})
 		closing.finish(ctx, t)
 		run.Complete()

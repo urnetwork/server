@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -177,9 +178,9 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		core := laptop.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "authority_proposal by a recovery code",
+			statements: slices.Concat([]string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "authority_proposal by a recovery code"},
 				// both are out once the restore is over
-				"sidecar_revoke by new laptop", "sidecar_revoke by new laptop"},
+				exportRestoreRemovals(t, laptop, "new laptop", nas.Binding.SidecarId, phoneId)),
 			deviceNames: map[sidecar.Id]string{nas.Binding.SidecarId: "nas", phoneId: "phone", core.Identity().SidecarId: "new laptop"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "new laptop", byteCount: len(third)},
