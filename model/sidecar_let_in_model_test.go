@@ -281,6 +281,245 @@ func TestADeviceCountsByItselfAWeekAfterThePersonsLastOther(t *testing.T) {
 	})
 }
 
+// A device of signIn's person that came by an auth key of theirs, for maxUses uses within lifetime, and that key.
+func (self *testLetInTeam) computer(signIn *session.ClientSession, maxUses int, lifetime time.Duration) (device *testRemoveSignedDevice, authKeyId server.Id) {
+	self.t.Helper()
+	created, err := CreateAuthKey(&CreateAuthKeyArgs{DurationSeconds: int64(lifetime / time.Second), MaxUses: maxUses}, signIn)
+	if err != nil || created.Error != nil || created.AuthKeyId == nil {
+		self.t.Fatalf("an auth key: %v %+v", err, created)
+	}
+	device = self.device(signIn)
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_client_owner SET auth_key_id = $2 WHERE client_id = $1`, device.clientId, *created.AuthKeyId))
+	})
+	return device, *created.AuthKeyId
+}
+
+// A computer that signed in as `ur login` does it.
+func (self *testLetInTeam) login(signIn *session.ClientSession) *testRemoveSignedDevice {
+	self.t.Helper()
+	device, _ := self.computer(signIn, 1, 5*time.Minute)
+	return device
+}
+
+// A person begins their network with `ur login` on a NAS: it counts, so our servers take its word for the laptop and the phone,
+// and the laptop's for the storage that moves to it. The laptop came by such a key too, and says as well that it began the
+// network, first of all: it wasn't there first.
+func TestTheComputerThatBeganTheNetworkCounts(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		nas, laptop, phone := self.login(ownerSignIn), self.login(ownerSignIn), self.device(ownerSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		began := &SidecarLetInArgs{Stands: true, Began: true}
+		wantHolder := func(name string, by *testRemoveSignedDevice, holder *testRemoveSignedDevice, want string, from ...server.Id) {
+			t.Helper()
+			code := ""
+			if refusal := by.postStorageHolder(t, by.storageHolder(t, self.networkId, holder.sidecarId, nil), from...); refusal != nil {
+				code = refusal.Code
+			}
+			if code != want {
+				t.Errorf("%s: %q, want %q", name, code, want)
+			}
+		}
+
+		if refusal := self.post(laptop, began, self.now); refusal != SidecarLetInNotLetIn {
+			t.Errorf("the second computer, while nobody counts: %q", refusal)
+		}
+		if refusal := self.post(nas, &SidecarLetInArgs{Stands: true}, self.now); refusal != SidecarLetInNotLetIn {
+			t.Errorf("the first computer, which doesn't say that it began the network: %q", refusal)
+		}
+		self.wantLetIn("before the first says it", false, nas, laptop, phone)
+		wantHolder("the first computer before it counts", nas, nas, RemoveClientSignedCodeNotLetIn)
+
+		if refusal := self.post(nas, began, self.now); refusal != "" {
+			t.Fatalf("the first computer: %q", refusal)
+		}
+		self.mustPost(nas, began)
+		if refusal := self.post(laptop, began, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInNotLetIn {
+			t.Errorf("the second computer, once the first counts: %q", refusal)
+		}
+		self.wantLetIn("the first", true, nas)
+		self.wantLetIn("the others", false, laptop, phone)
+		wantHolder("the first computer", nas, nas, "")
+		wantHolder("the second computer, which nobody let in", laptop, laptop, RemoveClientSignedCodeNotLetIn, nas.sidecarId)
+
+		self.mustPost(nas, &SidecarLetInArgs{Signed: self.admission(nas, laptop, owner, 0)})
+		self.mustPost(nas, &SidecarLetInArgs{Signed: self.admission(nas, phone, owner, 0)})
+		self.wantLetIn("all of them", true, nas, laptop, phone)
+		wantHolder("the second computer, once the first let it in", laptop, laptop, "", nas.sidecarId)
+	})
+}
+
+// What a computer that came by an auth key says of itself counts only where our own rows bear it out. One that they don't
+// is refused, and no wait helps it.
+func TestAComputerDidntBeginTheNetworkByItsWordAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		began := &SidecarLetInArgs{Stands: true, Began: true}
+		for _, c := range []struct {
+			name string
+			// the computer, in a team of its own whose plan hasn't ended yet, and what comes before its word once it has
+			computer func(self *testLetInTeam) (computer *testRemoveSignedDevice, before func())
+			want     SidecarLetInRefusal
+		}{
+			{name: "it was first, by the key of ur login", want: "", computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleOwner)
+				return self.login(signIn), nil
+			}},
+			{name: "a key for two uses", want: SidecarLetInNotLetIn, computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleOwner)
+				computer, _ := self.computer(signIn, 2, 5*time.Minute)
+				return computer, nil
+			}},
+			{name: "a key that lives a second longer", want: SidecarLetInNotLetIn, computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleOwner)
+				computer, _ := self.computer(signIn, 1, 5*time.Minute+time.Second)
+				return computer, nil
+			}},
+			{name: "a key that is gone", want: SidecarLetInNotLetIn, computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleOwner)
+				computer, authKeyId := self.computer(signIn, 1, 5*time.Minute)
+				return computer, func() {
+					server.Tx(self.ctx, func(tx server.PgTx) {
+						server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_auth_key WHERE auth_key_id = $1`, authKeyId))
+					})
+				}
+			}},
+			{name: "after a device that is removed", want: SidecarLetInNotLetIn, computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleOwner)
+				phone := self.device(signIn)
+				return self.login(signIn), func() {
+					phone.remove(self.t, phone.sidecarRevoke(self.t, self.networkId, phone.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
+				}
+			}},
+			{name: "an Admin's", want: SidecarLetInNotLetIn, computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleAdmin)
+				return self.login(signIn), nil
+			}},
+			{name: "a later device counts already", want: SidecarLetInNotLetIn, computer: func(self *testLetInTeam) (*testRemoveSignedDevice, func()) {
+				_, signIn := self.person(NetworkMemberRoleOwner)
+				computer, phone := self.login(signIn), self.device(signIn)
+				return computer, func() { self.mustPost(phone, began) }
+			}},
+		} {
+			self := newTestLetInTeam(t)
+			computer, before := c.computer(self)
+			lapseTestTeam(self.ctx, self.networkId)
+			if before != nil {
+				before()
+			}
+			for _, after := range []time.Duration{0, 30 * 24 * time.Hour} {
+				if refusal := self.post(computer, began, self.now.Add(after)); refusal != c.want {
+					t.Errorf("%s, after %s: %q, want %q", c.name, after, refusal, c.want)
+				}
+			}
+			self.wantLetIn(c.name, c.want == "", computer)
+		}
+	})
+}
+
+// A computer and an app say at the same moment that they began the network. The computer's word waits until the app's is
+// in, and then it is no first one's.
+func TestTwoThatSayAtOnceThatTheyBeganTheNetwork(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		_, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		computer, app := self.login(ownerSignIn), self.device(ownerSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		ctx, cancel := context.WithTimeout(self.ctx, time.Minute)
+		defer cancel()
+
+		type answer struct {
+			refusal SidecarLetInRefusal
+			err     error
+		}
+		answers := make(chan answer, 1)
+		waited := false
+		server.Tx(ctx, func(tx server.PgTx) {
+			lock := "sidecar-let-in:" + self.networkId.String()
+			server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lock))
+			putSidecarLetInInTx(ctx, tx, self.networkId, app.sidecarId, app.byJwt.UserId, sidecarLetInFirst, nil, false, true, new(false), 0, self.now)
+			go func() {
+				refusal, err := PostSidecarLetIn(&SidecarLetInArgs{Stands: true, Began: true}, computer.session, self.now)
+				answers <- answer{refusal: refusal, err: err}
+			}()
+			for !waited && len(answers) == 0 && ctx.Err() == nil {
+				server.Raise(tx.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM pg_locks
+						WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)
+					)
+				`, lock).Scan(&waited))
+			}
+		}, server.TxReadCommitted, server.OptNoRetry())
+		select {
+		case got := <-answers:
+			if got.err != nil || got.refusal != SidecarLetInNotLetIn {
+				t.Errorf("the computer: %q, %v", got.refusal, got.err)
+			}
+		case <-ctx.Done():
+			t.Fatal("the computer got no answer")
+		}
+		if !waited {
+			t.Error("the computer's word didn't wait for the app's")
+		}
+		self.wantLetIn("the app", true, app)
+		self.wantLetIn("the computer", false, computer)
+	})
+}
+
+// A server, which came by an auth key, never stops the seven days of its own person's new device, whether it began the network or
+// one of theirs let it in, and neither does its end (owner decision 1634). What stops them is a device of the person's own
+// sign-in, as before, and nobody's days depend on another person's devices.
+func TestAServerStopsNobodysWait(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		_, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		admin, adminSignIn := self.person(NetworkMemberRoleAdmin)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		_, otherSignIn := self.person(NetworkMemberRoleMember)
+		nas, phone := self.login(ownerSignIn), self.device(ownerSignIn)
+		adminLaptop, adminServer, adminNew := self.device(adminSignIn), self.login(adminSignIn), self.device(adminSignIn)
+		memberServer, memberNew := self.login(memberSignIn), self.device(memberSignIn)
+		others := self.device(otherSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(nas, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(nas, &SidecarLetInArgs{Signed: self.admission(nas, adminLaptop, admin, 0)})
+		self.mustPost(adminLaptop, &SidecarLetInArgs{Signed: self.admission(adminLaptop, adminServer, admin, 0)})
+		self.mustPost(nas, &SidecarLetInArgs{Signed: self.admission(nas, memberServer, member, 0)})
+		self.wantLetIn("before anybody waited", true, nas, adminLaptop, adminServer, memberServer)
+
+		const day = 24 * time.Hour
+		want := func(name string, device *testRemoveSignedDevice, after time.Duration, want SidecarLetInRefusal) {
+			t.Helper()
+			if refusal := self.post(device, &SidecarLetInArgs{Stands: true}, self.now.Add(after)); refusal != want {
+				t.Errorf("%s, after %s: %q, want %q", name, after, refusal, want)
+			}
+		}
+		for _, after := range []time.Duration{0, 6 * day} {
+			want("the Owner's phone beside the NAS", phone, after, SidecarLetInWait)
+			want("one with no device but this", others, after, SidecarLetInWait)
+		}
+		want("the Owner's phone beside the NAS", phone, 8*day, "")
+		want("one with no device but this", others, 8*day, "")
+
+		// the laptop of the Admin's own sign-in stops their new device for as long as it stands, and seven days more
+		want("the Admin's new device beside the laptop", adminNew, 30*day, SidecarLetInWait)
+		adminNew.remove(t, adminNew.sidecarRevoke(t, self.networkId, adminLaptop.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		want("the Admin's new device after the laptop's end", adminNew, 6*day, SidecarLetInWait)
+		want("the Admin's new device after the laptop's end", adminNew, 8*day, "")
+
+		// the member's new device signed up long ago, and their server ends today
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `UPDATE sidecar_identity SET create_time = $2 WHERE sidecar_id = $1`, memberNew.sidecarId, self.now.Add(-30*day)))
+		})
+		memberNew.remove(t, memberNew.sidecarRevoke(t, self.networkId, memberServer.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		want("the member's new device after their server's end", memberNew, day, "")
+	})
+}
+
 // The Owner removes somebody else's device as before: one touch where their device has a key, none where it has none, and in
 // a browser always the passkey that ur.io's key origin asked for. No other key does, nor one that was given back.
 func TestALetInDeviceConfirmsARemovalWithItsOwnKey(t *testing.T) {
