@@ -19,13 +19,15 @@ import (
 )
 
 // A zone's first need allocates its label and writes §12.7's set in one journal row, with _dmarc's copy
-// (QD-1190), moving the label map's cursor; a second need writes nothing.
+// (QD-1190), moving the label map's cursor; a second need writes nothing. The network's log is at our servers:
+// a verified Community network's set has its * and @ addresses too (D-DNS-13).
 func TestEnsureNetworkZoneWritesItsSetOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "zone-"+server.NewId().String()[28:], server.NewId())
+		testDnsLogHere(ctx, networkId)
 		result, err := EnsureNetworkZone(ctx, networkId, root)
 		if err != nil {
 			t.Fatal(err)
@@ -480,7 +482,7 @@ func TestMailDnsLabelDraw(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsNetworkLogHere(t, ctx, root)
 		requireDnsSerial(t, ctx, root, 1)
 		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOffServedGolden(root, apex); !slices.Equal(got, want) {
 			t.Fatalf("draw wrote %v, want %v", got, want)
