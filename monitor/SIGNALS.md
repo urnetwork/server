@@ -1074,10 +1074,12 @@ renewed cache lifetime, and advancing reliability watermark. A stale rollup
 watermark prevents reliability score publication; merely restarting workers
 or re-scheduling an already overdue key does not repair missed claim admission.
 
-Location and score publications have independent lifetimes: the normal
-location task writes `{cl}i` and per-location values for 30 minutes; the score
-task writes the `ClientFilter` values used by `loadLocationStables` for 300
-minutes. Refreshing locations does not refresh those filters. Missing selected
+Location and score publications are written by separate tasks: the normal
+location task writes `{cl}i` and per-location values; the score task writes the
+`ClientFilter` values used by `loadLocationStables`. Both last 300 minutes (the
+locations 30 minutes in releases before `providerPublicationTtl`), so a present
+list can be hours old: its remaining lifetime tells when it was written.
+Refreshing locations does not refresh those filters. Missing selected
 filter bytes or a nonpositive decoded `Count` omit a location while the API
 returns a successful response. Check the selected caller/alias/baseline filter
 and its lifetime as well as the initial catalog.

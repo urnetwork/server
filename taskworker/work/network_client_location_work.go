@@ -17,6 +17,14 @@ type UpdateClientScoresArgs struct {
 type UpdateClientScoresResult struct {
 }
 
+// How long the published scores and locations outlast the last run that wrote
+// them. A run comes about every minute, so they get old only while the runs
+// stand still, and an older location list is better then than none: without it
+// no location can be picked, while the providers of its places are still found
+// by their scores. So both last equally long. A run removes the locations that
+// no longer have a provider by itself, whatever their lifetime.
+const providerPublicationTtl = 300 * time.Minute
+
 func ScheduleUpdateClientScores(clientSession *session.ClientSession, tx server.PgTx) {
 	task.ScheduleTaskInTx(
 		tx,
@@ -34,8 +42,7 @@ func UpdateClientScores(
 	updateClientScores *UpdateClientScoresArgs,
 	clientSession *session.ClientSession,
 ) (*UpdateClientScoresResult, error) {
-	ttl := 300 * time.Minute
-	err := model.UpdateClientScores(clientSession.Ctx, ttl, 48)
+	err := model.UpdateClientScores(clientSession.Ctx, providerPublicationTtl, 48)
 	if err != nil {
 		return nil, err
 	}
@@ -72,8 +79,8 @@ type UpdateClientLocationsSettings struct {
 
 func DefaultUpdateClientLocationsSettings() *UpdateClientLocationsSettings {
 	return &UpdateClientLocationsSettings{
-		// a thirtieth of the published ttl, so the last publication outlasts
-		// many missed runs
+		// far less than providerPublicationTtl, so the last publication
+		// outlasts many missed runs
 		Interval: time.Minute,
 		MinGap:   5 * time.Second,
 	}
@@ -112,8 +119,7 @@ func UpdateClientLocations(
 	clientSession *session.ClientSession,
 ) (*UpdateClientLocationsResult, error) {
 	startTime := server.NowUtc()
-	ttl := 30 * time.Minute
-	err := model.UpdateClientLocations(clientSession.Ctx, ttl)
+	err := model.UpdateClientLocations(clientSession.Ctx, providerPublicationTtl)
 	if err != nil {
 		return nil, err
 	}
