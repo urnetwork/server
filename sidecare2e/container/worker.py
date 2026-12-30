@@ -213,10 +213,10 @@ def checkouts(go):
 
 
 def served_checkouts(plan, needs):
-    """The checkouts beside the server's that its go.mod does not name and the plan's cases read: a web site's, and the
-    one that holds ur.io's scripts."""
-    names = {value.partition("/")[0] if need == "site" else RELEASE_REPOSITORY for phase in plan if "command" in phase
-             for name in phase["required"] for need, value, _ in needs.get(name, []) if need in ("site", "release-ur")}
+    """The checkouts beside the server's that its go.mod does not name and the plan's cases read: a web site's, the one
+    that holds ur.io's scripts, and that of a single file."""
+    names = {RELEASE_REPOSITORY if need == "release-ur" else value.partition("/")[0] for phase in plan if "command" in phase
+             for name in phase["required"] for need, value, _ in needs.get(name, []) if need in ("site", "release-ur", "source")}
     return {name: (SERVER.parent / name).resolve() for name in sorted(names) if (SERVER.parent / name).is_dir()}
 
 
@@ -247,7 +247,7 @@ class Build:
         self.files = {}  # served name: path on this host
         self.hosts = []
         self.phase_files = {}  # phase key: the served names its shard needs
-        self.sources = set()  # the Go files that the cases read, as <repository>/<path>
+        self.sources = set()  # the single files that the cases read, as <repository>/<path>
         self.compiled = {}
         self.site = None  # the web site the cases open, once built or found missing
         self.password = None  # of the worker's account, where a case asks for it
