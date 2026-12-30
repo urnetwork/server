@@ -577,6 +577,18 @@ class BuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "was built without .*store5"):
             self.phases("TestE2eUserStore5")
 
+    def test_ur_is_built_from_its_program_and_a_library_is_refused(self):
+        """cli became a library, and go then wrote its archive where ur goes without a word."""
+        self.phases("TestE2eUserStart2")
+        [command] = [command for command in (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+                     if command.split()[-1].endswith("ur")]
+        program = worker.SERVER.parent / "sidecar/cli" / command.split()[-1]
+        self.assertTrue(any(re.search(r"^package main$", path.read_text(encoding="utf-8"), re.M) for path in program.glob("*.go")), program)
+        go = self.folder / "go"
+        go.write_text(go.read_text(encoding="utf-8").replace('{ echo "$PWD $3"', "{ echo '!<arch>'"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "store5/ur is no program: ./ur in .*cli is a library"):
+            self.build.command_line("store5")
+
     def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
         scripts = self.folder / "scripts"
         scripts.mkdir()
@@ -825,6 +837,27 @@ class GoStandInTest(unittest.TestCase):
         refused = self.run_named("sidecar_e2e,sidecar_testhooks")
         self.assertEqual(97, refused.returncode)
         self.assertIn("no prebuilt test binary", refused.stderr)
+
+    def test_answers_the_build_of_ur_that_the_suite_asks_for(self):
+        """The suite's cases with a terminal of their own build ur by themselves. When its program moved from cli to cli/ur they asked
+        for that, and the stand-in, which knew the older words alone, would have refused it to about 400 scheduled tests."""
+        [asked] = re.findall(r'exec\.CommandContext\(t\.Context\(\), ("go", "build", "-o", path, [^)]*)\)', "".join(
+            block for blocks in SuiteSource().declarations.values() for block in set(blocks)))
+        words = [str(self.folder / "own-ur") if word == "path" else word.strip('"') for word in asked.split(", ")]
+        where = self.folder.resolve() / "sidecar/cli"
+        where.mkdir(parents=True)
+        (self.folder / "ur").write_bytes(b"the driver's")
+        manifest = self.folder / "manifest.json"
+        manifest.write_text("{}", encoding="utf-8")
+        given = {"file": "ur", "sha256": worker.sha256(self.folder / "ur")}
+        with mock.patch.dict(os.environ, {"SIDECAR_E2E_PREBUILT": str(manifest), "SIDECAR_E2E_PREBUILT_UR": json.dumps(given)}):
+            stand_in = program("go")
+            stand_in.args, stand_in.manifest, stand_in.SOURCES = words[1:], {}, self.folder.resolve()
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(where)
+            stand_in.main()
+        self.assertEqual(b"the driver's", (self.folder / "own-ur").read_bytes())
+        self.assertTrue(os.access(self.folder / "own-ur", os.X_OK))
 
     def test_refuses_a_binary_the_manifest_does_not_name(self):
         self.add_binary("sidecar_e2e", sha256="0" * 64)
