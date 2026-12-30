@@ -20,6 +20,9 @@ func runUserMail5(t *testing.T) { failUserMailAbsent(t) }
 func runUserMail6(t *testing.T) { failUserMailAbsent(t) }
 
 // See the file's comment.
+func runUserMail6Model(t *testing.T) { failUserMailAbsent(t) }
+
+// See the file's comment.
 func runUserMail7(t *testing.T) { failUserMailAbsent(t) }
 
 // See the file's comment.

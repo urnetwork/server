@@ -4,19 +4,23 @@
 // a Spam card, message by message and at most twenty, and nothing from a list she leaves, from the scores it gave or
 // from the mail it filed itself.
 //
-// The case also names the model Dana picked for spam, which must hear of no decision: TestE2eUserBw11Model.
+// The case also names the model Dana picked for spam, which hears of no decision: TestE2eUserBw11Model, over her laptop's
+// own model (user_spam_model_test.go).
 
 package sidecare2e
 
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -157,8 +161,90 @@ func TestE2eUserBw11(t *testing.T) {
 	}, "strangers.example", "friends.example", "lantern.example", "prizes.example", "harbor.example")
 }
 
-// What BW-11 holds beyond her own filter: the model Dana picked for spam receives none of her decisions, by a scripted
-// model that counts what it is asked.
+// The model Dana picked reads each new message once, before she decides on it, and hears nothing of what she decides. What
+// it says teaches her filter nothing, and what she decides on it does.
 func TestE2eUserBw11Model(t *testing.T) {
-	t.Skip("no model can be chosen for spam yet (DESIGN 15.9's Mail tools, Q-UI-42): the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go), so there is none that a decision could reach")
+	scripted, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := scripted.Manifest()
+	adjust := func(*bwHomeSettings) { sidecar.UseInferReleaseManifestForTest(t, manifest) }
+	runBwCase(t, "BW-11", adjust, func(ctx context.Context, t testing.TB, bw *bwCase) {
+		phone, to, screens := bw.Handset, bw.Address, bw.closing.Screens()
+		model := newUserSpamModel(t, manifest)
+		if err := bw.Receiver.app.Core().SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		// her laptop has the model, and the choice that she makes on the phone is for both
+		page := openUserSpamPage(t, phone.app, userSdkAccountApi(ctx, t, bw.Space, bw.Credential), "phone")
+		page.pick(ctx, t, sdk.SidecarMailSpamModelDevice)
+
+		const spammer, issueCount = "address:deals@prizes.example", 3
+		newsletter := newBwList(bw.Domains.Get(t, "lantern.example"), "Lantern letter", "letter")
+		bw.closing.Plant(bw.World.T3().Net().Capture(), "list name", newsletter.Name)
+		deliveries := newBw9Issues(newsletter, to, issueCount, "river garden kettle")
+		for index := range issueCount {
+			deliveries = append(deliveries, newBw9Letter(bw.Domains.Get(t, "prizes.example"), "deals", to, fmt.Sprintf("Spin again %d", index+1), "Your lucky draw waits."))
+		}
+		bw.mailBw9(ctx, t, deliveries...)
+		for _, message := range phone.awaitBw9Messages(ctx, t, "spam", "Spin again ", issueCount) {
+			if message.SpamReason != sidecar.MailInboxSpamReasonModel || message.SpamModel != userSpamModelName || message.Verdict != "" {
+				t.Errorf("%q is in Spam by %q of %q with the verdict %q, not by the model she picked", message.Subject, message.SpamReason, message.SpamModel, message.Verdict)
+			}
+		}
+		phone.awaitBw9Messages(ctx, t, "inbox", newsletter.Name, issueCount)
+		bw.await(ctx, t, "the model to have read all that came", func() error {
+			if read := len(model.asked(t)); read < len(deliveries) {
+				return fmt.Errorf("it read %d", read)
+			}
+			return nil
+		})
+		phone.requireBw9Filter(ctx, t, "once the model said what is spam", bw9Filter{})
+		bw.Chaos(t)
+
+		// She keeps the newsletter and blocks the spammer, on the phone. Her filter learns both.
+		newsletterKey := "list:" + newsletter.Id
+		cards := phone.answerBw9(ctx, t, map[string]string{spammer: "block", newsletterKey: "keep"})
+		if cards[spammer].Kind != "spam" || cards[newsletterKey].Kind != "list" {
+			t.Errorf("the cards are of kind %s and %s, not spam and list", cards[spammer].Kind, cards[newsletterKey].Kind)
+		}
+		screens.Showed("phone", "cleanup", userBw1CardText(cards[newsletterKey]))
+		screens.Says("phone", "cleanup", newsletter.Name, "Blocks only")
+		phone.awaitBw9Trained(ctx, t, spammer)
+		phone.awaitBw9Trained(ctx, t, newsletterKey)
+		learned := bw9Filter{Spam: issueCount, NotSpam: issueCount}
+		phone.requireBw9Filter(ctx, t, "once she decided on both", learned)
+		bw.AwaitRefused(ctx, t, strings.TrimPrefix(spammer, "address:"))
+
+		// A friend's letter and the next issue of what she keeps: the model reads the letter alone.
+		const letter, next = "Quiet note", "The winter raffle"
+		bw.mailBw9(ctx, t, &bwDelivery{From: newsletter.Bounce, To: []string{to}, Message: newsletter.Message(to, next, "One more lucky draw.")})
+		phone.awaitBw9Messages(ctx, t, "inbox", next, 1)
+		bw.mailBw9(ctx, t, newBw9Letter(bw.Domains.Get(t, "friends.example"), "ada", to, letter, "The teapot is yours."))
+		bw.await(ctx, t, "the model to read the friend's letter", func() error {
+			if countUserSpamAsked(model.asked(t), letter) == 0 {
+				return errors.New("it has not")
+			}
+			return nil
+		})
+
+		// asked holds each question to one message and the words that ask, so no decision of hers is in any
+		asked := model.asked(t)
+		if len(asked) != len(deliveries)+1 {
+			t.Errorf("the model was asked %d times about %d messages: %q", len(asked), len(deliveries)+1, asked)
+		}
+		for index := range issueCount {
+			for _, subject := range []string{fmt.Sprintf("%s %d", newsletter.Name, index+1), fmt.Sprintf("Spin again %d", index+1)} {
+				if count := countUserSpamAsked(asked, subject); count != 1 {
+					t.Errorf("the model read %q %d times", subject, count)
+				}
+			}
+		}
+		if len(phone.bw9Messages(ctx, t, "inbox", next)) != 1 || len(phone.bw9Messages(ctx, t, "inbox", letter)) != 1 {
+			t.Error("the kept newsletter's next issue or the friend's letter left her inbox")
+		}
+		phone.requireBw9Filter(ctx, t, "once the model read a friend's letter", learned)
+		bw.statements = append(bw.statements, userBwSecretBy(t, bw))
+	}, "friends.example", "lantern.example", "prizes.example")
 }
