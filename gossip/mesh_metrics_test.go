@@ -51,10 +51,11 @@ func TestGossipOperatorExportsItsLinksAndWatermarks(t *testing.T) {
 		}
 	}()
 
+	capacity := newLinkCapacity(DefaultLinkCapacitySettings(), processMemoryLimit())
 	values := gatherGossipMesh(t, gossipMeshMetrics)
-	if values["urnetwork_gossip_conn_manager_watermark/level=low"] != connManagerLowWater ||
-		values["urnetwork_gossip_conn_manager_watermark/level=high"] != connManagerHighWater {
-		t.Fatalf("watermarks = %v, want %d/%d", values, connManagerLowWater, connManagerHighWater)
+	if values["urnetwork_gossip_conn_manager_watermark/level=low"] != float64(capacity.lowWater) ||
+		values["urnetwork_gossip_conn_manager_watermark/level=high"] != float64(capacity.highWater) {
+		t.Fatalf("watermarks = %v, want %d/%d", values, capacity.lowWater, capacity.highWater)
 	}
 	if peers, ok := values["urnetwork_gossip_peers"]; !ok || peers != 0 {
 		t.Fatalf("a replica no member dialed exports peers %v (%t), want 0", peers, ok)

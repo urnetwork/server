@@ -12688,7 +12688,7 @@ ordinary requests in five minutes, at least half of them answered empty from a
 city or region without admitted supply. It keeps a supply gap at product scale
 visible without calling it a selection failure. The owner-approved producer
 policy now tries the region, then the country, for a city or region that is
-published empty or that the client's own `ExcludeClientIds` emptied, by default;
+published empty or holds no provider that can serve the request, by default;
 `Strict` or `egress_index.location_fallback=false` preserves the exact target. This signal does not widen requests or change that policy.
 
 `provider-count-narrow-target-excluded` is a nonpaging WARN: the cohort would
@@ -12730,7 +12730,10 @@ three online whenever it has connected providers that only the bar keeps
 out; the same export publishes them as
 `urnetwork_client_score_country_floor_providers` (`country`, `decision`) and
 its `_fleet` totals, and a supply that rests on them is still supply to the
-probe.
+probe. Since the country reserve (FP2FIX.md, 2026-12-29) it also includes the
+providers a country with fewer than three offers although the reliability rule holds
+them: `urnetwork_client_score_country_reserve_providers` (`country`), and the number
+of such countries, `urnetwork_client_score_country_reserve_countries`.
 That is about 100 countries times three families, with no client, network,
 provider or location identity. A measurement is published for an hour after
 the export that made it, and only by the taskworker holding the newest one
@@ -13384,10 +13387,10 @@ This supplements §2.9a without changing its scarcity thresholds or interpreting
 the location picker (§2.9b). Rank-bucket `FindProviders2` backfill reads the
 **same location/group at the current geographic level** in the other rank
 mode. Separate geographic fallback can then climb a published-empty city or
-region, or one whose every provider the client's own `ExcludeClientIds` removed,
-within its country, preserving the request's filters and gates; missing, partial
-or unread source evidence and candidates any other filter exhausted do not
-justify a climb. Native-source counters count visited tiers; final answer/backfill metrics
+region, or one that holds no provider that can serve the request, within its
+country, preserving the request's filters and gates; missing, partial or unread
+source evidence and an exit the asking window may hold there do not justify a
+climb. Native-source counters count visited tiers; final answer/backfill metrics
 and completed-response cohorts are not a denominator of geographic attempts.
 A large global online pool or a successful best-available control therefore
 does not establish supply for the selected target. The roughly four-percent
@@ -19778,9 +19781,8 @@ lowers every provider's index and pushes healthy providers past the
 one-in-ten line of connect/GEOMAP.md §10.3. The pool is therefore data, not
 code: `provider_egress_destination` holds the active sites per class (dns,
 connectivity, cdn, site) with their load contracts, and a candidate list of
-representative sites by category and region, seeded from the prober's
-built-in table and extended in `config/all/egress-sites.yml`; the prober
-fetches the active set at the start of every pass
+representative sites by category and region, both from the deployment's
+`qualityprobe.yml`; the prober fetches the active set at the start of every pass
 (`GET /network/provider-egress-destinations`). A daily task,
 `RefreshEgressDestinations`, judges each active site against exits that are
 known to work and swaps out the ones that fail them (connect/GEOMAP.md §11.4).
@@ -19865,7 +19867,7 @@ Alert, WARN tier, five-minute cadence, when any of these holds:
   and `<class>/candidates-exhausted`): a class's active pool is below
   `SitePoolSize` for that class, or no candidate is left to promote, so the
   next retirement cannot be replaced; candidates listed in
-  `egress-sites.yml` and not yet synced count. These are eligible candidates,
+  `qualityprobe.yml` and not yet synced count. These are eligible candidates,
   not evidence of successful host checks. A pool deficit with a nonempty
   reserve is not candidate exhaustion, and the active count alone does not
   establish a short compatible per-run sample. Preserve the target deficit
@@ -20009,7 +20011,7 @@ only when no eligible candidate remains or bounded candidate host checks
 and place-suitability evidence establish that the reserve cannot fill the
 opening. With eligible candidates, first inspect refresh completion, skip
 reasons, opened vacancies and check outcomes. New candidates belong to that
-class and place in `egress-sites.yml` (a site retired for good returns by
+class and place in `qualityprobe.yml` (a site retired for good returns by
 raising its entry's `revision`); if the fleet-wide share is high,
 check the prober's request profile and capacity before touching the pool,
 because retiring sites during a prober fault empties the pool for nothing —
@@ -20026,7 +20028,7 @@ quality-bucket count of §2.9a stops falling.
 Implementation convention: SIGNALS.md §2.19b (`egress-site-pool`) maps to
 `signal_egress_site_pool.go` and `signal_egress_site_pool_test.go`. The
 thresholds are the refresh task's own (`model.ProviderEgressSiteSettings`,
-the `settings` block of `egress-sites.yml`) beside the signal's
+the `settings` block of `qualityprobe.yml`) beside the signal's
 `EgressSitePoolSettings` (the 24-hour refresh age, the backfill share and
 window, the guard window, the fewest loads a class's share is judged on,
 the unreachable share, the country site tally's slack), so the monitor judges
@@ -22214,14 +22216,22 @@ any destination or candidate, promoted or not, and a candidate must not take
 a destination's name. The registrable-domain key is a function of the
 prober's host key, so a pool disjoint by it is never refused by the prober.
 Each stage keeps a colliding entry out alone rather than refusing the pool:
-the parse refuses the entry and serves the rest of the file (a country entry
-the prober could not run, or a list under a key that is not a lower-case
-country code, is refused the same way, while an unrunnable destination or
-candidate still refuses the whole file); a served pool drops a country site
+the parse refuses the entry and serves the rest of the file (an entry of any
+list the prober could not run, or a list under a key that is not a lower-case
+country code, is refused the same way, but more than one in twenty broken
+destinations, or candidates, refuse the whole file); a served pool drops a
+country site
 that collides with a served general entry; and the daily refresh holds back a
 candidate whose general entry would collide with any country site the file
 lists. Measurement then continues, but what is measured is not the catalog
 that was written, which is what this signal reports.
+
+A file that is missing or refused whole does not stop measurement: the api, the
+ingest and the refresh serve the last catalog that loaded, which the api and the
+taskworker keep in `provider_egress_catalog` (one row, the file's text with its
+config release; only a newer release replaces it, and the text served from it is
+never stored again). A deployment that never loaded a catalog has none: nothing
+is measured until a good file is released. No site is compiled in.
 
 Implementation (5-minute cadence; `signal_egress_destination_pool.go` and
 `signal_egress_destination_pool_test.go`). The signal reads two sources:
@@ -22234,7 +22244,9 @@ Implementation (5-minute cadence; `signal_egress_destination_pool.go` and
   Taskworker built before the rename) and
   `sum by (stage, reason) (increase(urnetwork_egress_site_catalog_refusals_total{stage=~"serve|refresh"}[15m]))`,
   with per-slot freshness of both counters on every desired Taskworker slot
-  and of the refusal counter on every desired api slot (alt when placed).
+  and of the refusal counter on every desired api slot (alt when placed), and
+  `sum by (source) (increase(urnetwork_egress_site_catalog_loads_total[15m]))`
+  (`file`, `last_good`, `none`), which a process built before it does not export.
 
 Classes (all WARN, target `<env>/egress-destination-pool`; only entry names,
 country codes, reasons and counts are rendered, never a URL or website):
@@ -22248,8 +22260,13 @@ country codes, reasons and counts are rendered, never a URL or website):
   of several failing, leave most passes measuring. A share under half is
   read on the egress probes dashboard's destination pool fetches panel and
   never warns or pages; three failed fetches of 243 resolve healthy;
+- `egress-destination-catalog-fallback` (sustain 1): the fleet loaded a catalog
+  that is not the file's. With `last_good` loads alone it warns: measurement goes
+  on, but the change the file was meant to make is not in effect. With `none`
+  loads it pages at once: nothing is measured there;
 - `egress-destination-catalog-refused` (sustain 1): the configured catalog
-  refuses entries (`candidate_name`, `country_conflict`, `country_invalid`),
+  refuses entries (`candidate_name`, `general_invalid`, `country_conflict`,
+  `country_invalid`),
   or the fleet counted serve or refresh refusals over the window. A serve or
   refresh refusal with a clean catalog means the served rows and the parsed
   catalog have come apart;
@@ -31603,7 +31620,7 @@ was gone, the canaries, the classes too thin for the provider's place, and
 the failures ingest left out of the counts; the defaults describe a run with
 none, which is every run before it. Versions 711–713 are the destination pool
 and the two daily tallies the pool refresh judges sites by (§2.19b); the pool
-is seeded from the prober's built-in table on first use and the tallies fill
+is seeded from the catalog's destinations on first use and the tallies fill
 as runs are submitted, so empty tables after a deploy are the transition.
 Adding these columns and tables rewrites nothing. Code that ingests checks
 and health runs, serves or refreshes the pool, or reads the tallies -- the
@@ -54051,7 +54068,7 @@ Probe: `gossip-mesh`
 Status: added 2026-11-11. On a gossip build that predates
 gossip/mesh_metrics.go, it reads the replicas' open file descriptors in
 place of their links. Those count every link plus a few tens of the
-process's own descriptors, and the probe uses gossip/run.go's 1,024 as the
+process's own descriptors, and the probe uses that build's 1,024 as the
 watermark.
 
 Source, per gossip host:
@@ -54063,7 +54080,9 @@ Source, per gossip host:
   replica's stats push from gossip/mesh_metrics.go, and nothing at all
   before the node exists or after its run ends;
 - `process_open_fds{service="gossip"}`;
-- `go_memstats_heap_inuse_bytes{service="gossip"}`.
+- `go_memstats_heap_inuse_bytes{service="gossip"}`;
+- `go_gc_gomemlimit_bytes{service="gossip"}`: the replica's soft memory
+  limit.
 
 The replicas' links summed over hosts are also read against their 3-hour
 peak.
@@ -54074,16 +54093,19 @@ max by (host) (urnetwork_gossip_peers{env="main",service="gossip"})
 sum(max by (host) (urnetwork_gossip_peers{env="main",service="gossip"}))
   / max_over_time(sum(max by (host) (urnetwork_gossip_peers{env="main",service="gossip"}))[3h:1m])
 max by (host) (go_memstats_heap_inuse_bytes{env="main",service="gossip"})
+  / max by (host) (go_gc_gomemlimit_bytes{env="main",service="gossip"})
 ```
 
 Healthy:
 
 - **Links.** Each replica's connection manager keeps at most its high
-  watermark of links (1,024). Above it, every 10 seconds, it closes the
-  links older than their 60-second grace period down to the low watermark
-  (512), and the members it closed redial at once. A healthy replica stays
-  under the high watermark: after the fleet left on 11-11 they held 660–1,010
-  open fds each.
+  watermark of links. Above it, every 10 seconds, it closes the links older
+  than their 60-second grace period down to the low watermark, and the
+  members it closed redial at once. The watermarks follow the process's soft
+  memory limit (gossip/link_capacity.go): one link for every 2 MiB of it, and
+  seven eighths of that for the low one. Older builds had constants,
+  1,024 and 512. A healthy replica stays under the high watermark: after the
+  fleet left on 11-11 they held 660–1,010 open fds each.
 - **Heap.** It was under 0.1 GB after the 22:15Z restart.
 
 Thresholds (each judged at every one-minute evaluation of its hold):
@@ -54101,8 +54123,10 @@ Thresholds (each judged at every one-minute evaluation of its hold):
   recovers in a minute or two, and the 11-11 22:09–22:15Z restarts of all
   four did not trip it.
 - WARN `gossip-heap-high`, per replica (target `<env>/gossip-heap/<host>`):
-  heap in use above 4 GiB for 30 minutes. Edge-4 crossed it by about 11-01
-  22Z and edge-3 by about 11-02 02Z. Both held 4.3–6.4 GB until the restart.
+  heap in use above 75% of the replica's soft memory limit for 30 minutes, or
+  above 4 GiB on a build that exports no limit or runs without one. Edge-4
+  crossed 4 GiB by about 11-01 22Z and edge-3 by about 11-02 02Z. Both held
+  4.3–6.4 GB until the restart.
 - `gossip-mesh-unobservable`: the read failed, a placed gossip host
   exported nothing at an evaluation, or a series was ambiguous.
 
@@ -54115,14 +54139,16 @@ False-negative qualifiers:
 - **Demand is not measured.** A member that cannot link at all (the lb's
   per-address connection cap, a failed hello) is not counted as wanting a
   link.
-- **The heap threshold is absolute.** A slow leak under 4 GiB is visible
-  only on the dashboard.
+- **The heap threshold is a share of the limit.** A slow leak under it is
+  visible only on the dashboard.
 
 ACTION:
 
-- **Saturated.** Raise the replicas' watermarks in gossip/run.go
-  (`connManagerLowWater`, `connManagerHighWater`), sized to the member
-  population, or add gossip replicas. Deploy gossip one host at a time. The
+- **Saturated.** Raise the gossip process's soft memory limit
+  (gossip/runtime_settings.go, or the service's `memory_limit`), which its
+  watermarks follow, or add gossip replicas. A replica that exports a high
+  watermark of 1,024 under a limit over 2 GiB runs a build whose watermarks
+  were constants: deploy the current one. Deploy gossip one host at a time. The
   fleet's demand is the replicas' links summed; the capacity is the replicas
   times the high watermark.
 - **Links dropped.** Read §28.3 first: `provider-fleet-departure` in the same

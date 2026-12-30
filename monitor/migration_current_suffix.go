@@ -1312,6 +1312,11 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the day a guest account was last used, versioned by its position
 		[]snMainnetMigrationContract{guestUseDayMigrationContract()},
 		[]snMainnetMigrationContract{providerEgressCountryTrialMigrationContract()},
+		// the providers held in reserve for countries with too few, versioned
+		// by its position
+		[]snMainnetMigrationContract{providerCountryReserveMigrationContract()},
+		// the last destination catalog that loaded, versioned by its position
+		[]snMainnetMigrationContract{providerEgressCatalogMigrationContract()},
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
 		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},

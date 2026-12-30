@@ -42,11 +42,11 @@ const maxPoolBytes = 4 * 1024 * 1024
 // data loaded from config/<env>/qualityprobe.yml, never a compiled-in fallback.
 type Pool struct {
 	// Identifies the pool's contents, so a log line or a stored run
-	// can say which pool it was drawn from. BuiltinPool is version 0.
+	// can say which pool it was drawn from.
 	Version     int       `json:"version"`
 	GeneratedAt time.Time `json:"generated_at"`
-	// Sampled per run exactly as the built-in table is (see
-	// sampleSizes); the blackhole check draws from its connectivity class.
+	// Sampled per run (see sampleSizes); the blackhole check draws from its
+	// connectivity class.
 	Destinations []Destination `json:"destinations"`
 	// Country targets are disjoint from the general catalog. Absence is a
 	// catalog coverage gap, not a provider failure or an additional FP2 gate.
@@ -155,10 +155,9 @@ var ErrPoolUnavailable = errors.New("egresshealth: could not get a usable destin
 //
 // A pool with one broken entry is refused whole rather than run without it.
 // Running a partial pool would change the sample's composition -- a class
-// short, a name missing from every run -- without anything saying so, while
-// the fallback the caller takes instead, the built-in table, is always a
-// well-defined measurement. The error names every entry that failed, so the
-// server-side fault is one log line away.
+// short, a name missing from every run -- without anything saying so. The server
+// refuses such an entry before it serves the pool. The error names every entry
+// that failed, so the server-side fault is one log line away.
 func FetchPool(ctx context.Context, client *http.Client, url string, secret string) (*Pool, error) {
 	if client == nil {
 		return nil, fmt.Errorf("%w: %w", ErrPoolUnavailable, ErrNilClient)
@@ -201,8 +200,7 @@ func FetchPool(ctx context.Context, client *http.Client, url string, secret stri
 }
 
 // Reports why a destination list cannot be run as a
-// pool, or nil. It holds a pool to the rules the built-in table's own tests
-// hold it to, so a server-side mistake is refused at the prober rather than
+// pool, or nil, so a server-side mistake is refused at the prober rather than
 // measured as a provider fault on every exit:
 //
 //   - every destination is valid on its own (see Destination.Validate);
@@ -322,8 +320,7 @@ func ValidatePool(pool *Pool) error {
 
 // Reports why one destination cannot be loaded as declared, or nil.
 //
-// Every rule here is one the built-in table is already held to by its tests,
-// restated for data that arrives over the network:
+// The rules, for data that arrives over the network:
 //
 //   - a name, and a class that is one of Classes;
 //   - an https url on the default port. Plaintext could be forged by the very

@@ -311,11 +311,16 @@ func (self arindbRollupSlots) servingNonQuality(servingEpoch int64) bool {
 
 // The rollup's two slots for clientIds, read by primary key in batches.
 func loadArindbRollupSlots(ctx context.Context, clientIds []server.Id) map[server.Id]arindbRollupSlots {
+	return loadArindbRollupSlotsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func loadArindbRollupSlotsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]arindbRollupSlots {
 	slots := map[server.Id]arindbRollupSlots{}
 	if len(clientIds) == 0 {
 		return slots
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		const batchSize = 1024
 		for start := 0; start < len(clientIds); start += batchSize {
 			batch := clientIds[start:min(start+batchSize, len(clientIds))]
