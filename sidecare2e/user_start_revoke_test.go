@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -565,17 +566,45 @@ type userRevokeCli struct {
 	done   <-chan error
 }
 
-// Lets connect log that a device still had something for who, a device that is gone or takes no stream, by its client.
+// Lets connect log that a device still had something for who, a device that is gone or takes no stream, by its client. Only
+// a device of who's network may have had something, by the clients that api has of it now and at the close, and each for
+// itself: up to three sequences that give up, and the handshake's a second time, as expectUserNetUnsent counts them.
 func expectUserStartGone(t testing.TB, closing *caseClose, who string, clientId string) {
 	t.Helper()
-	for _, end := range [][2]string{
-		{"a device still had something to send ", `\[s\]` + caseRedisId + `->\[\]\.\.\.` + clientId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
-		{"a device waits its minute for ", `\[tls\]` + caseRedisId + ` client c=(true|false) ` + clientId + caseHandshakeUnanswered},
-	} {
-		if err := closing.Surprises().Expect(end[0]+who, sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
-			t.Fatal(err)
-		}
+	const sequenceEnds, handshakeEnds = 4, 4
+	goneId, err := server.ParseId(clientId)
+	if err != nil {
+		t.Fatalf("the client of %s: %v", who, err)
 	}
+	networkId, nowIds, err := worldClientNetworkClientIds(t.Context(), goneId)
+	if err != nil || !slices.Contains(nowIds, goneId) {
+		t.Fatalf("who may still have something for %s: %d clients of its network, %v", who, len(nowIds), err)
+	}
+	surprises := closing.Surprises()
+	surprises.Collect(func(ctx context.Context) error {
+		clientIds, err := worldNetworkClientIds(ctx, networkId)
+		if err != nil {
+			return fmt.Errorf("who may still have had something for %s: %w", who, err)
+		}
+		senders := []string{}
+		for _, id := range append(clientIds, nowIds...) {
+			if sender := id.String(); id != goneId && !slices.Contains(senders, sender) {
+				senders = append(senders, sender)
+			}
+		}
+		if len(senders) == 0 {
+			return fmt.Errorf("no other device could have had something for %s", who)
+		}
+		slices.Sort(senders)
+		for _, sender := range senders {
+			if err := surprises.Expect("the device "+sender+" still had something to send "+who, sidecartest.CaseSurpriseError,
+				`\[s\]`+sender+`->\[\]\.\.\.`+clientId+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, sequenceEnds); err != nil {
+				return err
+			}
+		}
+		return surprises.Expect("a device waits its minute for "+who, sidecartest.CaseSurpriseError,
+			`\[tls\](`+strings.Join(senders, "|")+`) client c=(true|false) `+clientId+caseHandshakeUnanswered, 0, handshakeEnds)
+	})
 }
 
 // Hosts the fixture laptop in the shipped native daemon's control registry.

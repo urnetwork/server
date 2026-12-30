@@ -167,6 +167,41 @@ func worldNetworkActiveClientIds(ctx context.Context, networkId server.Id) (clie
 	return
 }
 
+// The network of a client and every client that the network has or had, live or not, as api holds them now.
+func worldClientNetworkClientIds(ctx context.Context, clientId server.Id) (networkId server.Id, clientIds []server.Id, returnErr error) {
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, clientId).Scan(&networkId))
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	if returnErr == nil {
+		clientIds, returnErr = worldNetworkClientIds(ctx, networkId)
+	}
+	return
+}
+
+// Every client that the network has or had, live or not, as api holds them now.
+func worldNetworkClientIds(ctx context.Context, networkId server.Id) (clientIds []server.Id, returnErr error) {
+	server.HandleError(func() {
+		clientIds = []server.Id{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT client_id FROM network_client WHERE network_id = $1 ORDER BY client_id`, networkId)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var clientId server.Id
+					server.Raise(result.Scan(&clientId))
+					clientIds = append(clientIds, clientId)
+				}
+			})
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return
+}
+
 // The clients that a device's links to others run over, each a window's of its own, as api holds them now.
 func worldActiveWindowClientIds(ctx context.Context, clientId server.Id) (windowIds []server.Id, returnErr error) {
 	server.HandleError(func() {
