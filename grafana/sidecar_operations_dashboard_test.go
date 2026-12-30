@@ -72,6 +72,7 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"quota_reconcile_over_limit_total", "taskworker", "limit_key", "hour"},
 			{"quota_unbilled_bytes_total", "", "meter", "bytes"},
 			{"quota_lease_unbilled_bytes_total", "", "meter", "bytes"},
+			{"relayed_stream_contract_bytes_total", "", "way", "bytes"},
 			{"service_debit_flush_total", "taskworker", "result", "rate"},
 			{"service_debit_oldest_seconds", "taskworker", "state", "age"},
 			{"quota_downgrade_total", "taskworker", "effect", "hour"},
