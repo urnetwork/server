@@ -366,6 +366,8 @@ func TestStoragePlanProChangeEndsOnAComputePlanAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
+		// the plan includes what the network stores, whatever pro.yml is here: above that the credit pays, and none is here
+		t.Cleanup(Testing_SetNetworkStorageIncluded(testStoragePlanHostedByteCount, 0))
 		defer Testing_SetEnforceSidecarLimits(true)()
 		start := server.NowUtc().Truncate(time.Millisecond)
 		deps := &testingGraceDeps{mode: server.SidecarDowngradeGraceOn}
