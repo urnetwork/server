@@ -95,7 +95,7 @@ func TestE2eUserWasm15(t *testing.T) {
 		terminal := world.Laptop.Terminal(ctx, t, "go", "run", folder)
 		terminal.Await("Run it? [y/N] ")
 		terminal.Answer("yes")
-		if question := terminal.Await(", or Enter to stop] "); !strings.Contains(question, userWasm15Name+" wants to use the folder "+userWasm15Folder+".") {
+		if question := terminal.Await(", or Enter to stop] "); !strings.Contains(question, userWasm15Name+" wants to use the folder /"+userWasm15Folder+".") {
 			t.Fatalf("the Go app asks for something else than its folder: %s", question)
 		}
 		terminal.Answer("Read and write")

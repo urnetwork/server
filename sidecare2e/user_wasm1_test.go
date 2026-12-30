@@ -222,7 +222,7 @@ func (self *userWeb1World) runUserWasm1(ctx context.Context, t testing.TB, termi
 	}
 	terminal.Answer("yes")
 	const answers = ", or Enter to stop] "
-	if question := terminal.Await(answers); !strings.Contains(question, userWasm1Name+" wants to use the folder "+userWasm1Folder+".") {
+	if question := terminal.Await(answers); !strings.Contains(question, userWasm1Name+" wants to use the folder /"+userWasm1Folder+".") {
 		t.Fatalf("the Go app asks for something else than its folder: %s", question)
 	}
 	terminal.Answer("Read and write")
