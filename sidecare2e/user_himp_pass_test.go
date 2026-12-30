@@ -167,7 +167,7 @@ func himpRow(t testing.TB, surface *harnessbench.ImprovementSurface, version, me
 		t.Fatal(err)
 	}
 	return &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: himpWorkerModel, Family: "synthetic-worker", ProviderModelId: version,
-		HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: measuredOn, HarnessSettings: settings, Amplifiers: &row.Amplifiers}
+		GpuCount: userTeeModelGpuCount, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: measuredOn, HarnessSettings: settings, Amplifiers: &row.Amplifiers}
 }
 
 // A copy of a row for the next release to change.

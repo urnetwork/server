@@ -53,7 +53,7 @@ func (self *par16Measured) change(t testing.TB, measuredOn string) *sidecar.Comp
 		strength = sidecar.HarnessStrengthWeak
 	}
 	change := &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: string(self.style), Family: "synthetic-" + string(self.style),
-		ProviderModelId: self.report.Provenance.ModelVersion, HarnessStrength: strength, Measured: true, MeasuredOn: measuredOn}
+		ProviderModelId: self.report.Provenance.ModelVersion, GpuCount: userTeeModelGpuCount, HarnessStrength: strength, Measured: true, MeasuredOn: measuredOn}
 	if err := record.ApplyParallelReport(change, measuredOn, self.report, self.probes); err != nil {
 		t.Fatalf("propose the %s model's settings: %v", self.style, err)
 	}

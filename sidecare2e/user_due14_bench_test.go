@@ -519,7 +519,7 @@ func due14Change(t testing.TB, style due14Style, measuredOn string, report *harn
 	t.Helper()
 	name := string(style)
 	change := &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: name, Family: "synthetic-" + name, ProviderModelId: report.Provenance.ModelVersion,
-		HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: measuredOn}
+		GpuCount: userTeeModelGpuCount, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: measuredOn}
 	if err := record.ApplyDeadlineReport(change, measuredOn, report); err != nil {
 		t.Fatalf("propose the %s model's settings: %v", style, err)
 	}
