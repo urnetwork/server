@@ -760,6 +760,58 @@ func TestWhatACompromiseParksCountsNoMore(t *testing.T) {
 	})
 }
 
+// A NAS that signed in with ur login removes the stolen phone as compromised. api takes no removal of another device from a
+// computer that came by an auth key, so the phone's client and identity go on there, and the network's log alone, whose word
+// the NAS hands in, says that the phone is out. From then on it ends nobody's access, lets nobody in and serves no program
+// page of its person's, however long it waits and whoever hands in again that it was let in before.
+func TestADeviceThatTheLogRemovedAsCompromisedCountsNoMore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		nas := self.login(ownerSignIn)
+		phone, tablet, thiefs := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
+		members, first, second := self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(nas, &SidecarLetInArgs{Stands: true, Began: true})
+		letsPhone := &SidecarLetInArgs{Signed: self.admission(nas, phone, owner, 0)}
+		self.mustPost(nas, letsPhone)
+		self.mustPost(nas, &SidecarLetInArgs{Signed: self.admission(nas, members, member, 0)})
+		self.mustPost(phone, &SidecarLetInArgs{Signed: self.admission(phone, tablet, owner, 0)})
+		chip := sidecartest.NewFixturePresenceKey("the phone's key", bridge.KeyAlg_KEY_ALG_ECDSA_P256_SHA256)
+		self.mustPost(phone, &SidecarLetInArgs{Signed: self.registers(phone, owner, chip)})
+
+		// nobody but its own person, or who may remove it, says it of the phone
+		self.mustPost(members, &SidecarLetInArgs{Signed: self.compromise(members, phone, 4), Cascade: testCascade(nil)})
+		self.wantLetIn("named by a Member", true, nas, phone, tablet)
+		self.wantServe("named by a Member", map[*testRemoveSignedDevice]*NetworkMember{nas: owner, phone: owner, tablet: owner})
+		self.wantEnds("the phone before its removal", phone, chip, member, first, "", "")
+
+		// the log holds the tablet as standing on
+		removal := self.compromise(nas, phone, 5)
+		cascade := testCascade(nil, tablet)
+		requireRemoveSignedRefused(t, "the NAS's removal", &RemoveNetworkClientArgs{Signed: removal, Cascade: cascade}, nas.session, RemoveClientSignedCodeCallerAuthKey)
+		self.mustPost(nas, &SidecarLetInArgs{Signed: removal, Cascade: cascade})
+		if clientActive, identityActive := phone.standing(t, self.ctx); !clientActive || !identityActive {
+			t.Fatalf("the phone's client is active %t and its identity %t, and this test is about one that api didn't end", clientActive, identityActive)
+		}
+		for _, again := range []string{"removed by the log", "with the old admission handed in again"} {
+			self.wantLetIn(again, false, phone)
+			self.wantLetIn(again, true, nas, tablet)
+			self.wantServe(again, map[*testRemoveSignedDevice]*NetworkMember{nas: owner, tablet: owner})
+			self.wantEnds(again, phone, chip, member, second, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+			for _, sent := range []*SidecarLetInArgs{
+				{Stands: true}, {Stands: true, Began: true}, {Signed: self.admission(phone, thiefs, owner, 0)}, {Signed: self.confirm(phone, phone, 1<<40)},
+			} {
+				if refusal := self.post(phone, sent, self.now.Add(60*24*time.Hour)); refusal != SidecarLetInNotLetIn {
+					t.Errorf("%s, the phone says %+v: %q", again, sent, refusal)
+				}
+			}
+			self.mustPost(nas, letsPhone)
+		}
+	})
+}
+
 // Only a device that counts, whose key confirmed, stops others from counting, and only those that its person has a say
 // over: whoever has a stolen sign-in can't make the person's devices count for nothing without the person seeing it.
 func TestWhoParksADevice(t *testing.T) {
@@ -966,6 +1018,7 @@ func TestWhichDevicesServeTheirPersonsPages(t *testing.T) {
 		delete(serve, phone)
 		delete(serve, tablet)
 		self.wantServe("after a compromise", serve)
+		self.wantLetIn("the removed one itself", false, phone)
 		for _, device := range []*testRemoveSignedDevice{tablet, reader, late, lateReader} {
 			self.mustPost(laptop, &SidecarLetInArgs{Signed: self.confirm(laptop, device, 6)})
 		}
@@ -1097,7 +1150,7 @@ func TestAnOldApprovalServesNoPagesAgain(t *testing.T) {
 }
 
 // An agents' enclave serves its person's pages from the word of a device of theirs until its end, stands for nothing else,
-// and goes with the device that let it in once that is removed as compromised.
+// and goes once it is removed as compromised itself or the device that let it in is, by somebody who has a say over it.
 func TestAPersonsEnclaveServesTheirPages(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestLetInTeam(t)
@@ -1105,7 +1158,7 @@ func TestAPersonsEnclaveServesTheirPages(t *testing.T) {
 		member, memberSignIn := self.person(NetworkMemberRoleMember)
 		laptop, phone, members := self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
 		// whose sign-in the enclave's client came from says nothing
-		enclave, second := self.device(ownerSignIn), self.device(ownerSignIn)
+		enclave, second, third := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
 		lapseTestTeam(self.ctx, self.networkId)
 		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
 		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, phone, owner, 0)})
@@ -1133,10 +1186,18 @@ func TestAPersonsEnclaveServesTheirPages(t *testing.T) {
 		}
 		self.mustPost(laptop, admission(laptop, enclave, owner, end))
 		self.mustPost(phone, admission(phone, second, owner, end))
-		serve := map[*testRemoveSignedDevice]*NetworkMember{laptop: owner, phone: owner, enclave: owner, second: owner}
-		self.wantServe("both enclaves", serve)
-		self.wantLetIn("an enclave for anything else", false, enclave, second)
+		self.mustPost(laptop, admission(laptop, third, owner, end))
+		serve := map[*testRemoveSignedDevice]*NetworkMember{laptop: owner, phone: owner, enclave: owner, second: owner, third: owner}
+		self.wantServe("all enclaves", serve)
+		self.wantLetIn("an enclave for anything else", false, enclave, second, third)
 
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.compromise(laptop, third, 3), Cascade: testCascade(nil)})
+		delete(serve, third)
+		self.wantServe("an enclave that is compromised itself", serve)
+		for _, named := range []*testRemoveSignedDevice{enclave, laptop} {
+			self.mustPost(members, &SidecarLetInArgs{Signed: self.compromise(members, named, 4), Cascade: testCascade([]*testRemoveSignedDevice{phone})})
+			self.wantServe("the Owner's named by a Member", serve)
+		}
 		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.compromise(laptop, phone, 5), Cascade: testCascade(nil)})
 		delete(serve, phone)
 		delete(serve, second)

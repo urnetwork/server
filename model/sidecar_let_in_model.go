@@ -19,7 +19,9 @@ package model
 //	log      api held the log, and it moved home: each device that stood in it at its end (seedSidecarLetInsInTx)
 //	parked   what a compromise parks in the log counts no more, though its identity goes on: the signer's removal names it,
 //	         here or in remove-client {signed}, and so does what the removed device or a parked one let in that the
-//	         signer's log doesn't hold as standing on (parkSidecarsInTx). A device that nobody handed in stands here as
+//	         signer's log doesn't hold as standing on (parkSidecarsInTx). The removed device is parked with them: the log
+//	         doesn't hold it any more, and its identity ends only with a remove-client that is taken, which may come later or
+//	         be refused, as every one of a computer's that came by an auth key. A device that nobody handed in stands here as
 //	         parked, so that it never counts by waiting. A later AdmissionConfirm or OwnerConfirm lifts it. A removal and a
 //	         confirmation say at which position of the log they were signed, and the later one stands whichever comes first
 //	consented whether the device's own person let it in, for that person's program pages (DESIGN-COMPUTE §29.11; sidecar's
@@ -648,10 +650,10 @@ func readSidecarShareDevices(ctx context.Context, query server.PgCanQuery, netwo
 	return devices
 }
 
-// Ends the count of what the log parks with compromisedId, whose removal the caller signed at position at, and whose device
-// counts and confirmed it: each that cascade names, and each that one of these or the removed one let in or took out of a
-// park here while cascade doesn't name it as standing on. The last are what the signer's log doesn't hold: a device can hand
-// one in that never came into the log. Whom the caller's person has no say over goes on.
+// Ends the count of compromisedId, whose removal the caller signed at position at, and whose device counts and confirmed it,
+// and of what the log parks with it: each that cascade names, and each that one of these or the removed one let in or took out
+// of a park here while cascade doesn't name it as standing on. The last are what the signer's log doesn't hold: a device can
+// hand one in that never came into the log. Whom the caller's person has no say over goes on.
 func parkSidecarsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, role NetworkMemberRole, compromisedId server.Id, cascade *sidecar.LetInCascade, at uint64, now time.Time) {
 	stands := map[server.Id]bool{caller.sidecarId: true}
 	for _, sidecarId := range cascade.Stands {
@@ -693,14 +695,49 @@ func parkSidecarsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 			}
 		}
 	}
-	// an enclave that one of these let in ends for the program pages. One that comes back is a new incarnation, let in anew
-	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND signer_sidecar_id = ANY($2)`, networkId, ended))
-	for _, subject := range readSidecarLetInSubjectsInTx(ctx, tx, networkId, ended[1:]) {
+	endEnclavesInTx(ctx, tx, networkId, caller, role, compromisedId, ended)
+	// the removed one among them, while its identity is active still
+	for _, subject := range readSidecarLetInSubjectsInTx(ctx, tx, networkId, ended) {
 		if sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, subject) != "" {
 			continue
 		}
 		parkSidecarInTx(ctx, tx, networkId, subject, browsers[subject.sidecarId], at, ended, now)
 	}
+}
+
+// Ends for the program pages each agents' enclave that one of signerIds let in, and enclaveId where that is one, but for those
+// of a person that the caller's has no say over. One that comes back is a new incarnation, let in anew.
+func endEnclavesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, role NetworkMemberRole, enclaveId server.Id, signerIds []server.Id) {
+	enclaves := []*sidecarLetInSubject{}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT sidecar_enclave_let_in.sidecar_id, sidecar_enclave_let_in.member_id, sidecar_let_in.user_id
+			FROM sidecar_enclave_let_in
+			INNER JOIN sidecar_let_in ON sidecar_let_in.sidecar_id = sidecar_enclave_let_in.signer_sidecar_id
+			WHERE
+				sidecar_enclave_let_in.network_id = $1 AND
+				(sidecar_enclave_let_in.signer_sidecar_id = ANY($2) OR sidecar_enclave_let_in.sidecar_id = $3)
+			ORDER BY sidecar_enclave_let_in.sidecar_id
+		`,
+		networkId,
+		signerIds,
+		enclaveId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			enclave := &sidecarLetInSubject{}
+			server.Raise(result.Scan(&enclave.sidecarId, &enclave.memberId, &enclave.userId))
+			enclaves = append(enclaves, enclave)
+		}
+	})
+	endedIds := []server.Id{}
+	for _, enclave := range enclaves {
+		if sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, enclave) == "" {
+			endedIds = append(endedIds, enclave.sidecarId)
+		}
+	}
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND sidecar_id = ANY($2)`, networkId, endedIds))
 }
 
 // Parks one device at position at. A confirmation by one of voidSignerIds counts for nothing. One that came by an auth key
