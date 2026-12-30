@@ -95,8 +95,8 @@ func TestARemovedMembersProxiesEndWithIt(t *testing.T) {
 		if denied.DeactivatedClientCount != 1 || readTeamEnrollClientActive(t, self.ctx, proxy) {
 			t.Fatalf("the removal ended %d clients, want the proxy", denied.DeactivatedClientCount)
 		}
-		if _, err := testProxyHostOpens(self.ctx, proxy); !errors.Is(err, session.ErrByJwtInactive) {
-			t.Fatalf("a removed member's proxy: %v, want %v", err, session.ErrByJwtInactive)
+		if _, err := testProxyHostOpens(self.ctx, proxy); !errors.Is(err, session.ErrClientInactive) {
+			t.Fatalf("a removed member's proxy: %v, want %v", err, session.ErrClientInactive)
 		}
 		if err := session.ValidateByJwtState(self.ctx, byJwt, true); !errors.Is(err, session.ErrByJwtInactive) {
 			t.Fatalf("a removed member's open proxy: %v, want %v", err, session.ErrByJwtInactive)
@@ -106,8 +106,8 @@ func TestARemovedMembersProxiesEndWithIt(t *testing.T) {
 		}
 
 		_, joinedSession := joinTestTeamMember(t, self.ctx, self.networkId, self.creatorUserId, NetworkMemberRoleMember)
-		if _, err := testProxyHostOpens(self.ctx, proxy); !errors.Is(err, session.ErrByJwtInactive) {
-			t.Fatalf("the ended proxy once the person joined again: %v, want %v", err, session.ErrByJwtInactive)
+		if _, err := testProxyHostOpens(self.ctx, proxy); !errors.Is(err, session.ErrClientInactive) {
+			t.Fatalf("the ended proxy once the person joined again: %v, want %v", err, session.ErrClientInactive)
 		}
 		if _, err := testProxyHostOpens(self.ctx, openTestMemberProxy(t, joinedSession)); err != nil {
 			t.Fatalf("a new proxy of the person who joined again: %v", err)
@@ -137,8 +137,8 @@ func TestAMemberRevokeWithNoDenialEndsTheMembersProxies(t *testing.T) {
 			t.Fatal("the removed member's proxy is still active")
 		}
 		_, _ = joinTestTeamMember(t, self.ctx, self.networkId, self.creatorUserId, NetworkMemberRoleMember)
-		if _, err := testProxyHostOpens(self.ctx, proxy); !errors.Is(err, session.ErrByJwtInactive) {
-			t.Fatalf("the ended proxy once the person joined again: %v, want %v", err, session.ErrByJwtInactive)
+		if _, err := testProxyHostOpens(self.ctx, proxy); !errors.Is(err, session.ErrClientInactive) {
+			t.Fatalf("the ended proxy once the person joined again: %v, want %v", err, session.ErrClientInactive)
 		}
 	})
 }
@@ -168,8 +168,8 @@ func TestTeamConvertKeepsTheOwnersProxies(t *testing.T) {
 		}
 
 		denyTestMember(t, ctx, network.networkId, network.userId, newTestMemberRemovalEvent(network.networkId, network.userId))
-		if _, err := testProxyHostOpens(ctx, proxy); !errors.Is(err, session.ErrByJwtInactive) || readTeamEnrollClientActive(t, ctx, proxy) {
-			t.Fatalf("the first Owner's proxy after their removal: %v, want %v", err, session.ErrByJwtInactive)
+		if _, err := testProxyHostOpens(ctx, proxy); !errors.Is(err, session.ErrClientInactive) || readTeamEnrollClientActive(t, ctx, proxy) {
+			t.Fatalf("the first Owner's proxy after their removal: %v, want %v", err, session.ErrClientInactive)
 		}
 	})
 }

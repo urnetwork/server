@@ -14,11 +14,12 @@ import (
 //
 // A proxy is gone when its configuration was removed (errProxyDeviceNotFound)
 // or its client is no longer active (session.ErrClientInactive: the hosted
-// session mint found no active client row; session.ErrClientNotFound: no row
-// at all). An ErrByJwtInactive alone does not say so: the network's credential
-// may have changed, and the next mint passes. A client can be removed without
-// its proxy's configuration, which then outlives it, so the caller check first
-// admits the proxy id and only the device's construction finds the proxy gone.
+// session mint found no active client row, or a team's proxy ended with the
+// membership of whoever opened it; session.ErrClientNotFound: no row at all).
+// An ErrByJwtInactive alone does not say so: the network's credential may have
+// changed, and the next mint passes. A client can be removed without its proxy's
+// configuration, which then outlives it, so the caller check first admits the
+// proxy id and only the device's construction finds the proxy gone.
 // Nothing reactivates a client, so a retry with the same signed proxy id gets
 // the same answer. The manager keeps the verdict for ProxyLockCacheTtl
 // (holdCreation), and until then the caller check refuses the id, a SOCKS

@@ -81,7 +81,7 @@ func openTestProxy(ctx context.Context, clientId server.Id) (*ByJwt, error) {
 // the next; the opener's password change ends the credential from before it
 // and the next open works; while the opener is not admitted or is past their
 // reauth_deadline it does not open, and is not said to be gone; and once the
-// membership has ended it is gone.
+// membership and with it the client have ended it is gone, whoever joins again.
 func TestATeamsProxyIsItsOpeners(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_SetSessionCreationEnabled(true)()
@@ -136,7 +136,7 @@ func TestATeamsProxyIsItsOpeners(t *testing.T) {
 			reauthDeadline *time.Time
 		}{{"not admitted", true, nil}, {"past the reauth_deadline", false, &past}} {
 			setMember(refused.pending, refused.reauthDeadline)
-			if _, err := openTestProxy(ctx, clientId); err == nil || errors.Is(err, ErrByJwtInactive) {
+			if _, err := openTestProxy(ctx, clientId); !errors.Is(err, errTeamClientOpenerNotAdmitted) || errors.Is(err, ErrByJwtInactive) {
 				t.Errorf("the proxy of a member %s: %v, want a refusal for now", refused.name, err)
 			}
 			if err := ValidateByJwtState(ctx, second, true); err == nil {
@@ -151,8 +151,26 @@ func TestATeamsProxyIsItsOpeners(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_member WHERE member_id = $1`, memberId))
 		})
-		if _, err := openTestProxy(ctx, clientId); !errors.Is(err, ErrByJwtInactive) {
-			t.Fatalf("the proxy of a member who is out of the team: %v, want %v", err, ErrByJwtInactive)
+		// the row names no membership and the client is still active, so nothing says that it is gone
+		if _, err := openTestProxy(ctx, clientId); !errors.Is(err, ErrByJwtInactive) || errors.Is(err, ErrClientInactive) {
+			t.Fatalf("the active proxy of a member who is out of the team: %v, want %v", err, ErrByJwtInactive)
+		}
+		// as the removal does with it, in its own transaction
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET active = false WHERE client_id = $1`, clientId))
+		})
+		if _, err := openTestProxy(ctx, clientId); !errors.Is(err, ErrClientInactive) {
+			t.Fatalf("the ended proxy of a member who is out of the team: %v, want %v", err, ErrClientInactive)
+		}
+		// waiting for an admission, and then in the team again: the proxy stays gone
+		for _, pending := range []bool{true, false} {
+			memberId = team.join(t, ctx, userId, pending, nil)
+			if _, err := openTestProxy(ctx, clientId); !errors.Is(err, ErrClientInactive) {
+				t.Fatalf("the ended proxy of a person who joined again, pending %t: %v, want %v", pending, err, ErrClientInactive)
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_member WHERE member_id = $1`, memberId))
+			})
 		}
 	})
 }
@@ -175,7 +193,7 @@ func TestATeamsClientOfNobodyIsNotLoaded(t *testing.T) {
 			"a row naming nobody":       {team.proxy(t, ctx, nil, nil, false), errTeamClientNamesNobody},
 			"a tagged client":           {team.proxy(t, ctx, &userId, &memberId, true), errTeamClientNamesNobody},
 			"the owner of record's":     {team.proxy(t, ctx, &team.ownerUserId, nil, false), ErrByJwtInactive},
-			"an ended membership's own": {team.proxy(t, ctx, &userId, &endedMemberId, false), ErrByJwtInactive},
+			"an ended membership's own": {team.proxy(t, ctx, &userId, &endedMemberId, false), ErrClientInactive},
 		} {
 			if byJwt, err := LoadByJwtFromClientId(ctx, client.clientId); byJwt != nil || !errors.Is(err, client.want) {
 				t.Errorf("%s: %+v, %v, want %v", name, byJwt, err, client.want)

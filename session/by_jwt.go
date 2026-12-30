@@ -124,9 +124,11 @@ func publicKey(byPrivateKey crypto.PrivateKey) crypto.PublicKey {
 // A client is always tied to a user.
 var ErrByJwtInactive = errors.New("Signed token is no longer active.")
 
-// The hosted session mint found no active client with the credential's id. It
-// is also an ErrByJwtInactive, which a credential older than the network's last
-// rotation is too; this one is final, because no client becomes active again.
+// The hosted session mint found no active client with the credential's id, or a
+// team's client ended with the membership that opened it. It is also an
+// ErrByJwtInactive, which a credential older than the network's last rotation is
+// too; this one is final, because no client becomes active again and no
+// membership comes back.
 var ErrClientInactive = fmt.Errorf("Client is no longer active. %w", ErrByJwtInactive)
 
 // No client has the id: its row was deleted, some time after the client was
@@ -1763,7 +1765,7 @@ var errTeamClientNamesNobody = errors.New("A team's client that names nobody who
 // Refused for now: who opened the team's client is in the team and is not
 // admitted, suspended, waiting for an admission or a seat, or past their
 // reauth_deadline. An admission lets the client load again, so this is not
-// ErrByJwtInactive, which says that the client is gone.
+// ErrClientInactive, which says that the client is gone.
 var errTeamClientOpenerNotAdmitted = errors.New("The person who opened this client has no access to the team now.")
 
 // The credential of a client whose owner presents none, a hosted proxy's: a
@@ -1876,14 +1878,18 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 
 // Who opened the team's client, by its owner row, and the membership they have
 // of the team now: a client of a membership that ended is not the next one's.
-// ErrByJwtInactive once they have none.
+// ErrClientInactive once the client is gone: it was deactivated, as what a
+// member opened is in the transaction that removes them, or its row names a
+// membership that ended. ErrByJwtInactive where they have no membership and
+// neither says so: a hosted proxy's row names none, so an active one would open
+// again as their next.
 func teamClientOpenerWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, clientId server.Id) (userId server.Id, memberId server.Id, err error) {
 	if !server.SidecarMg0Linked() {
 		// no owner rows
 		return userId, memberId, errTeamClientNamesNobody
 	}
 	var openerMemberId *server.Id
-	var admitted bool
+	var admitted, gone bool
 	err = errTeamClientNamesNobody
 	result, queryErr := query.Query(
 		ctx,
@@ -1895,8 +1901,11 @@ func teamClientOpenerWithQuery(ctx context.Context, query server.PgCanQuery, net
 					NOT network_member.pending AND
 					(network_member.reauth_deadline IS NULL OR $3 < network_member.reauth_deadline),
 					false
-				)
+				),
+				NOT network_client.active OR
+				(network_client_owner.member_id IS NOT NULL AND network_member.member_id IS NULL)
 			FROM network_client_owner
+			INNER JOIN network_client ON network_client.client_id = network_client_owner.client_id
 			LEFT JOIN network_member ON
 				network_member.network_id = $2 AND
 				network_member.user_id = network_client_owner.owner_user_id AND
@@ -1914,8 +1923,10 @@ func teamClientOpenerWithQuery(ctx context.Context, query server.PgCanQuery, net
 		if !result.Next() {
 			return
 		}
-		server.Raise(result.Scan(&userId, &openerMemberId, &admitted))
+		server.Raise(result.Scan(&userId, &openerMemberId, &admitted, &gone))
 		switch {
+		case gone:
+			err = ErrClientInactive
 		case openerMemberId == nil:
 			err = ErrByJwtInactive
 		case !admitted:
