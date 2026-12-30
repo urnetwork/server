@@ -18,13 +18,15 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Sell credits to a signed-in test network through the ordinary invoice path.
+// Sell credits to a test network's person through the ordinary invoice path. The network has no plan and so keeps its
+// own storage, where a device's token buys no credit (cryptoComputeNeedsPersonsSignIn): the session is the person's.
 func testCryptoComputeBuyer(t testing.TB, ctx context.Context, name string) *session.ClientSession {
 	t.Helper()
 	testComputeSpendableOnce.Do(func() {
 		sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
 	})
 	networkId, _, client := cryptoDbTestNetwork(t, ctx, name)
+	client.ByJwt.ClientId = nil
 	testComputeSpendableSale.open(networkId)
 	return client
 }
@@ -34,6 +36,9 @@ func testCryptoComputeInvoice(t testing.TB, client *session.ClientSession, args 
 	t.Helper()
 	result, err := CreateCryptoPaymentIntent(args, client)
 	if err != nil || result == nil || result.Error != nil || result.Status == nil || result.StatusToken == "" {
+		if err == nil && result != nil && result.Error != nil {
+			t.Fatalf("compute invoice was refused: %s", result.Error.Code)
+		}
 		t.Fatal("compute invoice was refused or incomplete")
 	}
 	connect.AssertEqual(t, result.ItemId, CryptoItemComputeCredits)
