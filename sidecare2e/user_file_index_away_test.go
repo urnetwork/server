@@ -129,11 +129,11 @@ func TestE2eUserFile1IndexedAfterLongAway(t *testing.T) {
 		desk.script(
 			userFileStep(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, "page", "find", map[string]any{"pattern": "**/" + page, "path": notes.remote})),
 			userFileSays(userFileAfter("page"), answer))
-		if rows := userFileRows(t, desk.prompt(ctx, agent, ask), "page"); !strings.HasPrefix(rows[0], notes.url(page)) || strings.Contains(strings.Join(rows, "\n"), "indexing") {
+		if rows := userFileRows(t, desk.prompt(ctx, agent, ask), "page"); !strings.HasPrefix(rows[0], notes.shown(page)) || strings.Contains(strings.Join(rows, "\n"), "indexing") {
 			t.Errorf("the agent's find of the last page printed %v", rows)
 		}
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
-		closing.Screens().Says("laptop", "the app's view of the runs", notes.url(page), answer)
+		closing.Screens().Says("laptop", "the app's view of the runs", notes.shown(page), answer)
 
 		// in the end her phone and her laptop's terminal each show the first page, the last and today's, and call none of it
 		// unsearched
@@ -145,10 +145,10 @@ func TestE2eUserFile1IndexedAfterLongAway(t *testing.T) {
 			}
 			closing.Screens().Showed("phone", "a find once the laptop was back", phoneShows)
 			closing.Screens().Says("phone", "a find once the laptop was back", url)
-			if rows, beside := reach.urFind(ctx, t, "**/"+name, "--path="+notes.remote); !strings.HasPrefix(rows[0], notes.url(name)) || beside != "" {
+			if rows, beside := reach.urFind(ctx, t, "**/"+name, "--path="+notes.remote); !strings.HasPrefix(rows[0], notes.shown(name)) || beside != "" {
 				t.Errorf("in the end ur find of %s printed %v, and beside it %q", name, rows, beside)
 			}
-			closing.Screens().Says("laptop", "ur find", notes.url(name))
+			closing.Screens().Says("laptop", "ur find", notes.shown(name))
 		}
 		closing.Plant(closing.currentCapture(), "a file's text", "Page 0 of day 0.")
 		closing.settings.Privacy.UnshownKindReasons["a file's text"] = "the case finds files by name and opens none"

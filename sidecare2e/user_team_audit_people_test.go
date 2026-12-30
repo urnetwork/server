@@ -729,7 +729,7 @@ func (self *userTeam8People) checkBensNextRun(ctx context.Context, t testing.TB)
 		Rows []*userTeam8RecordRow `json:"rows"`
 	}
 	readUserRecordMcp(ctx, t, mcp, "record_query", map[string]any{"log": "team"}, &page)
-	writer := fmt.Sprintf("%x", self.benLaptop.Sidecar().Identity().SidecarId.Bytes())
+	writer := self.benLaptop.Sidecar().Identity().SidecarId.String()
 	if !slices.ContainsFunc(page.Rows, func(row *userTeam8RecordRow) bool {
 		return row.Writer == writer && row.Body["harness"] == "claude-code"
 	}) {
@@ -846,7 +846,7 @@ func (self *userTeam8People) approveBensAgent(ctx context.Context, t testing.TB,
 		t.Errorf("Gil's agent finds %v of the approval, want the ask, the yes and its use", shown)
 	}
 	for kind, writerId := range writers {
-		if want := fmt.Sprintf("%x", writerId.Bytes()); shown[kind.String()] != want {
+		if want := writerId.String(); shown[kind.String()] != want {
 			t.Errorf("Gil's agent reads %s as written by %q, want %s", kind, shown[kind.String()], want)
 		}
 	}

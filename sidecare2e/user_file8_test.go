@@ -113,7 +113,7 @@ func TestE2eUserFile8(t *testing.T) {
 
 		// Also: with --everywhere, every repo and folder the laptop's index covers.
 		rows, beside := reach.urFind(ctx, t, "retry", "policy", "--everywhere", "--limit=100")
-		for _, want := range []string{app.url(userFile8Policy(1)), app.url("src/retry/policy.go"), desk.cli.home + "/notes/retry-policy-draft.md"} {
+		for _, want := range []string{app.shown(userFile8Policy(1)), app.shown("src/retry/policy.go"), desk.cli.home + "/notes/retry-policy-draft.md"} {
 			if !slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, want+" — ") }) {
 				t.Errorf("ur find --everywhere left out %s of\n%s", want, strings.Join(rows, "\n"))
 			}
@@ -121,7 +121,7 @@ func TestE2eUserFile8(t *testing.T) {
 		if !strings.Contains(beside, "1 file from an untrusted writer withheld\n") || strings.Contains(strings.Join(rows, "\n"), userFile8ScrapePath) {
 			t.Errorf("ur find --everywhere said %q of the file a tainted run wrote", beside)
 		}
-		closing.Screens().Says("laptop", "ur find", app.url(userFile8Policy(1))+" — ", "1 file from an untrusted writer withheld")
+		closing.Screens().Says("laptop", "ur find", app.shown(userFile8Policy(1))+" — ", "1 file from an untrusted writer withheld")
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
@@ -171,7 +171,7 @@ func checkUserFile8Words(ctx context.Context, t testing.TB, reach *userFileReach
 	}
 	for _, line := range lines[:20] {
 		path, why, found := strings.Cut(line, " — ")
-		if !found || !strings.HasPrefix(path, app.remote+"/") || why == "" || strings.Contains(path, userFile8ScrapePath) {
+		if !found || !strings.HasPrefix(path, app.shown("")) || why == "" || strings.Contains(path, userFile8ScrapePath) {
 			t.Errorf("a find of words printed %q", line)
 		}
 	}
@@ -180,7 +180,9 @@ func checkUserFile8Words(ctx context.Context, t testing.TB, reach *userFileReach
 	}
 	// a path it printed is one the card opens
 	path, _, _ := strings.Cut(lines[0], " — ")
-	if card := userFileCard(t, reach, map[string]any{"path": path}); card.Path != path || !strings.HasPrefix(card.Preview, "Policy ") {
+	// the card names the file by its repo's address
+	address := sidecar.EvsRepoIdUrl(desk.core.Identity(), app.id) + "/" + strings.TrimPrefix(path, app.shown(""))
+	if card := userFileCard(t, reach, map[string]any{"path": path}); card.Path != address || !strings.HasPrefix(card.Preview, "Policy ") {
 		t.Errorf("the card of %s shows %q", path, card.Preview)
 	}
 
@@ -211,7 +213,7 @@ func checkUserFile8Outside(ctx context.Context, t testing.TB, reach *userFileRea
 	session := reach.openMcp(ctx, t)
 	var match *sidecar.FileFindMatch
 	awaitPassiveVaultT3(t, ctx, "evs_find to answer from Dana's history", func(step context.Context) (bool, error) {
-		match = userFoundFile(userFileEvsFind(step, t, session, map[string]any{"query": "deploy notes"}), app.url(userFile8Release))
+		match = userFoundFile(userFileEvsFind(step, t, session, map[string]any{"query": "deploy notes"}), app.shown(userFile8Release))
 		return match != nil, nil
 	})
 	if !strings.Contains(match.Why, "deploy notes") {
@@ -244,7 +246,7 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	if err != nil {
 		t.Fatalf("list the files with ripgrep: %v", err)
 	}
-	want := strings.ReplaceAll(string(listing), tree, app.remote)
+	want := strings.ReplaceAll(string(listing), tree, app.place())
 	if strings.Count(want, "\n") != len(paths)-1 {
 		t.Fatalf("ripgrep lists\n%s", want)
 	}
@@ -266,7 +268,7 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	// the control: a search of the text does read the files, from the same store
 	before = reach.evsAnswered(app)
 	output, beside, err = reach.desk.run(ctx, "rg", "-l", userFile8AtlasMarker, app.remote)
-	if read := reach.evsAnswered(app) - before; err != nil || strings.TrimSpace(output) != app.url("guides/atlas.md") || read < atlasByteCount/2 {
+	if read := reach.evsAnswered(app) - before; err != nil || strings.TrimSpace(output) != app.shown("guides/atlas.md") || read < atlasByteCount/2 {
 		t.Errorf("ur rg of the atlas printed %q and %q after %d bytes of evs: %v", output, beside, read, err)
 	}
 }

@@ -36,7 +36,7 @@ const (
 )
 
 // The header an inbox message shows its reader.
-var userBot3InboxHeader = regexp.MustCompile(`thread ([0-9a-f]+), (?:message|reply) \d+, from \S+ \(`)
+var userBot3InboxHeader = regexp.MustCompile(`thread ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}), (?:message|reply) \d+, from \S+ \(`)
 
 // A model that answers what its inbox shows it: each message from another agent gets one reply in its thread, and the
 // person's ask opens a thread with peer, whom their ask for one more writes to in it. It is the scripted model, given each
@@ -167,6 +167,7 @@ func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) e
 // reply: each gets one, wherever the same words came in before.
 func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 	const childAnswer = `Child answer {"name":"tour-timekeeper","message":"Asked."}`
+	const first, second = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3faa01", "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3faa02"
 	message := func(thread string) string {
 		return "A message in your inbox.\nthread " + thread + ", message 1, from tour-timekeeper (member_run), to tour-planner"
 	}
@@ -197,17 +198,17 @@ func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 			t.Fatalf("the talker answered %q %q, not %q %q", id, said, wantId, want)
 		}
 	}
-	hears(sidecar.InferRoleUser, "", message("aa01"))
+	hears(sidecar.InferRoleUser, "", message(first))
 	expect("talk-plan-1", "Agree the release date")
 	hears(sidecar.InferRoleTool, "talk-plan-1", "Work plan updated.")
 	hears(sidecar.InferRoleUser, "", childAnswer)
-	expect("talk-1", "aa01")
-	hears(sidecar.InferRoleTool, "talk-1", "Sent, message 2 of thread aa01")
+	expect("talk-1", first)
+	hears(sidecar.InferRoleTool, "talk-1", "Sent, message 2 of thread "+first)
 	expect("", "Asked.")
-	hears(sidecar.InferRoleUser, "", message("aa02"))
+	hears(sidecar.InferRoleUser, "", message(second))
 	hears(sidecar.InferRoleUser, "", childAnswer)
-	expect("talk-2", "aa02")
-	hears(sidecar.InferRoleTool, "talk-2", "Sent, message 4 of thread aa02")
+	expect("talk-2", second)
+	hears(sidecar.InferRoleTool, "talk-2", "Sent, message 4 of thread "+second)
 	hears(sidecar.InferRoleUser, "", childAnswer)
 	expect("", "Nothing new.")
 	if talker.sentCount() != 2 || talker.Remaining() != 0 {

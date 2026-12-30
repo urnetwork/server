@@ -562,7 +562,7 @@ func thrPrintedOf(review *sidecar.ThreadReview) []string {
 	for _, group := range review.Groups {
 		printed = append(printed, fmt.Sprintf("%s (%d)", group.Name, len(group.Rows)))
 		for _, row := range group.Rows {
-			printed = append(printed, row.Id)
+			printed = append(printed, sidecar.ToolIdTextOf(row.Id))
 		}
 	}
 	return printed

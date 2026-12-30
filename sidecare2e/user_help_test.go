@@ -135,7 +135,7 @@ func TestE2eUserHelp1(t *testing.T) {
 				t.Fatalf("Sam was shown %s.%s and the report left without it", event.Component, event.Code)
 			}
 		}
-		if after := help1Logs(ctx, t, desk.terminal, "--sent="+buildRef); help1Json(t, after) != help1Json(t, shipped) {
+		if after := help1Logs(ctx, t, desk.terminal, "--sent="+report.Written); help1Json(t, after) != help1Json(t, shipped) {
 			t.Fatalf("Sam reads %s as what went, and the workspace holds %s", help1Json(t, after), help1Json(t, shipped))
 		}
 
@@ -736,7 +736,17 @@ func queueUserHelpMcp(t testing.TB, ctx context.Context, session *mcpclient.Clie
 	if err := writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return queued.ClientRef, approvalId
+	return help1ClientRef(t, queued.ClientRef), approvalId
+}
+
+// The 32 digits of a client_ref that a tool wrote with dashes.
+func help1ClientRef(t testing.TB, written string) string {
+	t.Helper()
+	id, err := sidecar.ParseId(written)
+	if err != nil || id.String() != written {
+		t.Fatalf("support_send answered the client_ref %q: %v", written, err)
+	}
+	return sidecar.ToolIdDigits(written)
 }
 
 // Uses the stock phone card, which approves complete drafts and may deny those it cannot show whole.

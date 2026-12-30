@@ -580,11 +580,8 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	socket, err := sidecar.NewEnclaveContainerSocket(&sidecar.EnclaveContainerSocketArgs{
 		Settings: containerSettings.Socket, Local: settings.LocalSettings, Ingest: settings.Ingest, Version: sidecar.Version,
 		Container: container, Host: sidecar.NewEnclaveContainerDaemonHost(daemon, networkId), Gateway: gateway,
-		InboxGuard: func(ctx context.Context, repo, path string) bool {
-			id, err := sidecar.ParseId(repo)
-			return err != nil || ctx.Err() != nil || core.AgentsInboxRepo(id)
-		},
-		Peer: userImportRoomPeer,
+		InboxGuard: core.InboxWriteRefused,
+		Peer:       userImportRoomPeer,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the container's socket: %w", err)

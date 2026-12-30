@@ -56,7 +56,7 @@ func (self *userFlSession) runTool(t testing.TB, tool string, args map[string]an
 	if refusal != "" {
 		t.Fatalf("%s %v in %s: %s", tool, args, self.sessionId, refusal)
 	}
-	return answer
+	return answer.runDigits(t)
 }
 
 // The session's model calls a tool that must refuse it, saying each of says.

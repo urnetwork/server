@@ -34,7 +34,7 @@ import (
 
 // One evs_repos row as an agent reads it.
 type userDecRepoRow struct {
-	RepoId string `json:"repo_id"`
+	RepoId string `json:"id"`
 	Url    string `json:"url"`
 }
 

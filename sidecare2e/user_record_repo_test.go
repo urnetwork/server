@@ -71,7 +71,7 @@ type userRec4 struct {
 
 // One repo as evs_repos lists it.
 type userRec4Repo struct {
-	Id    string `json:"repo_id"`
+	Id    string `json:"id"`
 	Kind  string `json:"kind"`
 	Write bool   `json:"write"`
 	Url   string `json:"url"`

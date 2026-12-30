@@ -6,7 +6,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -188,8 +187,8 @@ func TestE2eUserBot3Asked(t *testing.T) {
 		defer closeLinterMcp()
 		var linter sidecar.AgentRegisterToolResult
 		readUserRecordMcp(ctx, t, linterMcp, sidecar.AgentToolRegister, map[string]any{"name": "linter"}, &linter)
-		linterRepoId, err := sidecar.ParseId(linter.AgentRepo)
-		if err != nil || linter.Name != "linter" {
+		linterRepoId, err := sidecar.ParseToolId(linter.AgentRepo)
+		if err != nil || linter.AgentRepo != "id:"+linterRepoId.String() || linter.Name != "linter" {
 			t.Fatalf("the external harness registered as %+v: %v", linter, err)
 		}
 		keys(linterRepoId)
@@ -295,7 +294,7 @@ func TestE2eUserBot3Asked(t *testing.T) {
 			}
 		}
 		if len(before) == 0 || !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
-			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == thread && edge.From == userBot3AskedBot && edge.To == "builder"
+			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == sidecar.ToolIdDigits(thread) && edge.From == userBot3AskedBot && edge.To == "builder"
 		}) {
 			t.Fatalf("the phone's graph does not draw the bot's thread with the builder: %s", userBot4Json(t, graph.Edges))
 		}
@@ -333,11 +332,11 @@ func TestE2eUserBot3Asked(t *testing.T) {
 // The thread a send's result, as the app shows it, says it went to.
 func userBot3SentThread(t testing.TB, result string) string {
 	t.Helper()
-	found := regexp.MustCompile(` of thread ([0-9a-f]+), to `).FindStringSubmatch(result)
+	found := regexp.MustCompile(` of thread ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}), to `).FindStringSubmatch(result)
 	if found == nil {
 		t.Fatalf("the send's result names no thread: %s", result)
 	}
-	if id, err := hex.DecodeString(found[1]); err != nil || len(id) == 0 {
+	if id, err := sidecar.ParseId(found[1]); err != nil || id == (sidecar.Id{}) {
 		t.Fatalf("the send went to thread %q", found[1])
 	}
 	return found[1]

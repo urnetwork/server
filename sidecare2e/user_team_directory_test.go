@@ -650,18 +650,18 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 		{"kind": "run", "active_only": true, "query": team6Task},
 	} {
 		var result struct {
-			Announcements []*sidecar.DirectoryStub
+			Announcements []*userTeam6Announcement
 		}
 		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: "directory_list", Arguments: arguments})
 		wire := decodeUserRecordApproval(t, reply, err, &result)
-		index := slices.IndexFunc(result.Announcements, func(item *sidecar.DirectoryStub) bool {
+		index := slices.IndexFunc(result.Announcements, func(item *userTeam6Announcement) bool {
 			return item != nil && item.AnnouncementId == announcement.String()
 		})
 		if index < 0 {
 			t.Fatal("Ben's MCP agent did not find Ana's active run")
 		}
 		item := result.Announcements[index]
-		if item.Tainted || item.RepoId != repo.String() || len(item.Untrusted) != 0 || item.UntrustedWithheld == 0 ||
+		if item.Tainted || item.Repo != "id:"+repo.String() || len(item.Untrusted) != 0 || item.UntrustedWithheld == 0 ||
 			item.Identifiers["project"] != "" || item.Identifiers["branch"] != "" ||
 			bytes.Contains(wire, []byte(team6Task)) || bytes.Contains(wire, []byte(team6RepoName)) {
 			t.Fatal("Ben's MCP run received prose or the private project location")
@@ -675,12 +675,12 @@ func checkUserTeam6RelayDiscovery(ctx context.Context, t testing.TB, session *mc
 	found := slices.ContainsFunc(groups.Groups, func(group *sidecar.SearchToolGroup) bool {
 		return group != nil && group.Active && group.AgentLabel == agent.name &&
 			slices.ContainsFunc(group.Runs, func(run *sidecar.SearchToolRun) bool {
-				return run != nil && run.RunId == sidecar.EvsKeyId(agent.runId) && run.Title == ""
+				return run != nil && run.RunId == agent.runId.String() && run.Title == ""
 			})
 	})
 	if !found || groups.Tainted || bytes.Contains(wire, []byte(team6Task)) || bytes.Contains(wire, []byte(team6RepoName)) {
 		t.Fatalf("Ben's MCP task search did not return Ana's active agent %s of run %s as a prose-free result: %.1500s", agent.name,
-			sidecar.EvsKeyId(agent.runId), wire)
+			agent.runId, wire)
 	}
 }
 

@@ -99,7 +99,7 @@ func userRestoreApproveShell(ctx context.Context, t testing.TB, world *World, la
 		}
 	}
 	if item == nil || item.Kind != sdk.SidecarApprovalKindRequest || item.Action != "restore" || item.Uses != 1 || item.Channel != "device" ||
-		!strings.Contains(item.Text, shellPath) || !strings.Contains(item.Text, preview.PreviewId) {
+		!strings.Contains(item.Text, shellPath) || !strings.Contains(item.Text, sidecar.ToolIdDigits(preview.PreviewId)) {
 		t.Fatal("the phone did not show the exact shell path and restore preview")
 	}
 	s12SdkResult(ctx, t, "approve the named shell restore", func(callback sdk.SidecarResultCallback) {
@@ -394,7 +394,7 @@ func checkUserRestoreRecord(t testing.TB, entry *sidecar.RecordReadEntry, runId,
 	header := entry.Header.Header
 	if entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || sidecar.RecordSource(header.GetSource()) != sidecar.RecordSourceObserved ||
 		!bytes.Equal(header.GetWriterSidecarId(), writerId.Bytes()) || !bytes.Equal(header.GetRunId(), runId.Bytes()) ||
-		!bytes.Equal(body.GetRestoredRunId(), runId.Bytes()) || hex.EncodeToString(body.GetPreviewId()) != previewId ||
+		!bytes.Equal(body.GetRestoredRunId(), runId.Bytes()) || hex.EncodeToString(body.GetPreviewId()) != sidecar.ToolIdDigits(previewId) ||
 		!bytes.Equal(body.GetApprovalId(), approval) || body.GetRestoredCount() != restored || body.GetConflictCount() != conflicts {
 		t.Fatal("the phone's signed restore record did not match the observed operation")
 	}

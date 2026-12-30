@@ -409,10 +409,10 @@ func (self *userFile10Model) findAll(ctx context.Context, t testing.TB, reach *u
 		return long
 	}
 	for _, file := range userFile10History {
-		self.find(ctx, t, reach, harnessbench.FindDescription, "Where is "+file.described+"?", word(file.described, file.short), harbour.url(file.path))
+		self.find(ctx, t, reach, harnessbench.FindDescription, "Where is "+file.described+"?", word(file.described, file.short), harbour.shown(file.path))
 	}
 	for _, file := range userFile10Names {
-		self.find(ctx, t, reach, harnessbench.FindName, "Look up "+file.words+" for me.", word(file.words, file.short), harbour.url(file.path))
+		self.find(ctx, t, reach, harnessbench.FindName, "Look up "+file.words+" for me.", word(file.words, file.short), harbour.shown(file.path))
 	}
 
 	// its own workspace: files moved since they were written, files an ignore file names, and files it makes as it goes

@@ -558,7 +558,7 @@ func checkUserRecordGitTools(ctx context.Context, t testing.TB, session *mcpclie
 	}
 	var listed struct {
 		Repos []struct {
-			Id    string `json:"repo_id"`
+			Id    string `json:"id"`
 			Write bool   `json:"write"`
 		}
 	}
@@ -617,7 +617,8 @@ func readUserRecordGitFile(ctx context.Context, t testing.TB, session *mcpclient
 		Version       uint64
 	}
 	readUserRecordMcp(ctx, t, session, "evs_read", map[string]any{"repo": repoId.String(), "path": path}, &read)
-	if read.Path != path || read.Content != content || read.Version != version {
+	// the repo has no name, so its id stands for one
+	if read.Path != "/evs/id:"+repoId.String()+"/"+path || read.Content != content || read.Version != version {
 		t.Fatal("MCP returned different file-mode content or version")
 	}
 }

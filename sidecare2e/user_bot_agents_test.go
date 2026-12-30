@@ -106,8 +106,10 @@ func testUserBotAgents(t *testing.T, executable string, run *userBot3Qualificati
 		defer closeReviewMcp()
 		var second sidecar.AgentRegisterToolResult
 		readUserRecordMcp(ctx, t, reviewMcp, sidecar.AgentToolRegister, map[string]any{"name": "builder"}, &second)
-		secondRepoId, err := sidecar.ParseId(second.AgentRepo)
-		if err != nil || second.Name != "builder-2" || secondRepoId == first.InboxRepoId || second.AgentsRepo != hex.EncodeToString(me.AgentsRepoId[:]) {
+		// a tool names a repo that has no name by its id
+		secondRepoId, err := sidecar.ParseToolId(second.AgentRepo)
+		if err != nil || second.AgentRepo != "id:"+secondRepoId.String() || second.Name != "builder-2" || secondRepoId == first.InboxRepoId ||
+			second.AgentsRepo != "id:"+me.AgentsRepoId.String() {
 			t.Fatalf("the duplicate name did not receive a separate inbox: %+v, %v", second, err)
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, secondRepoId)
@@ -179,7 +181,7 @@ func testUserBotAgents(t *testing.T, executable string, run *userBot3Qualificati
 		parserRun := runUserBot3RecordedTurn(ctx, t, builderHost.Sidecar(), string(first.Name), vaultId,
 			"Tell Dana the parser test result and save it in the record.", "I answered Dana and recorded the parser result.", []userBotFileStep{
 				{id: callId, name: sidecar.AgentToolSend, args: map[string]any{"thread": opened.Thread, "to": "me", "body": report},
-					result: " 2 of thread " + opened.Thread + ", to me."},
+					result: " 2 of thread " + sidecar.ToolIdTextOf(opened.Thread) + ", to me."},
 				userBot3NoteStep(report, ""),
 			})
 		replyId := sidecar.AgentMessageIdForCall(parserRun.runId, callId).String()
@@ -211,9 +213,14 @@ func testUserBotAgents(t *testing.T, executable string, run *userBot3Qualificati
 			body := fmt.Sprintf("Review follow-up %d", i+1)
 			var sent sidecar.AgentSendToolResult
 			readUserRecordMcp(ctx, t, reviewMcp, sidecar.AgentToolSend, map[string]any{"to": "builder", "body": body}, &sent)
+			// the tool writes the message's id with dashes, and the host names it by its 32 digits
+			if id, err := sidecar.ParseId(sent.Id); err != nil || id.String() != sent.Id {
+				t.Fatalf("the reviewer's follow-up is named %q: %v", sent.Id, err)
+			}
+			messageId := sidecar.ToolIdDigits(sent.Id)
 			deliveries, refusals := readUserBotAgentDeliveries(ctx, t, builder, first.Name, builderLimiter)
 			if i < 2 {
-				checkUserBotAgentDelivery(t, deliveries, first.Name, sent.Id, body, reviewerId, sidecar.AgentMessageTrustUntrusted)
+				checkUserBotAgentDelivery(t, deliveries, first.Name, messageId, body, reviewerId, sidecar.AgentMessageTrustUntrusted)
 				if len(refusals) != 0 {
 					t.Fatal("the reviewer's wake limit was reached early")
 				}
@@ -221,7 +228,7 @@ func testUserBotAgents(t *testing.T, executable string, run *userBot3Qualificati
 				if len(deliveries) != 0 || !slices.Contains(refusals, sidecar.AgentWakeRefusalSender) {
 					t.Fatal("the third reviewer follow-up bypassed the per-sender wake limit")
 				}
-				limitedId = sent.Id
+				limitedId = messageId
 			}
 		}
 		untaken, err := builder.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: first.Name})
@@ -566,7 +573,7 @@ func runUserBot3RecordedTurn(ctx context.Context, t testing.TB, core *sidecar.Si
 		t.Fatalf("%s did not receive a structured record note result: %v", name, err)
 	}
 	noteId, err := sidecar.ParseId(written.Data.Entry)
-	if err != nil || noteId == (sidecar.Id{}) || written.Data.Log != hex.EncodeToString(vaultId[:]) {
+	if err != nil || noteId == (sidecar.Id{}) || written.Data.Log != vaultId.String() {
 		t.Fatalf("%s did not receive a sealed note in Dana's vault: %v", name, err)
 	}
 	run := userBot3RecordedRun{runId: agent.Run().Id(), agentId: agent.Id(), writerId: core.Identity().SidecarId,
@@ -600,6 +607,7 @@ func checkUserBot3Review(ctx context.Context, t testing.TB, desktop, reviewer *s
 	vaultId sidecar.Id, parserRun userBot3RecordedRun, report string) {
 	t.Helper()
 	const review = "I reviewed the parser retry result and recommend keeping its regression test."
+	// the record tool writes an id with dashes, and a note's link holds its 32 digits
 	parserRunHex := hex.EncodeToString(parserRun.runId[:])
 	parserNoteHex := hex.EncodeToString(parserRun.noteId[:])
 	target := "entry:" + parserNoteHex
@@ -627,7 +635,7 @@ func checkUserBot3Review(ctx context.Context, t testing.TB, desktop, reviewer *s
 		t.Fatalf("the reviewer did not receive exactly the parser's result: %v", err)
 	}
 	row := queried.Data.Rows[0]
-	if row.Entry != parserNoteHex || row.Run != parserRunHex || row.Writer != hex.EncodeToString(parserRun.writerId[:]) ||
+	if row.Entry != parserRun.noteId.String() || row.Run != parserRun.runId.String() || row.Writer != parserRun.writerId.String() ||
 		row.Kind != "note" || row.Stub || row.Body.Text != report || reviewRun.runId == parserRun.runId || reviewRun.writerId == parserRun.writerId {
 		t.Fatal("the reviewer did not receive the full result of the other agent's run")
 	}

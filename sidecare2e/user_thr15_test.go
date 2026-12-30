@@ -421,7 +421,7 @@ func TestE2eUserThr15(t *testing.T) {
 		if tip == "" || repo.tip("main") != start {
 			t.Fatalf("after the first night the branch is at %q and main at %s, which was %s", tip, repo.tip("main"), start)
 		}
-		if shown := desk.ur(ctx, t, "threads"); !strings.Contains(shown, "Program "+strings.ReplaceAll(finishes.id.String(), "-", "")+" · "+repo.remote+" (1)") || !strings.Contains(shown, filed.Id) {
+		if shown := desk.ur(ctx, t, "threads"); !strings.Contains(shown, "Program "+strings.ReplaceAll(finishes.id.String(), "-", "")+" · "+repo.remote+" (1)") || !strings.Contains(shown, sidecar.ToolIdTextOf(filed.Id)) {
 			t.Errorf("ur threads does not group the branch under its program:\n%s", shown)
 		}
 		changed.run(ctx, t, night(0, 10), known, "Tonight's index is on its branch.", changed.notes(t, repo)...)

@@ -302,7 +302,7 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 // The oracle's answer over this journey's work tree.
 func (self *userFind3Journey) ripgrep(ctx context.Context, t testing.TB, args ...string) string {
 	t.Helper()
-	return userFindRipgrep(ctx, t, self.dir, self.core.url, args...)
+	return self.core.ripgrep(ctx, t, self.dir, args...)
 }
 
 // The searches of the case, each flag of `ur rg` in one at least.
@@ -521,7 +521,7 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 		command := exec.CommandContext(ctx, "grep", slices.Concat([]string{"-H", "-I", "--color=never"}, flags, strings.Fields(string(files)))...)
 		command.Env = append(command.Environ(), "LC_ALL=C.UTF-8")
 		output, err := command.Output()
-		text := strings.ReplaceAll(string(output), self.dir, self.core.url)
+		text := strings.ReplaceAll(string(output), self.dir, self.core.shown())
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return text + userFindNoMatch
@@ -553,7 +553,7 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 // calls each possible.
 func (self *userFind3Journey) searchRegexUnread(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.checkRegex(t, "the search of a phone that read nothing", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "possible")
+	self.checkRegex(t, "the search of a phone that read nothing", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, self.core.shown()+"/", "possible")
 }
 
 // The same search once each device has read the files that match: it confirms every one, in an agent's hands and in the
@@ -564,8 +564,8 @@ func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	for _, agent := range []*userFindAgent{self.desk, self.phone} {
 		self.compare(ctx, t, agent, sidecar.HarnessToolRg, [][]string{{"-n", "--no-ignore", "parse_third"}}, func(args []string) string { return self.ripgrep(ctx, t, args...) })
 	}
-	self.checkRegex(t, "the laptop's search", self.core.searched(t, self.desk.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
-	self.checkRegex(t, "the phone's search", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
+	self.checkRegex(t, "the laptop's search", self.core.searched(t, self.desk.ask(ctx, t, self.regexCall())[0]).result, self.core.shown()+"/", "confirmed")
+	self.checkRegex(t, "the phone's search", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, self.core.shown()+"/", "confirmed")
 	// the terminal's sidecar is a device of its own: it confirms what it has read itself, and its index follows the head
 	// that this read shows it
 	read := []string{"-n", "--no-ignore", userFindFnPattern}
@@ -584,7 +584,7 @@ func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	}); err != nil {
 		t.Fatalf("ur search --regex: %v", err)
 	}
-	self.checkRegex(t, "ur search --regex", printed, "confirmed")
+	self.checkRegex(t, "ur search --regex", printed, "", "confirmed")
 }
 
 // A search by a regular expression, as an agent calls it.
@@ -594,8 +594,9 @@ func (self *userFind3Journey) regexCall() *userFindCall {
 	return call
 }
 
-// The result holds every document the pattern matches, each as match says, and confirms no other.
-func (self *userFind3Journey) checkRegex(t testing.TB, what string, result *sidecar.SearchToolResult, match string) {
+// The result holds every document the pattern matches, each as match says, and confirms no other. Each hit's path begins
+// with prefix, which names the repo in a tool's answer and is empty in that of `ur search`.
+func (self *userFind3Journey) checkRegex(t testing.TB, what string, result *sidecar.SearchToolResult, prefix, match string) {
 	t.Helper()
 	pattern := regexp.MustCompile(userFindFnPattern)
 	matching := []string{}
@@ -609,7 +610,11 @@ func (self *userFind3Journey) checkRegex(t testing.TB, what string, result *side
 	slices.Sort(matching)
 	listed := []string{}
 	for _, hit := range result.Hits {
-		path, _ := hit.Open.Arguments["path"].(string)
+		opened, _ := hit.Open.Arguments["path"].(string)
+		path, ok := strings.CutPrefix(opened, prefix)
+		if !ok {
+			t.Errorf("%s opens a hit at %q", what, opened)
+		}
 		listed = append(listed, path)
 		matches := slices.Contains(matching, path)
 		if hit.Match == "confirmed" && !matches {
@@ -727,7 +732,7 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 		t.Fatal("a search that withheld the file tainted its run")
 	}
 	included := self.phone.ask(ctx, t, userFindRg(append([]string{"--ur-untrusted=include"}, append(slices.Clone(args), self.core.url)...)...))[0].text
-	line := self.core.url + "/" + userFindTaintedPath + ":1:" + strings.TrimSuffix(body, "\n")
+	line := self.core.shown() + "/" + userFindTaintedPath + ":1:" + strings.TrimSuffix(body, "\n")
 	begin, at := strings.Index(included, sidecar.HarnessUntrustedBegin), strings.Index(included, line)
 	if !run.Tainted() || !strings.HasPrefix(included, clean) || begin < len(clean) || at < begin {
 		t.Fatalf("with the tainted file included rg printed %q, its run tainted %t", included, run.Tainted())

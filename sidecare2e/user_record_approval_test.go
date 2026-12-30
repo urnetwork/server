@@ -1046,7 +1046,7 @@ func userRecordApprovalStatus(ctx context.Context, t testing.TB, session *mcpcli
 	reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: "approval_status", Arguments: args})
 	body := decodeUserRecordApproval(t, reply, err, &view)
 	if len(view.Rows) != 1 || !view.Rows[0].Ledger || view.Rows[0].State != state || view.Rows[0].Used != used ||
-		view.Rows[0].ApprovalId != sidecar.EvsKeyId(request.ApprovalId()) || view.Rows[0].ActionId != hex.EncodeToString(request.Request.GetActionId()) {
+		view.Rows[0].ApprovalId != request.ApprovalId().String() || view.Rows[0].ActionId != hex.EncodeToString(request.Request.GetActionId()) {
 		t.Fatalf("the harness saw different approval identifiers, state or use count for %s", state)
 	}
 	for _, private := range append([]string{draft.Subject, draft.Text}, draft.To...) {

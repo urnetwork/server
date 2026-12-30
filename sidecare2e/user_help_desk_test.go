@@ -326,11 +326,14 @@ func (self *help1Item) lines() []string {
 
 // What support_send answered an agent.
 type help1Sent struct {
-	Outcome    string                      `json:"outcome"`
-	ClientRef  string                      `json:"client_ref"`
-	ApprovalId string                      `json:"approval_id"`
-	Entry      string                      `json:"entry"`
-	Manifest   *sidecar.SupportLogManifest `json:"manifest"`
+	Outcome string `json:"outcome"`
+	// the 32 digits that the workspace, the record and the apps name the message by
+	ClientRef string `json:"client_ref"`
+	// ClientRef as the tool wrote it
+	Written    string                       `json:"-"`
+	ApprovalId string                       `json:"approval_id"`
+	Entry      string                       `json:"entry"`
+	Manifest   *sidecar.SupportToolManifest `json:"manifest"`
 }
 
 // support_send's answer in a tool result's text.
@@ -340,6 +343,7 @@ func help1SentOf(t testing.TB, text string) *help1Sent {
 	if err := json.NewDecoder(strings.NewReader(text)).Decode(sent); err != nil || sent.ClientRef == "" {
 		t.Fatalf("support_send answered %q: %v", text, err)
 	}
+	sent.Written, sent.ClientRef = sent.ClientRef, help1ClientRef(t, sent.ClientRef)
 	return sent
 }
 
@@ -582,6 +586,7 @@ func help1McpSend(ctx context.Context, t testing.TB, session *mcpclient.ClientSe
 	t.Helper()
 	sent := &help1Sent{}
 	decodeUserHelpMcp(t, callUserHelpMcp(t, ctx, session, "support_send", args), sent)
+	sent.Written, sent.ClientRef = sent.ClientRef, help1ClientRef(t, sent.ClientRef)
 	return sent
 }
 

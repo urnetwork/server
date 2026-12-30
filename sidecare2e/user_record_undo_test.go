@@ -97,7 +97,8 @@ type userRec3Restore struct {
 // The restore as the close counts it, its paths in the order of the preview.
 func (self *userRec3Restore) key() string {
 	plain := strings.ReplaceAll(self.approvalId, "-", "")
-	return fmt.Sprintf("%s of %s on %q: %d put back, %d left", self.previewId, strings.ReplaceAll(self.runId, "-", ""), plain, len(self.restored), len(self.left))
+	return fmt.Sprintf("%s of %s on %q: %d put back, %d left", sidecar.ToolIdDigits(self.previewId), strings.ReplaceAll(self.runId, "-", ""), plain,
+		len(self.restored), len(self.left))
 }
 
 // What run_restore answers.
@@ -403,7 +404,7 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 	self.shellFiles(t, true)
 	self.checkSpent(ctx, t, session, approvalId, "device")
 	self.holds(t, "after the command's paths went back", self.folder, after)
-	self.closing.Screens().Says("phone", "approval", append([]string{seen.PreviewId}, shell...)...)
+	self.closing.Screens().Says("phone", "approval", append([]string{sidecar.ToolIdDigits(seen.PreviewId)}, shell...)...)
 	// Dana opens the agent's version of the file she moved, which no restore touched
 	opened, err := os.ReadFile(filepath.Join(self.folder, userRec3Aside))
 	if err != nil {
@@ -441,7 +442,8 @@ func (self *userRec3) shellFiles(t testing.TB, restored bool) {
 
 // The card of a restore on the phone: the preview it is of, and each path of a command's it names.
 func userRec3Card(previewId string, paths ...string) *casePersonCard {
-	return &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "restore", Reads: append([]string{previewId}, paths...)}
+	// the card shows the preview's 32 digits, where run_restore answers it with dashes
+	return &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "restore", Reads: append([]string{sidecar.ToolIdDigits(previewId)}, paths...)}
 }
 
 // The harness asks for a restore that waits for Dana, twice, on one request. Answers its id.
@@ -506,7 +508,7 @@ func (self *userRec3) undoTainted(ctx context.Context, t testing.TB) string {
 	self.checkSpent(ctx, t, session, approvalId, "device")
 	self.before[kept] = now[kept]
 	self.holds(t, "after Dana approved one of them", self.folder, self.before)
-	self.closing.Screens().Says("phone", "approval", both.PreviewId, one.PreviewId)
+	self.closing.Screens().Says("phone", "approval", sidecar.ToolIdDigits(both.PreviewId), sidecar.ToolIdDigits(one.PreviewId))
 	self.tidy(t, self.folder)
 	session.finish(t)
 	session.show(t, self.closing, asked, text)
@@ -689,10 +691,10 @@ func (self *userRec3) recorded(t testing.TB, run *userRecRun, sessionId string) 
 			continue
 		}
 		for _, path := range restore.restored {
-			want = append(want, fmt.Sprintf("%s: %s restored", restore.previewId, path))
+			want = append(want, fmt.Sprintf("%s: %s restored", sidecar.ToolIdDigits(restore.previewId), path))
 		}
 		for path, reason := range restore.left {
-			want = append(want, fmt.Sprintf("%s: %s %s", restore.previewId, path, reason))
+			want = append(want, fmt.Sprintf("%s: %s %s", sidecar.ToolIdDigits(restore.previewId), path, reason))
 		}
 	}
 	slices.Sort(found)

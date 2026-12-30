@@ -369,7 +369,7 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 	if len(shown.Rows) != 1 || shown.Stale {
 		t.Fatalf("the agent reads %d rows of Ben's vault, stale %t", len(shown.Rows), shown.Stale)
 	}
-	if row := shown.Rows[0]; row.EntryId != sidecar.EvsKeyId(self.benRun.entryId) || row.Stub || row.Body.Title != self.benRun.text {
+	if row := shown.Rows[0]; row.EntryId != self.benRun.entryId.String() || row.Stub || row.Body.Title != self.benRun.text {
 		t.Fatalf("the agent reads %+v", row)
 	}
 	if _, taken, early := self.front.counts(); taken == 0 || early != 0 {

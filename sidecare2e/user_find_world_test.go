@@ -319,7 +319,7 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 		if shown != nil {
 			showUserFind(phone.device, "its agent's work", shown.text)
 			text, _ := userFindRgText(shown)
-			if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, self.url+"/") {
+			if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, self.shown()+"/") {
 				t.Fatalf("the offline phone's rg over %s answered %q", self.url, shown.text)
 			}
 		}
@@ -331,7 +331,7 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 	if text != older {
 		t.Fatalf("the offline phone's rg printed %q, wanted its last head's %q", text, older)
 	}
-	if len(notices) != 1 || !strings.HasPrefix(notices[0], "[sidecar] searched "+self.url+" as of ") || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "[sidecar] searched "+self.shown()+" as of ") || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
 		t.Fatalf("the offline phone does not say how old its answer is: %q", notices)
 	}
 }
@@ -888,7 +888,7 @@ func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, 
 func (self *userFindRepo) missed(ctx context.Context, agent *userFindAgent, text string, want string) string {
 	words := []string{}
 	for _, path := range slices.Sorted(maps.Keys(self.files)) {
-		if name := self.url + "/" + path; !strings.Contains(want, name) || strings.Contains(text, name) {
+		if name := self.shown() + "/" + path; !strings.Contains(want, name) || strings.Contains(text, name) {
 			continue
 		}
 		info, err := agent.core.EvsClient().Repo(self.id).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, NoWait: true, Provenance: true}, io.Discard)
@@ -933,7 +933,7 @@ func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *use
 	kept := []string{}
 	for index, args := range searches {
 		text, notices := userFindRgText(shown[len(writes)+index])
-		if want := userFindRipgrep(ctx, t, dir, self.url, args...); text != want {
+		if want := self.ripgrep(ctx, t, dir, args...); text != want {
 			t.Fatalf("rg %q on the %s printed\n%s\nand said %q; ripgrep over the repo's head printed\n%s\n%s", args, agent.name, text, notices, want,
 				self.missed(ctx, agent, text, want))
 		}
@@ -955,6 +955,20 @@ func (self *userFindRepo) searchCall(query string) *userFindCall {
 	return &userFindCall{name: sidecar.HarnessToolSearch, args: map[string]any{"query": query, "repos": []string{self.id.String()}}}
 }
 
+// How a tool's and ur's answers name the repo, which has no name, so its id stands for one.
+func (self *userFindRepo) shown() string { return "/evs/id:" + self.id.String() }
+
+// What ripgrep prints over dir, as `ur rg` over the repo prints it: an argument takes the repo's address, and the answer
+// names the repo.
+func (self *userFindRepo) ripgrep(ctx context.Context, t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	shown := []string{}
+	for _, arg := range args {
+		shown = append(shown, strings.ReplaceAll(arg, self.url, self.shown()))
+	}
+	return userFindRipgrep(ctx, t, dir, self.shown(), shown...)
+}
+
 // Reads a search's answer, each hit by the file it opens and its line.
 func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSearched {
 	t.Helper()
@@ -966,13 +980,18 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 	for _, hit := range answer.Data.Hits {
 		path := ""
 		if hit.Open != nil {
-			path, _ = hit.Open.Arguments["path"].(string)
+			opened, _ := hit.Open.Arguments["path"].(string)
+			inside, ok := strings.CutPrefix(opened, self.shown()+"/")
+			if !ok {
+				t.Fatalf("a hit of the repo opens %q: %s", opened, call.text)
+			}
+			path = inside
 		}
 		searched.paths = append(searched.paths, path)
 	}
 	covered, counted := false, false
 	for _, row := range answer.Data.Coverage {
-		if row.RepoId == self.id.String() && row.State == "searched" {
+		if row.Repo == "id:"+self.id.String() && row.State == "searched" {
 			covered = true
 			if row.Uncovered != nil {
 				counted = true

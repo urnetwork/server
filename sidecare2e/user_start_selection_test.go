@@ -1414,14 +1414,14 @@ func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, na
 			logUserStartSelectionHang(t, native)
 			t.Fatalf("search the project's network through the daemon control socket: %v", err)
 		}
-		self.checkResult(t, &result, count)
+		self.checkResult(t, &result, count, false)
 		var agentResult sidecar.SearchToolResult
 		refusal, err := callUserStartSelectionMcp(ctx, native, cwd, "search", args, &agentResult)
 		if err != nil {
 			t.Fatalf("search through the stock MCP relay: %v", err)
 		}
 		if refusal == nil {
-			self.checkResult(t, &agentResult, count)
+			self.checkResult(t, &agentResult, count, true)
 			t.Logf("the MCP relay returned %d hits and index coverage in %s", count, self.networkId)
 			continue
 		}
@@ -1448,16 +1448,28 @@ func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, na
 	}
 }
 
-// A positive and a negative both require coverage of the expected signed ref.
-func (self userStartSelectionSearch) checkResult(t testing.TB, result *sidecar.SearchToolResult, count int) {
+// A positive and a negative both require coverage of the expected signed ref. isTool is a tool's answer, which names a
+// repo and a ref where the daemon's gives their ids, and a file by its path under the repo's name.
+func (self userStartSelectionSearch) checkResult(t testing.TB, result *sidecar.SearchToolResult, count int, isTool bool) {
 	t.Helper()
+	repo, otherRepo, path := self.repoId.String(), self.otherRepoId.String(), self.path
+	if isTool {
+		repo, otherRepo = "id:"+repo, "id:"+otherRepo
+		path = "/evs/" + repo + "/" + self.path
+	}
+	repoOf := func(repoId, name string) string {
+		if isTool {
+			return name
+		}
+		return repoId
+	}
 	covered := false
 	var ownCoverage []sidecar.SearchToolCoverage
 	for _, row := range result.Coverage {
-		if row.RepoId == self.otherRepoId.String() || (row.Network != "" && row.Network != self.networkId.String()) {
+		if repoOf(row.RepoId, row.Repo) == otherRepo || (row.Network != "" && row.Network != self.networkId.String()) {
 			t.Fatal("search coverage named the other network or its repo")
 		}
-		if row.RepoId == self.repoId.String() {
+		if repoOf(row.RepoId, row.Repo) == repo {
 			ownCoverage = append(ownCoverage, *row)
 			// The first write proves contiguous coverage. Edits can replace
 			// the earlier slot and are proven by the current hit's version.
@@ -1472,8 +1484,12 @@ func (self userStartSelectionSearch) checkResult(t testing.TB, result *sidecar.S
 		return
 	}
 	hit := result.Hits[0]
-	if hit.Network != self.networkId.String() || hit.RepoId != self.repoId.String() || hit.Ref != self.refId.String() || hit.Source != "index" ||
-		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.path || hit.Version != self.write.PathVersion {
+	ref := hit.Ref
+	if isTool {
+		ref = hit.RefId
+	}
+	if hit.Network != self.networkId.String() || repoOf(hit.RepoId, hit.Repo) != repo || ref != self.refId.String() || hit.Source != "index" ||
+		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != path || hit.Version != self.write.PathVersion {
 		t.Fatal("the index result did not open the selected network's exact signed file version")
 	}
 }
@@ -1667,7 +1683,7 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	t.Helper()
 	var listing struct {
 		Repos []struct {
-			RepoId string `json:"repo_id"`
+			RepoId string `json:"id"`
 		}
 	}
 	refusal, err := callUserStartSelectionMcp(ctx, native, cwd, "evs_repos", map[string]any{}, &listing)
@@ -1693,7 +1709,7 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	}
 	var trust mcp.McpTrust
 	refusal, err = callUserStartSelectionMcpResult(ctx, native, cwd, "evs_read", map[string]any{"repo": repoId.String(), "path": path}, &read, &trust)
-	if err != nil || refusal != nil || read.Path != path || read.Content != content || read.Version != write.PathVersion ||
+	if err != nil || refusal != nil || read.Path != "/evs/id:"+repoId.String()+"/"+path || read.Content != content || read.Version != write.PathVersion ||
 		read.CommitVersion != write.Version || read.SignerId != signerId.String() {
 		t.Fatalf("the selected project's file did not have the expected signed version: %v (%+v)", err, refusal)
 	}

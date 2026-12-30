@@ -331,7 +331,7 @@ func (self *userStore4Laptops) previewEverywhere(ctx context.Context, t testing.
 // The two figures of `ur history drop`'s dry run: what frees now, and what is too young to.
 var userStore4Frees = regexp.MustCompile(`(?s)frees (\d+) bytes;.*, (\d+) bytes are too young to delete yet;`)
 
-var userStore4Dropped = regexp.MustCompile(`drop ([0-9a-f]{32}) at ref version \d+, pending until `)
+var userStore4Dropped = regexp.MustCompile(`drop ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) at ref version \d+, pending until `)
 
 // `ur history drop` at Ana's terminal, which reads the path she types, and the word now for a drop with no window.
 func (self *userStore4Laptops) drop(ctx context.Context, t testing.TB, path string, options ...string) string {
@@ -414,11 +414,11 @@ func (self *userStore4Laptops) cancelInTime(ctx context.Context, t testing.TB) {
 	} else {
 		self.closing.Screens().Showed(self.onCleos.Name, "refused cancel", words)
 	}
-	idBytes, err := hex.DecodeString(self.cancelled)
+	cancelledId, err := sidecar.ParseId(self.cancelled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dropId, err := sdk.IdFromBytes(idBytes)
+	dropId, err := sdk.IdFromBytes(cancelledId.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}

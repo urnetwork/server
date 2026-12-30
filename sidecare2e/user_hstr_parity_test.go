@@ -264,7 +264,7 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 		{line: "ur agents summary <text>", tier: write, first: []*hstr17Step{registers},
 			hstr17Step: &hstr17Step{command: "agents summary 'Counted forty.'", name: "agent_summary", args: map[string]any{"text": "Counted forty."}}},
 		{line: "ur agents close <thread>", tier: write, first: []*hstr17Step{registers, {name: "agent_send", args: map[string]any{"to": "me", "body": "Forty lanterns."}}},
-			finds:      map[string]*regexp.Regexp{"thread": regexp.MustCompile(`of thread ([0-9a-f]{32})`)},
+			finds:      map[string]*regexp.Regexp{"thread": regexp.MustCompile(`of thread ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)},
 			hstr17Step: &hstr17Step{command: "agents close {thread}", name: "agent_close", args: map[string]any{"thread": "{thread}"}}},
 		{line: "ur agents wait <agent>", tier: read, first: []*hstr17Step{child("Count the lanterns for")},
 			hstr17Step: &hstr17Step{command: "agents wait {own}-helper", name: "agent_wait", args: map[string]any{"agent": "{own}-helper"}}},
