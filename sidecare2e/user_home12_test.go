@@ -87,10 +87,19 @@ func startUserHome12App(ctx context.Context, t testing.TB, world *World, home st
 		t.Fatal(err)
 	}
 	self.device, self.tun = device, tun
-	self.stop = device.AddReceivePacketCallback(func(_ connect.TransferPath, _ protocol.ProvideMode, _ *connect.IpPath, packet []byte) {
+	// a stack that isn't the system's has an address of its own, whose packets the VPN drops until it knows it
+	unmap, err := device.MapTunnelNatAddresses(tun.LocalAddresses())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreceive := device.AddReceivePacketCallback(func(_ connect.TransferPath, _ protocol.ProvideMode, _ *connect.IpPath, packet []byte) {
 		// a packet that the stack has no room for is lost, as on any link
 		tun.Write(packet)
 	})
+	self.stop = func() {
+		unreceive()
+		unmap()
+	}
 	self.pumps.Go(func() {
 		for {
 			packets := make([][]byte, 64)
