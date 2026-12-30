@@ -850,16 +850,28 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	return self
 }
 
-// Puts service's line in policy, with what it asks of the machines' GPUs. A line that is not Chutes' may not name a driver
-// with a known hole as its lowest (owner decision 1703).
+// Puts service's line in policy, with what it asks of the machines' GPUs.
 func (self *userTeeWorld) applySeller(policy *sidecar.ComputePolicy, service *computetest.FakeTeeService) {
 	service.ApplyPolicy(policy)
-	for _, profile := range policy.Provider(service.Slug()).Profiles {
+	self.fillGpuFloors(policy.Provider(service.Slug()))
+}
+
+// service's line as the next policy may hold it, with what it asks of the machines' GPUs.
+func (self *userTeeWorld) sellerLine(service *computetest.FakeTeeService) *sidecar.ComputePolicyProvider {
+	line := service.PolicyProvider()
+	self.fillGpuFloors(line)
+	return line
+}
+
+// Says of each machine of line with GPUs what a device holds them to. A line that is not Chutes' may not name a driver with
+// a known hole as its lowest (owner decision 1703).
+func (self *userTeeWorld) fillGpuFloors(line *sidecar.ComputePolicyProvider) {
+	for _, profile := range line.Profiles {
 		if profile.GpuCount == 0 {
 			continue
 		}
 		self.seller.evidence.GpuFloor(profile)
-		if service.Slug() != userTeeSlug && profile.GpuDriverMin == userTeeGpuDriver {
+		if line.Id != userTeeSlug && profile.GpuDriverMin == userTeeGpuDriver {
 			profile.GpuDriverMin = computetest.DefaultFakeTeeEvidenceSettings().GpuDriverVersion
 		}
 	}
