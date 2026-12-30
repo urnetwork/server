@@ -186,8 +186,8 @@ func (self *userPlanWorld) turnUserDec10Plan(t testing.TB, ctx context.Context, 
 	})
 }
 
-// Dana's agent has read a service under limited use, so its words may reach no company: her plan is refused by name,
-// and she carries on with the model on her phone.
+// Dana's agent has read a Google calendar, and what it read never goes to a plan (owner decision 1702): hers is refused by
+// name, the app says why and what works instead, and she carries on with the model on her phone.
 func requireUserDec10LocalOffer(t testing.TB, ctx context.Context, plans *userPlanWorld, app *sdk.Sidecar, phone *userPlanDevice) {
 	t.Helper()
 	chat := newUserPlanChat(t, ctx, app, phone, "calendar-chat", userPlanChatGptModel)
@@ -234,7 +234,8 @@ func requireUserDec10LocalOffer(t testing.TB, ctx context.Context, plans *userPl
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
 			question = event.UiRequest()
 			if question == nil || question.Method != sidecar.HarnessUiSelect || !strings.Contains(question.Title, userPlanChatGptModel) ||
-				!strings.Contains(question.Title, string(sidecar.InferErrorServiceModel)) || !strings.Contains(question.Message, "use a local model") ||
+				!strings.Contains(question.Title, string(sidecar.InferErrorServiceModel)) || !strings.Contains(question.Message, "this session read a Google calendar") ||
+				!strings.Contains(question.Message, "Use a model on this device") ||
 				!slices.Contains(question.Options, sidecar.HarnessFailureLocal) {
 				t.Fatalf("the app asked %s", userPlanQuestion(event))
 			}
