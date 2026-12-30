@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -44,7 +45,9 @@ type userSpamModel struct {
 }
 
 // The engine of a desktop that has manifest's models whole and runs them in this test binary, started as
-// TestUserSpamModelFixture. It changes manifest: this platform's engine is a file of the fixture's.
+// TestUserSpamModelFixture. It changes manifest: this platform's engine and every model's file are the fixture's own,
+// pinned as they are, since the helper loads no file that its release pins otherwise. So the device's router has to go by
+// manifest as this leaves it.
 func newUserSpamModel(t testing.TB, manifest *sidecar.InferManifest) *userSpamModel {
 	t.Helper()
 	helper, err := os.Executable()
@@ -65,17 +68,22 @@ func newUserSpamModel(t testing.TB, manifest *sidecar.InferManifest) *userSpamMo
 			t.Fatal(err)
 		}
 	}
+	digestOf := func(content string) string {
+		digest := sha256.Sum256([]byte(content))
+		return hex.EncodeToString(digest[:])
+	}
 	const library, libraryBytes = "lib-spam-fixture.so", "synthetic engine library"
 	write(engineDirectory, library, libraryBytes)
-	digest := sha256.Sum256([]byte(libraryBytes))
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	manifest.Engines = append(slices.DeleteFunc(manifest.Engines, func(engine *sidecar.InferManifestEngine) bool { return engine.Platform == platform }),
 		&sidecar.InferManifestEngine{Platform: platform, Version: "v0.19.1", Libraries: []*sidecar.InferManifestFile{{
-			Name: library, Url: "https://models.example/computetest/" + library, ByteCount: int64(len(libraryBytes)), Sha256: hex.EncodeToString(digest[:]),
+			Name: library, Url: "https://models.example/computetest/" + library, ByteCount: int64(len(libraryBytes)), Sha256: digestOf(libraryBytes),
 		}}})
 	for _, model := range manifest.Models {
 		for _, file := range model.Files {
-			write(self.modelDirectory, file.Name, "synthetic model bytes")
+			content := "synthetic model bytes of " + file.Name
+			write(self.modelDirectory, file.Name, content)
+			file.ByteCount, file.Sha256 = int64(len(content)), digestOf(content)
 		}
 	}
 	self.InferEngineProcess, err = sidecar.NewInferEngineProcess(&sidecar.InferEngineProcessArgs{
@@ -138,6 +146,22 @@ func readUserSpamQuestion(t testing.TB, question *sidecar.InferRequest) string {
 		t.Fatalf("a spam model was asked %q", question.Messages[1].Text())
 	}
 	return message
+}
+
+// Says, once the test has failed, how often the model was asked and why the device got no answer from it the last time.
+func (self *userSpamModel) tellFailure(ctx context.Context, t testing.TB, device string, mail *sidecar.MailClient) {
+	t.Helper()
+	if !t.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	status, err := mail.SpamRequest(ctx, &sidecar.MailSpamRequest{Action: "status"})
+	shown, _ := json.Marshal(status)
+	self.stateLock.Lock()
+	count := len(self.questions)
+	self.stateLock.Unlock()
+	t.Logf("the %s's spam model was asked %d times, and its mail says %s: %v", device, count, shown, err)
 }
 
 // How often messages, as a spam model read them, hold the subject.

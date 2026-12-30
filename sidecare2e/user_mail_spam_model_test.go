@@ -63,6 +63,11 @@ func runUserMail6Model(t *testing.T) {
 		// nothing here leaves by an exit
 		closing.staysHome = true
 		own := newUserSpamModel(t, world.desk.model.Manifest())
+		defer func() {
+			if mail, err := world.desk.core.Mail(); err == nil {
+				own.tellFailure(ctx, t, "desk", mail)
+			}
+		}()
 		models.caller = func(args *sidecar.EnrolledDirectInferTestArgs) {
 			args.Settlement, args.SettleAtBroker = nil, true
 			args.TeePath = &userHumanProviderPath{model: sealed}
