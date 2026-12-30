@@ -247,10 +247,7 @@ func newUserDec14Operator(world *userTeeWorld) *userDec14Operator {
 // setting is on in each and the transport's alone differs.
 func (self *userDec14Operator) builder(transport bool) *sidecar.ComputePolicyBuilder {
 	settings := sidecar.DefaultComputePolicyBuildSettings()
-	settings.SellerPolicySignable = true
-	if transport {
-		settings.TeeTransportSignable = true
-	}
+	settings.SellerPolicySignable, settings.TeeTransportSignable = true, transport
 	return sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ProductionRelease: self.release, Clock: self.world.fakePolicy.Clock()})
 }
 
@@ -364,14 +361,14 @@ func (self *userDec14Operator) checkMarker() {
 	self.requireNamed("a registry with the marker twice", err, "registry line 4 repeats line 2 once folded")
 }
 
-// 3. A policy whose seller carries a transport descriptor is neither built nor signed until the sitting says every
-// release reads it. The policy that is then signed is the answer.
+// 3. A sitting signs a policy whose seller carries a transport descriptor, since every release reads one (lead's decision
+// 1248), and with the setting off it is neither built nor signed. The policy that is signed is the answer.
 func (self *userDec14Operator) checkTransport() *computetest.FakeSignedPolicy {
 	t := self.world.t
 	t.Helper()
 	guarded, enabled := self.builder(false), self.builder(true)
-	if sidecar.DefaultComputePolicyBuildSettings().TeeTransportSignable {
-		t.Fatal("a sitting signs a transport descriptor by default")
+	if !sidecar.DefaultComputePolicyBuildSettings().TeeTransportSignable {
+		t.Fatal("a sitting signs no transport descriptor by default")
 	}
 	slug := self.world.seller.service.Slug()
 	transport := self.policy.Provider(slug).Transport
