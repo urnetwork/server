@@ -1,3 +1,5 @@
+// The guard that every package's tests here have: no lookup, dial or request of theirs reaches a real host.
+
 package main
 
 import (
