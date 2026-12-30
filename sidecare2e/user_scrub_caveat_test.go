@@ -230,6 +230,13 @@ func TestE2eUserScrub7(t *testing.T) {
 			{kind: sidecar.RedactionSentToHarness, provider: "Anthropic", model: "Claude Code", label: "none", runId: claude},
 			{kind: sidecar.RedactionSentToPush, provider: scrubGitWebHost + "/" + scrubGitApp, runId: claude},
 		}
+		// Claude Code's hooks are answered before what they tell is captured (DESIGN-COMPUTE 53.2), so the push is named a
+		// moment after its session's end
+		awaitUserRedactList(ctx, t, desk.desktop, "the token's push on its question", func(listed *sidecar.RedactionListView) bool {
+			return slices.ContainsFunc(listed.Entries, func(entry *sidecar.RedactionEntry) bool {
+				return slices.ContainsFunc(entry.SentTo, func(sent sidecar.RedactionSentTo) bool { return sent.Kind == sidecar.RedactionSentToPush })
+			})
+		})
 		asked := func() [4]int {
 			return [4]int{len(desk.seller.provider.Calls()), len(desk.attested.Calls()), len(git.host.Requests()), len(desk.outside.siteRequests())}
 		}
