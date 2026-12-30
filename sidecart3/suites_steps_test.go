@@ -24,9 +24,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 )
 
-// The tags no unit run builds with: the stores, the layouts, the disruptions and the leaks.
+// The tags no unit run builds with: the stores, the layouts, the disruptions, the leaks and the ledger's recovery.
 func t3StepTags() []string {
-	return []string{"sidecar_localstack", "sidecar_disruption", "sidecar_leaktest", "sidecar_filecluster_t3"}
+	return []string{"sidecar_localstack", "sidecar_disruption", "sidecar_leaktest", "sidecar_filecluster_t3", "sidecar_ledger_diagnostics"}
+}
+
+// The two tags that no unit run builds with together: test.sh takes the pending groups without the hooks, and the unit
+// run the hooks without the groups. sidecar-t3.sh builds every step with both.
+func t3StepPair() []string {
+	return []string{"sidecar_pending", "sidecar_testhooks"}
 }
 
 // One go_t3 line of sidecar-t3.sh.
@@ -95,7 +101,7 @@ func t3BuildLine(text string) (constraint.Expr, error) {
 	return nil, nil
 }
 
-// Whether expr holds only with one of T3's tags.
+// Whether expr holds only with one of T3's tags, or only with both of the pair.
 func t3NeedsStepTag(expr constraint.Expr) bool {
 	// a tag it holds without is not one it needs, so a negated one is left out
 	named := []string{}
@@ -115,8 +121,14 @@ func t3NeedsStepTag(expr constraint.Expr) bool {
 		}
 	}
 	visit(expr)
-	others := slices.DeleteFunc(slices.Clone(named), func(tag string) bool { return slices.Contains(t3StepTags(), tag) })
-	return len(others) < len(named) && t3Builds(expr, named) && !t3Builds(expr, others)
+	if !t3Builds(expr, named) {
+		return false
+	}
+	buildsWithout := func(left ...string) bool {
+		return t3Builds(expr, slices.DeleteFunc(slices.Clone(named), func(tag string) bool { return slices.Contains(left, tag) }))
+	}
+	return !buildsWithout(t3StepTags()...) ||
+		!slices.ContainsFunc(t3StepPair(), func(tag string) bool { return buildsWithout(tag) })
 }
 
 // The row and case of a test that is one RunRow with no settings of its own and nothing else, which TestT3Rows and
@@ -172,7 +184,7 @@ func t3RowOfTest(function *ast.FuncDecl) (string, string, bool) {
 	return texts[0], texts[1], true
 }
 
-// The tests under root that only T3's tags build and that nothing in script runs, as "./model TestX", with how many
+// The tests under root that only T3's tags, or the pair, build and that nothing in script runs, as "./model TestX", with how many
 // such tests there are. Not counted: sidecare2e's, which its own schedule runs (scheduled-tests.txt), and the
 // HelperProcess tests, which a test's own binary runs as its git hook, remote helper or lfs agent.
 func t3TestsInNoStep(root string, script string) ([]string, int, error) {
@@ -252,7 +264,7 @@ func t3TestsInNoStep(root string, script string) ([]string, int, error) {
 	return missing, count, err
 }
 
-// sidecar-t3.sh runs every test of server's that only T3's tags build: in a step of its own, as a registered clause's
+// sidecar-t3.sh runs every test of server's that only T3's tags, or the pair, build: in a step of its own, as a registered clause's
 // test or as the run of one row, which the rows are. Without its packages phase the check names that phase's tests, one
 // of each package here, and none that another phase runs.
 func TestSidecarT3RunsEveryLocalStackTest(t *testing.T) {
@@ -285,6 +297,8 @@ func TestSidecarT3RunsEveryLocalStackTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
+		"./computet3 TestSearchBookingRecoversAfterCommitWithRetainedRedisOnT3",
+		"./tlsedgehost TestT3HostChargeGrantFollowsTheVisitorAndRevokes",
 		". TestSiteCloseWithRestrictedUsersAcrossMetadataClusters",
 		"./model TestConfigLogAdoptKillThenRetryOnMinio",
 		"./gkm TestFsKeysT3AClaimAtAStaleTipIsRefused",
