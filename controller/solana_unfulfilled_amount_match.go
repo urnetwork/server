@@ -99,7 +99,7 @@ func DefaultSolanaUnfulfilledAmountMatchSettings() *SolanaUnfulfilledAmountMatch
 		MemoGrace: 10 * time.Minute,
 		// the amount reservation's hold past an intent's expiry
 		MaxAge: model.SolanaUniqueAmountHold,
-		// as the receiver leg's: every quote is more
+		// every quote is more
 		DustUsd: 0.5,
 	}
 }

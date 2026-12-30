@@ -93,7 +93,7 @@ func TestBackfillMassQualityFailure(t *testing.T) {
 func TestBackfillProbePipelineDown(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		testing_enableProviderEgressTest(t)
+		testing_useDefaultProviderConfig(t)
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
 
 		clientIds := []server.Id{}

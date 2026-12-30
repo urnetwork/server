@@ -12540,7 +12540,7 @@ var migrations = append([]any{
 	newSqlMigration(agentAccountsSchemaSql),
 
 	// The latency split's stored share (client_reliability_latency_share_schema.go,
-	// model/subnet_latency_split_ab.go): one nullable column without a default
+	// model/subnet_latency_split_drain.go): one nullable column without a default
 	// on client_reliability, a catalog change only, under a five-second lock
 	// bound. The running release never reads it. Apply before deploying the
 	// taskworker that writes and reads it.
@@ -12573,6 +12573,23 @@ var migrations = append([]any{
 	// running taskworker merges no locations until it is replaced. Apply before
 	// deploying the api and the taskworker that read and write it.
 	newSqlMigration(locationMergeSchemaSql),
+
+	// The day a guest account with a store plan was last used (guest_use_day_schema.go):
+	// one new, empty table. A running release does not read it. Apply before deploying
+	// the taskworker, the api and connect, which use it.
+	newSqlMigration(guestUseDaySchemaSql),
+	// The provider work session journal, written only for its signer
+	// (db_provider_work_session_opt_in.go): the journal's trigger appends only in
+	// a transaction that opts in. It replaces one function's body under a
+	// five-second lock bound, with no table lock; the running release opts in for
+	// every connection it writes and keeps its journal. The monitor pins the
+	// body, so update it first.
+	newSqlMigration(providerWorkSessionMutationOptInSql),
+
+	// The evidence of the country sites on trial, each load paired with its own
+	// turn's general load, and the comparison each site's trial began under
+	// (db_provider_egress_country_trial.go).
+	providerEgressCountryTrialMigration,
 
 	// The outbound campaigns' measures on the re-engagement results
 	// (reengagement_results_schema.go; QD-1482, QD-1493): thirteen integer

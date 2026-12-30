@@ -89,17 +89,13 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 const (
-	// The ended competition's historical identities. Reconciliation never
-	// writes them; it only recognizes the competition's old route to drop it.
-	// The competition developer's launch preflight
-	// (connect/sim-latency/launch_tools.go) still names them, and now fails
-	// closed because the route is gone.
-	CompetitionAlertContactUid  = "sim-latency-support-email"
-	CompetitionAlertContactName = "sim-latency-support"
-	CompetitionIncidentContact  = "support@ur.xyz"
+	// The ended competition's old receiver. Reconciliation never writes it; it
+	// only recognizes the competition's old route to drop it.
+	competitionAlertContactName = "sim-latency-support"
 	// The contact point for every alert that no child route matches. The uid
 	// names its single Slack integration; the name is the receiver.
 	DefaultAlertContactUid  = "urnetwork-default-slack"
@@ -240,11 +236,7 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 		} `yaml:"alerts"`
 	}
 	if err := yaml.Unmarshal(data, &document); err != nil {
-		lines := regexp.MustCompile(`line \d+`).FindAllString(err.Error(), 8)
-		if len(lines) == 0 {
-			return AlertRoutingSettings{}, errors.New("vault monitor.yml is not valid YAML")
-		}
-		return AlertRoutingSettings{}, fmt.Errorf("vault monitor.yml is not valid YAML (%s)", strings.Join(lines, ", "))
+		return AlertRoutingSettings{}, yamlerror.Decode("vault monitor.yml", data, &document, err)
 	}
 	return AlertRoutingSettings{
 		SlackWebhookUrl:      strings.TrimSpace(document.Alerts.SlackWebhookUrl),
@@ -564,25 +556,6 @@ func (self *grafanaProvisioningClient) readContactPoints(ctx context.Context) ([
 		return nil, fmt.Errorf("decode Grafana contact points: %w", err)
 	}
 	return contacts, nil
-}
-
-// Stored secure-field markers and nonempty redacted URLs prove configuration
-// without loading a webhook or assigning an operator-owned integration.
-func configuredDefaultAlertContact(contacts []grafanaContactPoint) bool {
-	found := false
-	configured := false
-	for _, contact := range contacts {
-		if contact.Uid != DefaultAlertContactUid {
-			continue
-		}
-		if found || contact.Name != DefaultAlertContactName || contact.Type != "slack" {
-			return false
-		}
-		found = true
-		storedUrl, _ := contact.Settings["url"].(string)
-		configured = strings.TrimSpace(storedUrl) != "" || contact.SecureFields["url"]
-	}
-	return found && configured
 }
 
 // Upserts the Slack integration of the default contact point. Resolve messages
@@ -923,7 +896,7 @@ func managedCompetitionRoute(value any) bool {
 		return false
 	}
 	receiver, _ := route["receiver"].(string)
-	if receiver != CompetitionAlertContactName && receiver != DefaultAlertContactName {
+	if receiver != competitionAlertContactName && receiver != DefaultAlertContactName {
 		return false
 	}
 	matchers, ok := route["object_matchers"].([]any)

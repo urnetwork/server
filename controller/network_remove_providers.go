@@ -53,10 +53,11 @@ const networkRemoveLastIdpOwnerCode = "last_team_idp_owner"
 // networkRemoveSteps are the checks, store steps and storage step of an
 // account deletion. NetworkRemove runs them in this order: the last Owner
 // check, the store snapshot, the App Store check, compute's store read and its
-// App Store check, Stripe cancellation, Google Play cancellation (Pro's, then
-// compute's), the compute balance's closure, then the network removal, which
-// queues the Brevo contact removals and the cleanup of the network's data in
-// its own transaction.
+// App Store check, the session store check, Stripe cancellation, Google Play
+// cancellation (Pro's, then compute's), the compute balance's closure, then
+// the network removal, which queues the Brevo contact removals and the cleanup
+// of the network's data in its own transaction. The cancellations call
+// renewalEnded for each renewal the store confirms ended.
 type networkRemoveSteps struct {
 	// the team the caller is the last Owner of, nil for none; it changes
 	// nothing, so its refusal leaves every store subscription as it was
@@ -69,10 +70,13 @@ type networkRemoveSteps struct {
 	// rechecks the sign-in after provider reads and before each
 	// cancellation or balance closure, only for signed-in requests
 	storeRefusal func(context.Context) *model.RemoveNetworkResult
+	// refuses the deletion, for a retry, while the session store the removal
+	// writes to does not answer
+	checkSessionStore func(clientSession *session.ClientSession) error
 	// cancels and closes the network's Stripe subscriptions
-	unsubscribeStripe func(clientSession *session.ClientSession) error
+	unsubscribeStripe func(clientSession *session.ClientSession, renewalEnded func()) error
 	// cancels the renewal of the Google Play subscriptions
-	cancelPlay func(clientSession *session.ClientSession, purchaseTokens []string) error
+	cancelPlay func(clientSession *session.ClientSession, purchaseTokens []string, renewalEnded func()) error
 	// reads the network's compute store subscriptions once, for compute's App
 	// Store check, its Google Play cancellation and its closure
 	// (compute_store_close.go); nil, as a test's steps leave it, reads none
@@ -84,8 +88,9 @@ type networkRemoveSteps struct {
 	// closes the network's compute balance (DESIGN-COMPUTE §9.12; BAL-M12-14): its unspent Stripe credit refunded
 	// within 90 days of purchase, the rest forfeited with notice to its billing contacts, its compute plan cancelled
 	// (compute_stripe_refund.go), refused where its network names a store subscription computeStores did not read; nil,
-	// as a test's steps leave it, closes nothing
-	closeCompute func(clientSession *session.ClientSession, computeStores *sidecarcontroller.ComputeStoreSubscriptions) error
+	// as a test's steps leave it, closes nothing. renewalEnded is called once where this call closed a balance, whose
+	// plan ends with it
+	closeCompute func(clientSession *session.ClientSession, computeStores *sidecarcontroller.ComputeStoreSubscriptions, renewalEnded func()) error
 	// removes the network unless an App Store or Google Play renewal outside
 	// the snapshot is active, or the caller is the last Owner of a team, and
 	// in the same transaction queues the removal of its addresses from Brevo
@@ -98,7 +103,10 @@ var defaultNetworkRemoveSteps = networkRemoveSteps{
 	storeSnapshot: func(clientSession *session.ClientSession) *model.RemoveNetworkStoreSnapshot {
 		return model.GetRemoveNetworkStoreSnapshot(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 	},
-	appleRenewing:        networkRemoveAppleRenewing,
+	appleRenewing: networkRemoveAppleRenewing,
+	checkSessionStore: func(clientSession *session.ClientSession) error {
+		return session.CheckNetworkRecordStore(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+	},
 	unsubscribeStripe:    UnsubscribeStripe,
 	cancelPlay:           networkRemoveCancelPlay,
 	computeStores:        networkRemoveComputeStores,
@@ -317,10 +325,28 @@ func networkRemoveWithSteps(
 		}
 		return nil
 	}
+	// The cancellations below are not undone when the removal rolls back. The
+	// removal needs the database, which the reads above asked, and the session
+	// store, asked here, so an outage of either refuses the deletion first.
+	if err := steps.checkSessionStore(clientSession); err != nil {
+		return nil, err
+	}
+
+	// returned or raised, an end that keeps the account after a renewal ended
+	// leaves a trace
+	renewalsEnded := 0
+	renewalEnded := func() { renewalsEnded += 1 }
+	accountGone := false
+	defer func() {
+		if 0 < renewalsEnded && !accountGone {
+			observeNetworkRemoveStoppedAfterRenewalEnd(clientSession.ByJwt.NetworkId, renewalsEnded)
+		}
+	}()
+
 	if refusal := recheck(); refusal != nil {
 		return networkRemovalAnswer(clientSession, refusal)
 	}
-	if err := steps.unsubscribeStripe(clientSession); err != nil {
+	if err := steps.unsubscribeStripe(clientSession, renewalEnded); err != nil {
 		glog.Errorf("Failed to unsubscribe Stripe: %v", err)
 		return networkRemoveError(networkRemoveStripeFailedMessage), nil
 	}
@@ -330,7 +356,7 @@ func networkRemoveWithSteps(
 			return networkRemovalAnswer(clientSession, refusal)
 		}
 	}
-	if err := steps.cancelPlay(clientSession, storeSnapshot.PlayPurchaseTokens); err != nil {
+	if err := steps.cancelPlay(clientSession, storeSnapshot.PlayPurchaseTokens, renewalEnded); err != nil {
 		glog.Errorf("[network]remove failed to cancel Google Play: %v\n", err)
 		return networkRemoveError(networkRemovePlayFailedMessage), nil
 	}
@@ -338,7 +364,7 @@ func networkRemoveWithSteps(
 		if refusal := recheck(); refusal != nil {
 			return networkRemovalAnswer(clientSession, refusal)
 		}
-		if err := steps.cancelPlay(clientSession, computeStores.GooglePlayPurchaseTokens); err != nil {
+		if err := steps.cancelPlay(clientSession, computeStores.GooglePlayPurchaseTokens, renewalEnded); err != nil {
 			glog.Errorf("[network]remove failed to cancel the compute Google Play subscription: %v\n", err)
 			return networkRemoveError(networkRemovePlayFailedMessage), nil
 		}
@@ -350,7 +376,7 @@ func networkRemoveWithSteps(
 		if refusal := recheck(); refusal != nil {
 			return networkRemovalAnswer(clientSession, refusal)
 		}
-		err := steps.closeCompute(clientSession, computeStores)
+		err := steps.closeCompute(clientSession, computeStores, renewalEnded)
 		if errors.Is(err, sidecarcontroller.ErrComputeCloseStoresChanged) {
 			// a retry reads and checks the new store subscription
 			glog.Infof("[network]remove %s refused: a compute store subscription was credited during the deletion\n", clientSession.ByJwt.NetworkId)
@@ -362,7 +388,10 @@ func networkRemoveWithSteps(
 		}
 	}
 
-	return networkRemovalAnswer(clientSession, steps.removeNetwork(clientSession, storeSnapshot))
+	removal := steps.removeNetwork(clientSession, storeSnapshot)
+	// not found: a deletion beside this one removed it
+	accountGone = removal.Outcome == model.RemoveNetworkRemoved || removal.Outcome == model.RemoveNetworkNotFound
+	return networkRemovalAnswer(clientSession, removal)
 }
 
 // Translate the final locked decision, including a concurrent change.
@@ -439,8 +468,8 @@ func appleSubscriptionsRenewing(
 }
 
 // The Google Play step: cancels each subscription's renewal at Google Play.
-func networkRemoveCancelPlay(clientSession *session.ClientSession, purchaseTokens []string) error {
-	return playCancelDeletionSubscriptions(clientSession.Ctx, purchaseTokens)
+func networkRemoveCancelPlay(clientSession *session.ClientSession, purchaseTokens []string, renewalEnded func()) error {
+	return playCancelDeletionSubscriptions(clientSession.Ctx, purchaseTokens, renewalEnded)
 }
 
 // playSubscriptionRenews reports whether Google Play will bill the purchase
@@ -487,11 +516,11 @@ const playCancellationTypeUserStopRenewals = "USER_REQUESTED_STOP_RENEWALS"
 // playCancelDeletionSubscriptions stops the renewal of every Google Play
 // subscription that still renews. This is cancel, not revoke: the paid period
 // is neither refunded nor cut short, matching the Stripe deletion, which
-// cancels without a refund.
+// cancels without a refund. renewalEnded is called after each cancel.
 //
 // https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2/get
 // https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2/cancel
-func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []string) error {
+func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []string, renewalEnded func()) error {
 	seen := map[string]bool{}
 	for _, purchaseToken := range purchaseTokens {
 		if seen[purchaseToken] {
@@ -518,6 +547,7 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 		if err := playCancelSubscription(ctx, purchaseToken, playCancellationTypeDeveloperStopPayments); err != nil {
 			return err
 		}
+		renewalEnded()
 	}
 	return nil
 }

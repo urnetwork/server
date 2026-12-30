@@ -39,8 +39,8 @@ func (self *emailUnsubscribeTestGate) allowed(ctx context.Context, stream EmailU
 // the gate.
 func emailUnsubscribeTestSender(endpoint *awsEndpointFixture, gate emailUnsubscribeGate) *AWSMessageSender {
 	sender := endpoint.accountEmailSender()
-	sender.unsubscribeKeys = func() [][]byte {
-		return [][]byte{emailUnsubscribeTestKey}
+	sender.unsubscribeSigningKey = func() ([]byte, error) {
+		return emailUnsubscribeTestKey, nil
 	}
 	sender.unsubscribeGate = gate
 	return sender

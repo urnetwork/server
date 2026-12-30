@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -252,11 +251,7 @@ func TestReengagementResultsRollupRecomputesTheWindow(t *testing.T) {
 		}
 
 		list := func() []*model.ReengagementResultsRow {
-			rows, next := model.ListReengagementResults(ctx, model.ReengagementResultsFilter{From: old, To: today})
-			if next != nil {
-				t.Fatalf("one page expected")
-			}
-			return rows
+			return reengagementResultsTestRows(ctx, old, today)
 		}
 		type counts struct {
 			exposures, virtual, sent, delivered, react7d, react30d, retention, restart, unsub, matured int
@@ -332,158 +327,31 @@ func TestReengagementResultsRollupRecomputesTheWindow(t *testing.T) {
 	})
 }
 
-// GET /admin/reengagement/results: the onboarding admin bearers, the volume
-// floor and keyset paging of GET /admin/onboarding/results; every row when no
-// experiment is named.
-func TestAdminReengagementResults(t *testing.T) {
-	env := server.DefaultTestEnv()
-	env.RerunCount = 0
-	env.Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		previousBearers := onboardingAdminBearers
-		onboardingAdminBearers = func() []string { return []string{"synthetic-reengagement-admin"} }
-		defer func() { onboardingAdminBearers = previousBearers }()
-
-		day1 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-		day2 := day1.Add(24 * time.Hour)
-		computedAt := time.Date(2026, 11, 2, 2, 45, 0, 0, time.UTC)
-		row := func(day time.Time, experiment string, variant string, stream string, platform string, exposures int) *model.ReengagementResultsRow {
-			return &model.ReengagementResultsRow{
-				CohortDay: day, CohortDayStr: day.Format("2006-01-02"),
-				Experiment: experiment, Variant: variant, Stream: stream, Platform: platform, Tier: "standard",
-				Exposures: exposures, Sent: exposures, MaturedDays: 32, ComputedAt: computedAt,
+// The stored rows of the cohort days [from, to] in key order, with the columns
+// the tests compare.
+func reengagementResultsTestRows(ctx context.Context, from time.Time, to time.Time) (rows []*model.ReengagementResultsRow) {
+	rows = []*model.ReengagementResultsRow{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `
+			SELECT
+				to_char(cohort_day, 'YYYY-MM-DD'), experiment, variant, stream, platform, tier,
+				exposures, virtual_exposures, sent, delivered, reactivation_7d, reactivation_30d,
+				retention_90d, pro_restart_30d, unsubscribe, matured_days
+			FROM reengagement_results_daily
+			WHERE cohort_day >= $1 AND cohort_day <= $2
+			ORDER BY cohort_day, experiment, variant, stream, platform, tier
+		`, from, to)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				r := &model.ReengagementResultsRow{}
+				server.Raise(result.Scan(
+					&r.CohortDayStr, &r.Experiment, &r.Variant, &r.Stream, &r.Platform, &r.Tier,
+					&r.Exposures, &r.VirtualExposures, &r.Sent, &r.Delivered, &r.Reactivation7d, &r.Reactivation30d,
+					&r.Retention90d, &r.ProRestart30d, &r.Unsubscribe, &r.MaturedDays,
+				))
+				rows = append(rows, r)
 			}
-		}
-		for day, rows := range map[time.Time][]*model.ReengagementResultsRow{
-			day1: {
-				row(day1, "reengage_lapsed_1", "control", reengagement.StreamLapsed, "android", 40),
-				row(day1, "reengage_lapsed_1", "holdout", reengagement.StreamLapsed, "android", 38),
-				row(day1, "reengage_lapsed_1", "control", reengagement.StreamLapsed, "ios", 3),
-				row(day1, "", "", reengagement.StreamWinback, "web", 12),
-				// an arm of 4 + 5 = 9 exposures, under the floor in total
-				row(day1, "reengage_winback_1", "offer", reengagement.StreamWinback, "android", 4),
-			},
-			day2: {
-				row(day2, "reengage_lapsed_1", "control", reengagement.StreamLapsed, "android", 41),
-				row(day2, "reengage_lapsed_1", "holdout", reengagement.StreamLapsed, "android", 39),
-				row(day2, "reengage_winback_1", "offer", reengagement.StreamWinback, "android", 5),
-			},
-		} {
-			if err := model.ReplaceReengagementResults(ctx, day, day, rows, computedAt); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		request := func(authorization string, args *AdminReengagementResultsArgs) (*AdminReengagementResultsResult, error) {
-			clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-			defer clientSession.Cancel()
-			if authorization != "" {
-				clientSession.Header["Authorization"] = []string{authorization}
-			}
-			return AdminReengagementResults(args, clientSession)
-		}
-		counted := func(result string) float64 {
-			return testutil.ToFloat64(onboardingAdminRequestsTotal.WithLabelValues("reengagement_results", result))
-		}
-		window := &AdminReengagementResultsArgs{Experiment: "reengage_lapsed_1", From: "2026-10-01", To: "2026-10-02"}
-		const bearer = "Bearer synthetic-reengagement-admin"
-
-		// the admin bearer, compared exactly; a network token is told apart
-		for _, c := range []struct {
-			authorization string
-			status        string
-			result        string
-		}{
-			{"", "401", "unauthorized"},
-			{"Bearer synthetic-reengagement-admin-not", "401", "unauthorized"},
-			{"Bearer eyJhbGciOi.eyJuZXR3b3Jr.c2lnbmF0dXJl", "403", "forbidden"},
-		} {
-			before := counted(c.result)
-			if _, err := request(c.authorization, window); err == nil || !strings.HasPrefix(err.Error(), c.status) {
-				t.Fatalf("authorization %q: err = %v, want %s", c.authorization, err, c.status)
-			}
-			if counted(c.result) != before+1 {
-				t.Fatalf("authorization %q was not counted as %s", c.authorization, c.result)
-			}
-		}
-
-		// bad requests
-		for _, args := range []*AdminReengagementResultsArgs{
-			nil,
-			{Experiment: "reengage_lapsed_1", From: "2026-10-01"},
-			{Experiment: "reengage_lapsed_1", From: "10/01/2026", To: "2026-10-02"},
-			{Experiment: "reengage_lapsed_1", From: "2026-10-02", To: "2026-10-01"},
-			{Experiment: "reengage_lapsed_1", From: "2026-10-01", To: "2026-10-02", Cursor: "not a cursor"},
-		} {
-			before := counted("bad_request")
-			if _, err := request(bearer, args); err == nil || !strings.HasPrefix(err.Error(), "400") {
-				t.Fatalf("args %+v: err = %v, want 400", args, err)
-			}
-			if counted("bad_request") != before+1 {
-				t.Fatalf("args %+v was not counted as a bad request", args)
-			}
-		}
-
-		// one experiment, two rows a page. The volume floor holds on each
-		// variant's total over the window, so the 3-exposure ios row of the
-		// control arm (84 exposures in all) is returned with the rest
-		floor := model.Onboarding().EffectiveMinExposures()
-		if 9 >= floor || floor > 12 {
-			t.Fatalf("the fixture assumes a volume floor in (9, 12], got %d", floor)
-		}
-		seen := []string{}
-		args := *window
-		args.Limit = 2
-		for page := 0; ; page += 1 {
-			before := counted("ok")
-			result, err := request(bearer, &args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if counted("ok") != before+1 || result.MinExposures != floor {
-				t.Fatalf("page %d: not counted, or floor %d", page, result.MinExposures)
-			}
-			for _, r := range result.Rows {
-				seen = append(seen, r.CohortDayStr+"/"+r.Variant+"/"+r.Platform)
-				if r.Experiment != "reengage_lapsed_1" || !r.ComputedAt.Equal(computedAt) {
-					t.Fatalf("page %d: row %+v", page, r)
-				}
-			}
-			if result.NextCursor == nil {
-				break
-			}
-			if len(result.Rows) != 2 || 3 < page {
-				t.Fatalf("page %d: %d rows with a next cursor", page, len(result.Rows))
-			}
-			args.Cursor = *result.NextCursor
-		}
-		want := "2026-10-01/control/android 2026-10-01/control/ios 2026-10-01/holdout/android 2026-10-02/control/android 2026-10-02/holdout/android"
-		if got := strings.Join(seen, " "); got != want {
-			t.Fatalf("paged rows = %s, want %s", got, want)
-		}
-
-		// every experiment, the rows without one included, but not the
-		// winback offer arm (4 exposures on the day); and the filters
-		result, err := request(bearer, &AdminReengagementResultsArgs{From: "2026-10-01", To: "2026-10-01"})
-		if err != nil || len(result.Rows) != 4 || result.Rows[0].Experiment != "" || result.Rows[0].Stream != reengagement.StreamWinback || result.NextCursor != nil {
-			t.Fatalf("every experiment = %+v, %v", result, err)
-		}
-		for _, r := range result.Rows {
-			if r.Experiment == "reengage_winback_1" {
-				t.Fatalf("an arm under the floor was returned: %+v", r)
-			}
-		}
-		result, err = request(bearer, &AdminReengagementResultsArgs{Experiment: "reengage_winback_1", From: "2026-10-01", To: "2026-10-02"})
-		if err != nil || len(result.Rows) != 0 {
-			t.Fatalf("an arm of 9 exposures = %+v, %v, want no rows", result, err)
-		}
-		result, err = request(bearer, &AdminReengagementResultsArgs{From: "2026-10-01", To: "2026-10-02", Stream: reengagement.StreamWinback, Platform: "web", Tier: "standard"})
-		if err != nil || len(result.Rows) != 1 || result.Rows[0].Exposures != 12 {
-			t.Fatalf("filtered = %+v, %v", result, err)
-		}
-		result, err = request(bearer, &AdminReengagementResultsArgs{Experiment: "unknown_experiment", From: "2026-10-01", To: "2026-10-02"})
-		if err != nil || result.Rows == nil || len(result.Rows) != 0 || result.NextCursor != nil {
-			t.Fatalf("unknown experiment = %+v, %v", result, err)
-		}
+		})
 	})
+	return
 }

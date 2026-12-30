@@ -37,14 +37,18 @@ var removedTaskTargets = []string{
 	"github.com/urnetwork/server/model.ApplyLegacyPayerSettlements",
 	"github.com/urnetwork/server/model.ApplyLegacySourceSettlements",
 	// the capability probe retired once URL turns measured post-quantum and
-	// windows (FP2-PROTOCOL.md §12.4); a chain capability_probe.yml had not
-	// switched off yet leaves a row here
+	// windows (FP2-PROTOCOL.md §12.4); a chain that was not switched
+	// off yet leaves a row here
 	"github.com/urnetwork/server/taskworker/work.CapabilityProbe",
 	// USDC provider payouts ended (owner decisions 2026-11-12 and 2026-11-13):
 	// each payment's send and status check, under both of its names. Only a
 	// pending payment was ever scheduled, and none is left.
 	"github.com/urnetwork/server/controller.AdvancePayment",
 	"bringyour.com/bringyour/controller.AdvancePayment",
+	// the drain of the provider totals rows that settlement queued before
+	// 2026-11-11 (BILLING-SPLIT.md): one chain without content of its own. The
+	// rows it read are never listed here, because each held a credit.
+	"github.com/urnetwork/server/model.DrainLegacyProviderTotals",
 }
 
 // Every statement of a startup scheduling or reap transaction ends on the
@@ -771,9 +775,6 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.SweepClosedConnectionDependents,
 			work.SweepClosedConnectionDependentsPost,
 		),
-		model.NewLegacyProviderTotalsTaskTarget(),
-		// armed by work.ScheduleSettlementAccountingTasks
-		model.NewLegacyProviderTotalsDrainTaskTarget(),
 		model.NewLegacyNetEscrowMirrorTaskTarget(),
 		model.NewQuarantineReservationReleaseTaskTarget(),
 		model.NewClosePayerDueContractsTaskTarget(),

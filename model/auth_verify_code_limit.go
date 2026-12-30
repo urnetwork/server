@@ -418,7 +418,11 @@ func verifyCodeCallerNetworkId(clientSession *session.ClientSession) *server.Id 
 		return nil
 	}
 	presented, err := session.ParseByJwtForAudience(clientSession.Ctx, token, session.ByJwtAudienceApi)
-	if err != nil || presented.LagGuest {
+	if err != nil {
+		return nil
+	}
+	session.CountOldToken(presented, session.OldTokenPlaceVerify, session.OldTokenUnchecked)
+	if presented.LagGuest {
 		return nil
 	}
 	return &presented.NetworkId

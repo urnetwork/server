@@ -36,7 +36,7 @@ type Grants struct {
 // gets an Env.
 //
 //   - The platform's own services hold the platform's Postgres role: api, taskworker, connect, gossip,
-//     mcp, monitor, proxy and competitionworker.
+//     mcp, monitor and proxy.
 //   - all runs api, connect and taskworker, and gossip when asked, in one process: it sets one Env with
 //     the widest of its services' grants, which is api's.
 //   - Of sidecar's blocks, the dns API, mxedge's router and its platform listener (mxedge-platform, the
@@ -56,7 +56,7 @@ type Grants struct {
 //     alone, the label map and the kill rows: its Env grants no extension a db.
 func ProcessGrants(process string) (*Grants, error) {
 	switch process {
-	case "api", "taskworker", "connect", "gossip", "mcp", "monitor", "proxy", "competitionworker":
+	case "api", "taskworker", "connect", "gossip", "mcp", "monitor", "proxy":
 		return &Grants{Db: true}, nil
 	case "all":
 		return &Grants{Db: true}, nil

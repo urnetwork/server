@@ -84,6 +84,8 @@ const (
 	// purchase ended waiting for it, or an earlier gift can't be left or asked for
 	// again yet
 	GammaErrorCodePaymentInProgress = "payment_in_progress"
+	// codes and gifts are not bought from the deposit with a device's token
+	GammaErrorCodeSignInRequired = "sign_in_required"
 )
 
 // The plans and data items gamma sells. Monthly too: gamma can renew.
@@ -582,7 +584,24 @@ func gammaRecordRefusal(clientSession *session.ClientSession, refusal any) error
 	return recordErr
 }
 
+const gammaCodesDeviceMessage = "A device's sign-in can't buy codes or gifts from your Gamma deposit. Sign in to your account, then buy."
+
+// The refusal of a purchase whose codes leave the account, for a device's client
+// token; nil for every other caller. A plan or data for the account itself takes
+// a device's too.
+func gammaCodesDeviceRefusal(clientSession *session.ClientSession) *GammaPaymentIntentResult {
+	if clientSession.ByJwt != nil && clientSession.ByJwt.ClientId != nil {
+		return gammaIntentError(GammaErrorCodeSignInRequired, gammaCodesDeviceMessage)
+	}
+	return nil
+}
+
 func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession *session.ClientSession) (*GammaPaymentIntentResult, error) {
+	if strings.TrimSpace(args.Delivery) == model.CryptoDeliveryCode {
+		if refusal := gammaCodesDeviceRefusal(clientSession); refusal != nil {
+			return refusal, nil
+		}
+	}
 	view, refusal := gammaPurchaseView(clientSession)
 	if refusal != nil {
 		return refusal, nil

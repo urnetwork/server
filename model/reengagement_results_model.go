@@ -10,6 +10,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,7 +131,7 @@ func addReengagementMeasure(count **int, n int) {
 	**count += n
 }
 
-// Key is the ordering tuple, the admin endpoint's keyset cursor.
+// Key is the ordering tuple.
 func (r *ReengagementResultsRow) Key() reengagement.ResultsKey {
 	return reengagement.ResultsKey{
 		CohortDay:  r.CohortDayStr,
@@ -235,27 +236,6 @@ func ReplaceReengagementResults(ctx context.Context, from time.Time, to time.Tim
 	return
 }
 
-// ReengagementResultsFilter selects rows for the admin endpoint.
-type ReengagementResultsFilter struct {
-	// Experiment is one registry experiment, or "" for every row, the
-	// episodes no experiment covered (experiment "") included
-	Experiment string
-	From       time.Time
-	To         time.Time
-	Stream     string
-	Platform   string
-	Tier       string
-	// After is the keyset cursor: rows strictly after this key in
-	// (cohort_day, experiment, variant, stream, platform, tier) order.
-	After *reengagement.ResultsKey
-	// MinExposures is the volume floor, held on the totals the readout sums:
-	// an experiment's variant with fewer exposures than this over every row
-	// the filter selects (cohort days and dimensions; the cursor aside) has
-	// none of its rows returned, and one at or over it has all of them.
-	MinExposures int
-	Limit        int
-}
-
 // The columns a read and the write name, in order: the dimension tuple, which
 // is the key, then the counts, the outbound campaigns' columns and the bits of
 // the measures among them that the row holds.
@@ -287,7 +267,7 @@ var replaceReengagementResultsSql = func() string {
 	parameters := []string{}
 	updates := []string{}
 	for i, name := range names {
-		parameter := "$" + itoa(i+1)
+		parameter := "$" + strconv.Itoa(i+1)
 		parameters = append(parameters, parameter)
 		if reengagementResultsKeyCount() <= i {
 			updates = append(updates, name+" = "+parameter)
@@ -325,68 +305,26 @@ func scanReengagementResultsRow(result pgx.Rows) *ReengagementResultsRow {
 	return r
 }
 
-// ListReengagementResults pages the aggregate. The volume floor
-// (filter.MinExposures) holds on each experiment's variant totals over the
-// selected rows, the sums the readout compares, never on a single row: the
-// arms are made of a day's platform and tier cells of a few exposures each,
-// and a per-row floor dropped most of them (the 2026-11-13 review: 159 of 272
-// control and 162 of 250 holdout exposures of reengage_lapsed_1, every
-// matured reactivation among them). The totals are taken before the cursor,
-// so every page applies the same floor. Returns the rows and, when more
-// remain, the key of the last row returned (the caller encodes it).
-func ListReengagementResults(ctx context.Context, filter ReengagementResultsFilter) (rows []*ReengagementResultsRow, next *reengagement.ResultsKey) {
-	settings := Reengagement().ResultsSettings()
-	limit := filter.Limit
-	if limit <= 0 || settings.MaxPageLimit < limit {
-		limit = settings.PageLimit
-	}
+// Testing_ReadReengagementResults reads the stored rows of the cohort days
+// [from, to] in key order, each measure a row was not measured on as nil.
+func Testing_ReadReengagementResults(ctx context.Context, from time.Time, to time.Time) (rows []*ReengagementResultsRow) {
 	server.Db(ctx, func(conn server.PgConn) {
-		attemptRows := []*ReengagementResultsRow{}
-		args := []any{onboarding.CohortDay(filter.From), onboarding.CohortDay(filter.To)}
-		where := []string{"cohort_day >= $1", "cohort_day <= $2"}
-		add := func(column string, value string) {
-			if value == "" {
-				return
-			}
-			args = append(args, value)
-			where = append(where, column+" = $"+itoa(len(args)))
-		}
-		add("experiment", filter.Experiment)
-		add("stream", filter.Stream)
-		add("platform", filter.Platform)
-		add("tier", filter.Tier)
-		args = append(args, filter.MinExposures)
-		outer := []string{"$" + itoa(len(args)) + " <= selected.arm_exposures"}
-		if filter.After != nil {
-			cohortDay, err := time.Parse(cohortDayLayout, filter.After.CohortDay)
-			server.Raise(err)
-			args = append(args, cohortDay, filter.After.Experiment, filter.After.Variant, filter.After.Stream, filter.After.Platform, filter.After.Tier)
-			n := len(args)
-			outer = append(outer, "(cohort_day, experiment, variant, stream, platform, tier) > ($"+itoa(n-5)+", $"+itoa(n-4)+", $"+itoa(n-3)+", $"+itoa(n-2)+", $"+itoa(n-1)+", $"+itoa(n)+")")
-		}
-		args = append(args, limit+1)
-		query := "SELECT " + reengagementResultsColumns +
-			" FROM (" +
-			"SELECT *, SUM(exposures) OVER (PARTITION BY experiment, variant) AS arm_exposures" +
-			" FROM reengagement_results_daily" +
-			" WHERE " + strings.Join(where, " AND ") +
-			") selected" +
-			" WHERE " + strings.Join(outer, " AND ") +
-			" ORDER BY cohort_day, experiment, variant, stream, platform, tier" +
-			" LIMIT $" + itoa(len(args))
-		result, err := conn.Query(ctx, query, args...)
+		rows = []*ReengagementResultsRow{}
+		result, err := conn.Query(
+			ctx,
+			"SELECT "+reengagementResultsColumns+
+				" FROM reengagement_results_daily"+
+				" WHERE cohort_day >= $1 AND cohort_day <= $2"+
+				" ORDER BY cohort_day, experiment, variant, stream, platform, tier",
+			onboarding.CohortDay(from),
+			onboarding.CohortDay(to),
+		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				attemptRows = append(attemptRows, scanReengagementResultsRow(result))
+				rows = append(rows, scanReengagementResultsRow(result))
 			}
 		})
-		rows = attemptRows
 	})
-	if limit < len(rows) {
-		rows = rows[:limit]
-		key := rows[len(rows)-1].Key()
-		next = &key
-	}
 	return
 }
 

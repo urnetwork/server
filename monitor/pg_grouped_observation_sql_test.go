@@ -111,7 +111,7 @@ UPDATE pg_stat_activity SET query_start=clock_timestamp()-interval '2 minutes';`
 TRUNCATE pg_stat_activity;
 INSERT INTO finished_task VALUES
 ('00000000-0000-0000-0000-000000000001', 'synthetic.work.CloseExpiredContracts', now()-interval '121 seconds', now()),
-('00000000-0000-0000-0000-000000000002', 'synthetic.work.ReconcileNetEscrow', now()-interval '121 seconds', now());`))
+('00000000-0000-0000-0000-000000000002', 'synthetic.work.ReconcileNetEscrow', now()-interval '541 seconds', now());`))
 			check(NewCloseDurationSignal(), "close-duration-overrun")
 			check(NewNetEscrowSignal(), "netescrow-reconcile-overrun")
 			server.RaisePgResult(conn.Exec(t.Context(), `
@@ -133,7 +133,7 @@ func TestPgGroupedActualSqlNonfiniteProfileRetainsIncident(t *testing.T) {
 			pgGroupedActualSqlFixture(t, conn)
 			server.RaisePgResult(conn.Exec(t.Context(), `
 INSERT INTO finished_task VALUES
-('00000000-0000-0000-0000-000000000001', 'synthetic.work.ReconcileNetEscrow', now()-interval '121 seconds', now());
+('00000000-0000-0000-0000-000000000001', 'synthetic.work.ReconcileNetEscrow', now()-interval '541 seconds', now());
 INSERT INTO pg_stat_statements
 SELECT 81, oid, 1, 'NaN'::float8, 1,
        'SELECT synthetic_value WHERE transfer_escrow.balance_id = ANY(array[1]) AND transfer_contract.outcome IS NULL'

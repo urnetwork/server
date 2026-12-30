@@ -2073,8 +2073,6 @@ func (self *splitExchangeEnvironment) newClient(
 	}
 	strategySettings := clientconnect.DefaultClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay = 0
-	strategySettings.MaxNextConnectDelay = 0
 	strategySettings.ConnectSettings.TlsConfig = &tls.Config{
 		RootCAs:    edge.platformTrust.h1Roots,
 		MinVersion: tls.VersionTLS13,

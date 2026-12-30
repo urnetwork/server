@@ -39,7 +39,6 @@ var closedInTheServer = map[string]string{
 	"connect ExchangeLocalTransportSettings.EnableLocalForward":               "the connect service turns it on",
 	"connect ExchangeLocalTransportSettings.EnableLocalTransport":             "the connect service turns it on",
 	"connect ExchangeMoverSettings.EnableArrivalMoves":                        "the network's operator",
-	"connect ExchangeSettings.ContractHoleCompatibilityFallback":              "nothing reads it",
 	"connect ExchangeStuckProviderRecycleSettings.EnableStuckProviderRecycle": "the connect service turns it on",
 	"connect ProviderIntentCheckSettings.EnableNetworkPeers":                  "the exchange's own setting, which is on, sets it",
 	"controller StuckProviderSignalSettings.EnableStuckProviderSignal":        "the api service turns it on",
@@ -72,12 +71,11 @@ var closedInTheServer = map[string]string{
 	"sidecarctl certsSwapSettings.noReload":                                   "false is on",
 	"task TaskWorkerSettings.ClaimRegisteredTargetsOnly":                      "a worker of its own sets it",
 	"task TaskWorkerSettings.FairClaimFunctions":                              "the taskworker turns it on",
-	"taskworker/work exportStatsDisabled":                                     "false is on",
 }
 
 func TestEverythingClosedInTheServerHasItsReason(t *testing.T) {
-	// the made-up networks of the tests, the simulators and what one computer runs alone
-	found, err := switches.Closed("..", "sidecart3", "local", "connect/perfvar", "connect/sim-latency", "competitionagent")
+	// the made-up networks of the tests, the simulator and what one computer runs alone
+	found, err := switches.Closed("..", "sidecart3", "local", "connect/perfvar")
 	if err != nil {
 		t.Fatal(err)
 	}

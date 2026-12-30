@@ -404,21 +404,86 @@ func TestServiceLoadResidentCostPopulationAndInflatedCounterexample(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(alerts) != 2 {
-		t.Fatalf("population evidence changed the raw runtime thresholds: %+v", alerts)
+	if len(alerts) != 1 {
+		t.Fatalf("only the inflated process should page: %+v", alerts)
 	}
-	for _, alert := range alerts {
-		if alert.Class != "service-runtime-runaway" || alert.Severity != SeverityPage || alert.Sustain != 2 {
-			t.Fatalf("normalized evidence changed the PAGE contract: %+v", alert)
-		}
-		want := "resident_count=20000 rss_bytes_per_resident=2097152.00 heap_bytes_per_resident=1048576.00 goroutines_per_resident=40.000"
-		if alert.Frame == "per-resident-inflated" {
-			want = "resident_count=5000 rss_bytes_per_resident=8388608.00 heap_bytes_per_resident=4194304.00 goroutines_per_resident=160.000"
-		} else if alert.Frame != "population-scaled" {
-			t.Fatalf("healthy matched control alerted: %+v", alert)
-		}
-		if !strings.Contains(alert.Markdown(), want) || !strings.Contains(alert.Markdown(), "do not isolate resident allocations") {
+	alert := alerts[0]
+	if alert.Class != "service-runtime-runaway" || alert.Frame != "per-resident-inflated" || alert.Severity != SeverityPage || alert.Sustain != 2 {
+		t.Fatalf("wrong page for the inflated process: %+v", alert)
+	}
+	for _, want := range []string{
+		"resident_count=5000 rss_bytes_per_resident=8388608.00 heap_bytes_per_resident=4194304.00 goroutines_per_resident=160.000",
+		"do not isolate resident allocations",
+		"cpu_cores_5m < 18.00, goroutines < 400000,",
+		"hard ceilings rss_bytes < 68719476736, goroutines < 500000,",
+	} {
+		if !strings.Contains(alert.Markdown(), want) {
 			t.Fatalf("missing descriptive exact-process cost evidence %q: %s", want, alert.Markdown())
+		}
+	}
+}
+
+// Connect's goroutine limits follow its residents and its CPU limit is a
+// quarter of the host; memory, allocation and other services keep theirs.
+func TestServiceLoadConnectLimitsFollowItsResidents(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	const gib = float64(uint64(1) << 30)
+	enabled := 1.0
+	ordinary := serviceLoadFixture{
+		host: "compute-a.example.test", service: "connect", block: "g1", instance: "current",
+		rss: 20 * gib, heap: 10 * gib, objects: 50_000_000, goroutines: 800_000,
+		start: float64(now.Add(-time.Hour).Unix()), cpu: 5, allocation: 50 << 20, gc: 0.01, lazyForwardIngress: &enabled,
+	}
+	for _, test := range []struct {
+		name      string
+		residents float64
+		cores     float64
+		mutate    func(*serviceLoadFixture)
+		page      bool
+	}{
+		{name: "ordinary work", residents: 20_000, cores: 80},
+		{name: "below the goroutine ratio", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.goroutines = 1_599_999 }},
+		{name: "at the goroutine ratio", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.goroutines = 1_600_000 }, page: true},
+		{name: "at the ratio with little memory", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.goroutines, f.rss = 1_600_000, gib }, page: true},
+		{name: "goroutines that outlive their residents", residents: 1_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.goroutines, f.rss = 500_000, gib }, page: true},
+		{name: "few residents under the fixed ceiling", residents: 1_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.goroutines, f.rss = 499_999, gib }},
+		{name: "no residents", residents: 0, cores: 80, page: true},
+		{name: "no resident count", residents: -1, cores: 80, page: true},
+		{name: "below a quarter of the host", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.cpu = 19.999 }},
+		{name: "a quarter of the host", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.cpu = 20 }, page: true},
+		{name: "a quarter of a small host", residents: 20_000, cores: 16, page: true},
+		{name: "the CPU limit's upper bound", residents: 20_000, cores: 128, mutate: func(f *serviceLoadFixture) { f.cpu = 24 }, page: true},
+		{name: "unknown host, below the upper bound", residents: 20_000, mutate: func(f *serviceLoadFixture) { f.cpu = 23.999 }},
+		{name: "unknown host, at the upper bound", residents: 20_000, mutate: func(f *serviceLoadFixture) { f.cpu = 24 }, page: true},
+		{name: "ordinary ratio, too much allocation", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.allocation = 256 << 20 }, page: true},
+		{name: "ordinary ratio, too much memory", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.rss = 64 * gib }, page: true},
+		{name: "another service of the same size", residents: 20_000, cores: 80, mutate: func(f *serviceLoadFixture) { f.service = "relay" }, page: true},
+	} {
+		fixture := ordinary
+		if test.residents >= 0 {
+			fixture.residentCount = &test.residents
+		}
+		if test.mutate != nil {
+			test.mutate(&fixture)
+		}
+		hostCores := map[string]float64{}
+		if test.cores > 0 {
+			hostCores[fixture.host] = test.cores
+		}
+		settings := serviceLoadSettings(t, now, serviceLoadFixtureJSON(t, now, hostCores, fixture))
+		settings.LogServices = []string{fixture.service}
+		alerts, err := NewServiceLoadSignal().Run(context.Background(), settings)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		pages := 0
+		for _, alert := range alerts {
+			if alert.Class == "service-runtime-runaway" {
+				pages++
+			}
+		}
+		if (pages == 1) != test.page || pages > 1 {
+			t.Errorf("%s: %d pages, want a page: %t", test.name, pages, test.page)
 		}
 	}
 }
@@ -429,7 +494,7 @@ func TestServiceLoadConnectResidentWorkerOwnershipEvidence(t *testing.T) {
 	callbackWorkers, forwardWorkers, idleWatchers := 180_000.0, 150_000.0, 150_000.0
 	payload := serviceLoadFixtureJSON(t, now, map[string]float64{"compute-a.example.test": 72}, serviceLoadFixture{
 		host: "compute-a.example.test", service: "connect", block: "g1", instance: "current",
-		rss: 40 << 30, heap: 30 << 30, objects: 4_000_000, goroutines: 600_000,
+		rss: 64 << 30, heap: 30 << 30, objects: 4_000_000, goroutines: 600_000,
 		start: float64(now.Add(-time.Hour).Unix()), cpu: 8, lazyForwardIngress: &enabled, residentCount: &residents,
 		callbackWorkers: &callbackWorkers, forwardWorkers: &forwardWorkers, forwardIdleWatchers: &idleWatchers,
 	})

@@ -3,10 +3,15 @@
 // Auth frame's `provide_intent` field. Only such a connection runs the provider
 // intent check: it starts or resumes the client's qualification when the
 // connection opens, keeps the client's intent presence live, and observes the
-// state the taskworker check writes. When the client is over the normal client
-// limit and enforce_concurrent_clients is on, the connection closes with the
-// client limit exceeded signal; while enforcement is dark the same decision is
-// only counted (shadow mode).
+// state the taskworker check writes. The connection's address group (its
+// client address hash, model.ProviderIntentAddressGroup) and its connect group
+// (WARP_BLOCK) go with each start: where the runtime control allows it
+// (model/provider_failed_exempt_control.go), a client that failed qualification
+// is judged against the other failed clients of its network in its address
+// group before the network's normal slots. When the client is over the normal
+// client limit and enforce_concurrent_clients is on, the connection closes with
+// the client limit exceeded signal; while enforcement is dark the same decision
+// is only counted (shadow mode).
 //
 // The client limit exceeded signal (the wire contract the client recognizes):
 //   - H1 (WebSocket and H1+ framed): one 5 byte binary message, transport
@@ -14,6 +19,11 @@
 //     WebSocket a close frame with code 4001, then the socket closes.
 //   - H3 (QUIC, also DNS-carried): the connection closes with application
 //     error code 4001.
+//
+// The text of the close frame and of the QUIC close says why
+// (clientLimitExceededCloseTextOf). The reason and the codes never change with
+// it: a client holds its dials only for reason 1 and code 4001, and redials at
+// once on any other.
 //
 // The client backs off for at least 15 minutes on every transport.
 package connect
@@ -54,6 +64,11 @@ const clientLimitExceededCloseCode = 4001
 
 const clientLimitExceededCloseText = "client limit exceeded"
 
+// The close text of a provider that failed its checks and found no free slot.
+// It begins with clientLimitExceededCloseText, and fits a WebSocket close frame
+// (123 bytes).
+const clientLimitExceededProviderCloseText = clientLimitExceededCloseText + ": this provider failed its checks and its account has no free client slot"
+
 // the `transport` label values
 const (
 	connectTransportH1 = "h1"
@@ -74,6 +89,23 @@ var provideIntentConnectionsGauge = prometheus.NewGaugeVec(
 		Help:      "Live connect transports by declared provide intent",
 	},
 	[]string{"transport", "intent"},
+)
+
+// the `slot` label values of
+// urnetwork_connect_provider_intent_failed_connections
+const (
+	providerIntentFailedSlotGroupExempt = "group_exempt"
+	providerIntentFailedSlotNormal      = "normal_slot"
+)
+
+var providerIntentFailedConnectionsGauge = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "provider_intent_failed_connections",
+		Help:      "Live connections of providers that failed qualification, by what lets them in: exempt in their address group, or a normal client slot",
+	},
+	[]string{"transport", "slot"},
 )
 
 var clientLimitKicksCounter = prometheus.NewCounterVec(
@@ -108,10 +140,14 @@ func init() {
 				clientLimitKicksCounter.WithLabelValues(transport, cause, mode)
 			}
 		}
+		for _, slot := range []string{providerIntentFailedSlotGroupExempt, providerIntentFailedSlotNormal} {
+			providerIntentFailedConnectionsGauge.WithLabelValues(transport, slot)
+		}
 		provideIntentCheckErrorsCounter.WithLabelValues(transport)
 	}
 	prometheus.MustRegister(
 		provideIntentConnectionsGauge,
+		providerIntentFailedConnectionsGauge,
 		clientLimitKicksCounter,
 		provideIntentCheckErrorsCounter,
 	)
@@ -142,9 +178,17 @@ func clientLimitExceededControlMessage() []byte {
 	return message
 }
 
+// The close text for the cause of a client limit exceeded close.
+func clientLimitExceededCloseTextOf(cause string) string {
+	if cause == clientLimitKickCauseProviderIntent {
+		return clientLimitExceededProviderCloseText
+	}
+	return clientLimitExceededCloseText
+}
+
 // Sends the client limit exceeded signal on an H1 connection. The caller must
 // be the connection's only writer and closes the connection afterwards.
-func writeConnectH1ClientLimitExceeded(ws connect.H1MessageConn, timeout time.Duration) error {
+func writeConnectH1ClientLimitExceeded(ws connect.H1MessageConn, cause string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	if err := ws.SetWriteDeadline(deadline); err != nil {
 		return err
@@ -156,7 +200,7 @@ func writeConnectH1ClientLimitExceeded(ws connect.H1MessageConn, timeout time.Du
 		// best effort: the control message above is the signal
 		return websocketConn.WriteControl(
 			websocket.CloseMessage,
-			websocket.FormatCloseMessage(clientLimitExceededCloseCode, clientLimitExceededCloseText),
+			websocket.FormatCloseMessage(clientLimitExceededCloseCode, clientLimitExceededCloseTextOf(cause)),
 			deadline,
 		)
 	}
@@ -164,8 +208,8 @@ func writeConnectH1ClientLimitExceeded(ws connect.H1MessageConn, timeout time.Du
 }
 
 // Sends the client limit exceeded signal on an H3 connection, closing it.
-func closeConnectQuicClientLimitExceeded(conn *quic.Conn) error {
-	return conn.CloseWithError(quic.ApplicationErrorCode(clientLimitExceededCloseCode), clientLimitExceededCloseText)
+func closeConnectQuicClientLimitExceeded(conn *quic.Conn, cause string) error {
+	return conn.CloseWithError(quic.ApplicationErrorCode(clientLimitExceededCloseCode), clientLimitExceededCloseTextOf(cause))
 }
 
 // Counts a sent client limit exceeded close.
@@ -190,6 +234,10 @@ type ProviderIntentCheckSettings struct {
 	// whose peers are off is counted at its check only with registration on,
 	// like every other registration
 	EnableNetworkPeers bool
+	// the process's connect group, which the control allows failed providers'
+	// exemptions by. Set from WARP_BLOCK in NewConnectHandler when empty; a
+	// process without one never exempts them.
+	ConnectGroup string
 }
 
 // Two minutes between observations bound the time to act on a decision of the
@@ -210,13 +258,17 @@ func DefaultProviderIntentCheckSettings() *ProviderIntentCheckSettings {
 // The model calls of the provider intent check, a seam for deterministic tests.
 type providerIntentStore interface {
 	// starts or resumes the client's qualification for a new intent connection
-	// that reported `appVersion` (empty for none)
-	connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult
+	// that reported `appVersion` (empty for none) from `addressGroup` (empty
+	// when unknown) on `connectGroup`
+	connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, addressGroup string, connectGroup string, presenceTimeout time.Duration) model.ProviderIntentConnectResult
 	// refreshes the client's presence and reads its live state
 	observe(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) *model.ProviderIntentState
 	// counts the admitted connection toward the client limit of a network whose
 	// peers are off, for a ttl
 	count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration)
+	// keeps the normal slot of a failed client whose connection from
+	// `addressGroup` on `connectGroup` ended, where the control allows it
+	keepSlot(ctx context.Context, networkId server.Id, clientId server.Id, addressGroup string, connectGroup string)
 	// starts the client's check chain, or pulls a pending check forward
 	scheduleCheck(ctx context.Context, networkId server.Id, clientId server.Id, runAt time.Time)
 	// enforce_concurrent_clients
@@ -228,8 +280,8 @@ type providerIntentStore interface {
 type modelProviderIntentStore struct{}
 
 // See ConnectProviderIntent.
-func (self modelProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
-	return model.ConnectProviderIntent(ctx, networkId, clientId, appVersion, presenceTimeout)
+func (self modelProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, addressGroup string, connectGroup string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
+	return model.ConnectProviderIntent(ctx, networkId, clientId, appVersion, addressGroup, connectGroup, presenceTimeout)
 }
 
 // See ObserveProviderIntent.
@@ -240,6 +292,11 @@ func (self modelProviderIntentStore) observe(ctx context.Context, networkId serv
 // See CountProviderIntentConnection.
 func (self modelProviderIntentStore) count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration) {
 	model.CountProviderIntentConnection(ctx, networkId, clientId, ttl)
+}
+
+// See KeepProviderIntentSlot.
+func (self modelProviderIntentStore) keepSlot(ctx context.Context, networkId server.Id, clientId server.Id, addressGroup string, connectGroup string) {
+	model.KeepProviderIntentSlot(ctx, networkId, clientId, addressGroup, connectGroup)
 }
 
 // See ScheduleProviderIntentCheck.
@@ -270,9 +327,13 @@ type providerIntentCheck struct {
 	// unknown: another version than the client's last ends a DNS back-off
 	// (model.ConnectProviderIntent)
 	appVersion string
-	transport  string
-	settings   *ProviderIntentCheckSettings
-	store      providerIntentStore
+	// the address group of the connection's client address, empty when
+	// unknown: a failed client is exempt at most among the first few failed
+	// clients of its network in its group (model.ConnectProviderIntent)
+	addressGroup string
+	transport    string
+	settings     *ProviderIntentCheckSettings
+	store        providerIntentStore
 	// the observation timer waits here, off the runtime's timer heaps
 	// (CPUOPT7 §11). Nil gives the timer a sweep of its own.
 	timerSweep *timersweep.Sweep
@@ -283,22 +344,28 @@ type providerIntentCheck struct {
 	scheduleTime time.Time
 	// the current over limit decision was counted in shadow mode
 	shadowCounted bool
+	// the slot this connection counts under in the failed connections gauge,
+	// empty for none
+	failedSlot string
 }
 
 // A check for one connection, on the production store. `ctx` is the
 // connection's lifetime, `appVersion` the app version its client info reports,
-// and timerSweep the process's sweep.
+// `clientAddress` the connection's client address and timerSweep the
+// process's sweep.
 func newProviderIntentCheck(
 	ctx context.Context,
 	networkId server.Id,
 	clientId server.Id,
 	appVersion string,
+	clientAddress string,
 	transport string,
 	settings *ProviderIntentCheckSettings,
 	timerSweep *timersweep.Sweep,
 ) *providerIntentCheck {
 	check := newProviderIntentCheckWithStore(ctx, networkId, clientId, transport, settings, modelProviderIntentStore{}, timerSweep)
 	check.appVersion = appVersion
+	check.addressGroup = model.ProviderIntentAddressGroup(clientAddress)
 	return check
 }
 
@@ -352,7 +419,7 @@ func (self *providerIntentCheck) guard(do func()) (ok bool) {
 func (self *providerIntentCheck) Start() bool {
 	var result model.ProviderIntentConnectResult
 	if !self.guard(func() {
-		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.appVersion, self.settings.PresenceTimeout)
+		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.appVersion, self.addressGroup, self.settings.ConnectGroup, self.settings.PresenceTimeout)
 	}) {
 		return true
 	}
@@ -379,9 +446,54 @@ func (self *providerIntentCheck) count() {
 	})
 }
 
+// Counts the connection in the failed connections gauge under the slot of the
+// observed state, and out of the slot it had before.
+func (self *providerIntentCheck) trackFailedSlot(state *model.ProviderIntentState) {
+	slot := ""
+	if state != nil && state.Status == model.ProviderIntentStatusNormal {
+		slot = providerIntentFailedSlotNormal
+		if state.GroupExempt {
+			slot = providerIntentFailedSlotGroupExempt
+		}
+	}
+	if slot == self.failedSlot {
+		return
+	}
+	if self.failedSlot != "" {
+		providerIntentFailedConnectionsGauge.WithLabelValues(self.transport, self.failedSlot).Dec()
+	}
+	if slot != "" {
+		providerIntentFailedConnectionsGauge.WithLabelValues(self.transport, slot).Inc()
+	}
+	self.failedSlot = slot
+}
+
+// How long the end of a connection may take to keep its client's slot.
+const providerIntentKeepSlotTimeout = 5 * time.Second
+
+// Leaves the failed connections gauge as the connection ends, and keeps the
+// client's slot when the connection held a normal one, so a provider that
+// restarts finds it (model.KeepProviderIntentSlot, which reads the client's
+// live state: a connection closed over the limit keeps none). The connection's
+// context has usually ended by now. The handler calls it after its workers
+// ended, so never beside Run.
+func (self *providerIntentCheck) Close() {
+	heldNormalSlot := self.failedSlot == providerIntentFailedSlotNormal
+	self.trackFailedSlot(nil)
+	if !heldNormalSlot {
+		return
+	}
+	self.guard(func() {
+		keepCtx, cancel := context.WithTimeout(context.WithoutCancel(self.ctx), providerIntentKeepSlotTimeout)
+		defer cancel()
+		self.store.keepSlot(keepCtx, self.networkId, self.clientId, self.addressGroup, self.settings.ConnectGroup)
+	})
+}
+
 // Acts on an observed state: false when the connection must close. An over
 // limit state is counted once per decision in shadow mode.
 func (self *providerIntentCheck) decide(state *model.ProviderIntentState) bool {
+	self.trackFailedSlot(state)
 	if state == nil || state.Status != model.ProviderIntentStatusOverLimit {
 		self.shadowCounted = false
 		return true

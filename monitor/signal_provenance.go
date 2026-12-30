@@ -14,7 +14,7 @@ import (
 
 const (
 	provenanceFreshness = 90 * time.Second
-	provenanceJobRegexp = "api|competitionworker|connect|proxy|taskworker"
+	provenanceJobRegexp = "api|connect|proxy|taskworker"
 )
 
 // Signal provenance implements SIGNALS.md §8.12. It joins each newest fresh
@@ -223,7 +223,7 @@ func (provenanceProbe) check(ctx context.Context, env *probeEnv) ([]finding, err
 				len(missing), len(current),
 			),
 			mechanism: "Fresh process RSS proves that the exact service identity is being scraped, but its process start, mutable config annotation, or immutable executable/image identity is absent on the same labels. Without process start the monitor cannot safely distinguish overlap generations; without source and digest it cannot determine which code the process executes. A green route and a desired registry tag do not close either gap.",
-			baseline:  "Every newest actual-scrape-fresh API, Connect, Competitionworker, Proxy, and Taskworker identity exports process start, urnetwork_build_info.version, and urnetwork_source_info with full revision, modified state, and image digest on exact env/job/host/block/instance labels.",
+			baseline:  "Every newest actual-scrape-fresh API, Connect, Proxy, and Taskworker identity exports process start, urnetwork_build_info.version, and urnetwork_source_info with full revision, modified state, and image digest on exact env/job/host/block/instance labels.",
 			observed: fmt.Sprintf(
 				"current_service_identities=%d complete_provenance_identities=%d missing_identities=%d missing=%s metrics_gateway=%s",
 				len(current), len(current)-len(missing), len(missing), strings.Join(missing, ";"), metricHost.name,

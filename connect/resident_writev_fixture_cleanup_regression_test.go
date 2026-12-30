@@ -106,8 +106,8 @@ func newExchangeWritevCleanupSocketFixture(
 		conn:          socket,
 		sendBuffer:    NewDefaultExchangeBuffer(settings),
 		receiveBuffer: NewReceiveOnlyExchangeBuffer(settings),
-		send:          newMessageQueue(settings.ExchangeBufferSize),
-		receive:       newMessageQueue(settings.ExchangeBufferSize),
+		send:          newMessageQueue(settings.FromClientBufferSize),
+		receive:       newMessageQueue(settings.ToClientBufferSize),
 		settings:      settings,
 		header:        ExchangeHeader{Op: ExchangeOpTransport},
 	}

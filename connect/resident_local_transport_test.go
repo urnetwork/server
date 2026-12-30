@@ -532,8 +532,9 @@ func TestLocalTransportBatchDeadlineStallsDetach(t *testing.T) {
 	})
 }
 
-// The resident pump has the same bound into the transport's receive queue,
-// whose consumer is the client's writer. A stalled writer is modeled as a
+// The resident pump is bounded the same way into the transport's receive queue,
+// whose consumer is the client's writer, but by the time a client's connection
+// may stand still (clientStallTimeout). A stalled writer is modeled as a
 // consumer that stops reading a full queue. At bound 1 the queue is a channel;
 // at bound 3 it keeps its messages after the first in its ring, and the pump
 // waits as one of its senders.
@@ -542,7 +543,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 	for _, bound := range []int{1, 3} {
 		settings := func() *ExchangeSettings {
 			settings := localTransportTestSettings()
-			settings.ExchangeBufferSize = bound
+			settings.ToClientBufferSize = bound
 			return settings
 		}
 
@@ -557,7 +558,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 			testLink.routeSend <- newLocalTransportTestMessage(bound, 64)
 			f.run(testLink)
 			synctest.Wait()
-			time.Sleep(f.settings.WriteTimeout - time.Nanosecond)
+			time.Sleep(f.settings.clientStallTimeout() - time.Nanosecond)
 			for messageIndex := range bound + 1 {
 				message := testLink.receive(t, f.transport.receive, "a resident batch 1 ns inside its budget")
 				if localTransportTestMessageIndex(message) != messageIndex {
@@ -571,7 +572,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 			}
 		})
 
-		// stalled: detaches at exactly WriteTimeout
+		// stalled: detaches at exactly clientStallTimeout
 		synctest.Test(t, func(t *testing.T) {
 			f := newLocalTransportPumpFixture(t, context.Background(), settings(), 16)
 			defer f.close()
@@ -585,7 +586,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 			dropsBefore, _ := snapshotLocalTransportDrops(receiveQueueBoundaryLocalTransportReceive)
 			f.run(testLink)
 			synctest.Wait()
-			time.Sleep(f.settings.WriteTimeout - time.Nanosecond)
+			time.Sleep(f.settings.clientStallTimeout() - time.Nanosecond)
 			synctest.Wait()
 			if !testLink.attached() {
 				t.Fatalf("bound %d: the link detached before the resident batch's budget ended", bound)
@@ -620,7 +621,7 @@ func TestLocalTransportResidentPumpRefusedByAClosedQueue(t *testing.T) {
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			settings := localTransportTestSettings()
-			settings.ExchangeBufferSize = c.bound
+			settings.ToClientBufferSize = c.bound
 			f := newLocalTransportPumpFixture(t, context.Background(), settings, 16)
 			defer f.close()
 			testLink := f.attach()
@@ -861,7 +862,7 @@ func TestLocalTransportBackpressure(t *testing.T) {
 	warmLocalTransportPool()
 	synctest.Test(t, func(t *testing.T) {
 		settings := localTransportTestSettings()
-		settings.ExchangeBufferSize = 4
+		settings.FromClientBufferSize = 4
 		settings.ExchangeWriteBatchCount = 2
 		f := newLocalTransportPumpFixture(t, context.Background(), settings, 2)
 		defer f.close()
@@ -1035,7 +1036,8 @@ func TestLocalTransportPoolOwnershipUnderTeardown(t *testing.T) {
 	for _, c := range cases {
 		synctest.Test(t, func(t *testing.T) {
 			settings := localTransportTestSettings()
-			settings.ExchangeBufferSize = c.bufferSize
+			settings.ToClientBufferSize = c.bufferSize
+			settings.FromClientBufferSize = c.bufferSize
 			f := newLocalTransportPumpFixture(t, context.Background(), settings, c.routeQueueSize)
 			testLink := f.attach()
 			witnesses := c.load(f, testLink)
@@ -1100,7 +1102,8 @@ func TestLocalTransportAttachRefusals(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	settings := localTransportTestSettings()
-	settings.ExchangeBufferSize = 4
+	settings.ToClientBufferSize = 4
+	settings.FromClientBufferSize = 4
 	resident := newResidentCallbackLifecycleFixture(t, ctx, settings)
 	defer resident.CloseAndWait(context.Background())
 	exchange := &Exchange{
@@ -1674,7 +1677,8 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		settings := localTransportTestSettings()
-		settings.ExchangeBufferSize = 1
+		settings.ToClientBufferSize = 1
+		settings.FromClientBufferSize = 1
 		// the pump holds exactly one frame
 		settings.ExchangeWriteBatchCount = 1
 		exchange := &Exchange{

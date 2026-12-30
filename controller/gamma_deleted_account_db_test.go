@@ -116,7 +116,7 @@ func TestGammaDeletedAccountIsNeverToppedUp(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammadeletetopup")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "gammadeletetopup")
 		f.run()
 		// a data code: the account pays with gamma, and its own balance is empty
 		hotkey := gammaDeletedTestBuy(t, f, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib, Delivery: model.CryptoDeliveryCode})
@@ -175,7 +175,7 @@ func TestGammaDeletedAccountIsNeverUpgradedAtItsClientLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammadeleteseat")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "gammadeleteseat")
 		f.run()
 		hotkey := gammaDeletedTestBuy(t, f, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib, Delivery: model.CryptoDeliveryCode})
 		paidBalance := f.sim.deposit(hotkey).balance

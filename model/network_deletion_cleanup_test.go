@@ -808,14 +808,15 @@ var deletedNetworkKeptTables = map[string]string{
 	// 180 days (AuditEventExpiration); no index leads with its device
 	"audit_provider_event": deletedNetworkKeepRetention,
 	// 24 hours after it completes (session.ExpireSessionReceipts)
-	"network_session_operation":          deletedNetworkKeepRetention,
-	"network_session_index_outbox":       deletedNetworkKeepRetention,
-	"network_extender_block_report":      deletedNetworkKeepRetention,
-	"network_extender_latency":           deletedNetworkKeepRetention,
-	"provider_bandwidth_quota":           deletedNetworkKeepRetention,
-	"provider_egress_country_site_tally": deletedNetworkKeepRetention,
-	"provider_egress_h3_place":           deletedNetworkKeepRetention,
-	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
+	"network_session_operation":           deletedNetworkKeepRetention,
+	"network_session_index_outbox":        deletedNetworkKeepRetention,
+	"network_extender_block_report":       deletedNetworkKeepRetention,
+	"network_extender_latency":            deletedNetworkKeepRetention,
+	"provider_bandwidth_quota":            deletedNetworkKeepRetention,
+	"provider_egress_country_site_tally":  deletedNetworkKeepRetention,
+	"provider_egress_country_trial_tally": deletedNetworkKeepRetention,
+	"provider_egress_h3_place":            deletedNetworkKeepRetention,
+	"provider_egress_ipv6_place":          deletedNetworkKeepRetention,
 	// the provider list's hourly transfer sums and the disputed contracts
 	// they counted, the current UTC day and the two before it
 	// (provider_transfer_rollup.go)

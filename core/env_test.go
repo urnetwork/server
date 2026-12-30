@@ -34,9 +34,9 @@ func (self *stubAuthenticator) Authenticate(ctx context.Context, audience string
 func testProcessDbGrants() map[string]bool {
 	return map[string]bool{
 		"api": true, "taskworker": true, "connect": true, "gossip": true, "mcp": true, "monitor": true,
-		"proxy": true, "competitionworker": true,
-		"all": true,
-		"dns": true, "mxedge": true, "mxedge-platform": true, "smtpedge": true, "compute": true, "searchsigner": true,
+		"proxy": true,
+		"all":   true,
+		"dns":   true, "mxedge": true, "mxedge-platform": true, "smtpedge": true, "compute": true, "searchsigner": true,
 		"evs": false, "gkm": false, "sockets": false, "tlsedge": false, "dnssigner": false,
 	}
 }

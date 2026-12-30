@@ -420,36 +420,6 @@ it here in the same change. Ordinary assertion verbs such as `Accepts`,
 | helper process | Child test binary used to measure process-level resource/lifecycle behavior under controlled environment settings. It must reconcile workers and baselines before exit. |
 | local test environment | Repository's configured local Postgres, Redis, vault/config, and loopback services. “Local” describes deployment scope, not a mocked database. |
 
-## `sim-latency` statistical qualifiers
-
-These terms occur in tests under `server/connect/sim-latency`. That simulator
-models fleet/provider-selection behavior; it is separate from PERFVAR's
-packet-level full-TUN harness.
-
-| Qualifier | Meaning |
-|---|---|
-| fleet | Generated population of sites, providers, clients, and workloads used by the latency simulator. A fixed configuration/seed must reproduce it. |
-| site tree | Generated hierarchy/topology traversed by the simulator. Termination tests guard against recursive/cyclic generation. |
-| crawl | Measurement traversal over the simulated fleet. Cancellation must join workers rather than leak them. |
-| run artifact | CSV or `run.json` containing one measurement window, configuration identity, rows, and summaries. Round-trip tests require lossless parse/write semantics. |
-| sidecar | Metadata JSON paired with a CSV by filename convention, including the exact measurement window and configuration hash. |
-| configuration hash | Digest of every setting that affects comparability. Runs with mismatched hashes are not silently compared. |
-| replicate | Independent repeat of the same resolved experiment used to estimate run-to-run variability. |
-| sample | One observation included in a metric. The test names say when maximum connection counts or other values are sampled rather than continuously tracked. |
-| quantile | Value at a distribution fraction. `p05`, `p50`, and `p95` mean the 5th percentile, median, and 95th percentile. |
-| TTFB | Time to first response byte. It measures response start latency, not total transfer completion. |
-| Student-t survival function (`StudentTSf`) | Upper-tail probability of Student's t distribution for a statistic and degrees of freedom. |
-| Student-t critical value (`StudentTCrit`) | Threshold t statistic for a selected tail probability and degrees of freedom. |
-| Welch comparison | Unequal-variance two-sample t comparison used when replicate samples, rather than a precomputed environmental baseline, support the verdict. |
-| Holm adjustment | Step-down correction of multiple p-values that controls family-wise false positives across the metric family. |
-| block bootstrap | Resampling contiguous time blocks rather than independent rows so the estimated standard error retains short-range correlation. A fixed seed makes the estimate deterministic. |
-| baseline | Prior estimate of normal environmental mean/standard deviation or noise floor for each metric. It is not the same as a packet-counter measurement boundary. |
-| verdict `A better` | A is significantly favorable on the required primary metrics under the configured comparison and multiple-testing guard. |
-| indistinguishable | Evidence does not support a significant difference at the configured threshold. It does not prove exact equality. |
-| fail-rate guard | Prevents a latency/throughput improvement from winning if it causes an unacceptable request failure rate. |
-| block fallback | Comparison uses block-derived uncertainty when available and follows the documented fallback when block evidence is insufficient. It is unrelated to route/encryption fallback. |
-| round trip, for config/artifact | Serialize then parse and recover the same semantic value. It is unrelated to network RTT. |
-
 ## Common test-name mechanics
 
 | Word | Meaning in names |

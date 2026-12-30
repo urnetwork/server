@@ -272,7 +272,7 @@ func TestReengagementResultsRowsKeepWhatTheyMeasured(t *testing.T) {
 			server.Raise(ReplaceReengagementResults(ctx, day, day, rows, computedAt))
 		}
 		read := func() map[string]*ReengagementResultsRow {
-			rows, _ := ListReengagementResults(ctx, ReengagementResultsFilter{From: day, To: day})
+			rows := Testing_ReadReengagementResults(ctx, day, day)
 			byArm := map[string]*ReengagementResultsRow{}
 			for _, r := range rows {
 				byArm[r.Variant] = r
@@ -338,12 +338,12 @@ func TestReengagementResultsRowsKeepWhatTheyMeasured(t *testing.T) {
 }
 
 // The results' settings: rollup_days from reengagement.yml's `results` over the
-// default, and a page's size within its bounds.
+// default.
 func TestReengagementResultsSettingsLayTheConfig(t *testing.T) {
 	defaults := reengagement.DefaultResultsSettings()
 	for days, want := range map[int]int{0: defaults.RollupDays, -3: defaults.RollupDays, 45: 45} {
 		cfg := NewReengagementConfigForTest(&ReengagementConfig{Results: ReengagementResultsConfig{RollupDays: days}})
-		if got := cfg.ResultsSettings(); got.RollupDays != want || got.PageLimit != defaults.PageLimit {
+		if got := cfg.ResultsSettings(); got.RollupDays != want {
 			t.Errorf("rollup_days %d: %d, want %d", days, got.RollupDays, want)
 		}
 	}

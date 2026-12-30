@@ -56,7 +56,7 @@ type jwtRejectionsScope struct {
 // optional; non-Server frontends and Grafana do not export the session counter.
 func jwtRejectionsService(service string) bool {
 	switch service {
-	case "api", "connect", "alt", "proxy", "taskworker", "competitionworker":
+	case "api", "connect", "alt", "proxy", "taskworker":
 		return true
 	default:
 		return false

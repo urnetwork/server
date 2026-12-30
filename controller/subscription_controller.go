@@ -1071,8 +1071,6 @@ type PlaySubscriptionPurchaseLineItem struct {
 	// OfferDetails names the base plan and offer the purchase was made under;
 	// the welcome offer is recognized by its offer tag
 	OfferDetails *PlayOfferDetails `json:"offerDetails,omitempty"`
-	// SignupPromotion is set when a Play promotion code was applied at signup
-	SignupPromotion *PlaySignupPromotion `json:"signupPromotion,omitempty"`
 	// DeferredItemReplacement names the product that takes the item's place at
 	// the renewal, where the customer changed plans from then on
 	DeferredItemReplacement *PlayDeferredItemReplacement `json:"deferredItemReplacement,omitempty"`
@@ -1110,17 +1108,6 @@ func playJsonPresent(raw json.RawMessage) bool {
 // testPurchase is whether the purchase is a license tester's.
 func (self *PlaySubscription) testPurchase() bool {
 	return playJsonPresent(self.TestPurchase)
-}
-
-// PlaySignupPromotion is exactly one of oneTimeCode (a single-use code; the
-// API reports no identifier for it) or vanityCode (a custom code, named).
-type PlaySignupPromotion struct {
-	OneTimeCode *struct{}       `json:"oneTimeCode,omitempty"`
-	VanityCode  *PlayVanityCode `json:"vanityCode,omitempty"`
-}
-
-type PlayVanityCode struct {
-	PromotionCode string `json:"promotionCode,omitempty"`
 }
 
 type PlayOfferDetails struct {
@@ -3229,24 +3216,6 @@ type HeliusWebhookResult struct {
 
 const solanaUsdcMint = model.SolanaUsdcMint
 
-// The one source of where a Solana Pay payment goes. The webhook credits a
-// USDC transfer to any of these; the first is the one every intent path
-// quotes (solanaPaymentRecipient). Clients pay the address the quote names
-// and keep none of their own, so rotating the receiver is an edit here: the
-// new address first, and the old one listed after it while payments quoted
-// to it can still arrive.
-var solanaReceiverAddresses = []string{
-	"4Fj9RCwJqHLdLNK28DwWHunHqWapxKbbzeYZLmreSYCM", // coinbase account address
-	"74UNdYRpvakSABaYHSZMQNaXBVtA6eY9Nt8chcqocKe7", // deprecating this
-}
-
-// The receiver a client is told to pay: the one every intent result names
-// (SolanaPaymentIntentResult.Recipient, PayDataSolanaIntentResult.Recipient)
-// and the one the browser-wallet transfer pays (CreateSolanaPaymentTransaction).
-func solanaPaymentRecipient() string {
-	return solanaReceiverAddresses[0]
-}
-
 // db lookups and writes HeliusWebhook makes, as seams so a test can drive a batch
 // (including a failed write) without Postgres
 var (
@@ -3596,23 +3565,12 @@ func solanaDecidePaymentMatching(
 	// nothing.
 	//
 	// The amount is checked below, against what they were actually QUOTED.
-	paymentReceived := false
 	var tokenAmountReceived float64
-
-	for _, tokenTransfer := range transaction.TokenTransfers {
-
-		if tokenTransfer.Mint == solanaUsdcMint &&
-			slices.Contains(solanaReceiverAddresses, tokenTransfer.ToUserAccount) &&
-			0 < tokenTransfer.TokenAmount {
-			paymentReceived = true
-			if tokenAmountReceived < tokenTransfer.TokenAmount {
-				tokenAmountReceived = tokenTransfer.TokenAmount
-			}
-		}
-
+	for _, tokenTransfer := range solanaReceivedUsdcTransfers(transaction) {
+		tokenAmountReceived = max(tokenAmountReceived, tokenTransfer.TokenAmount)
 	}
 
-	if !paymentReceived {
+	if tokenAmountReceived <= 0 {
 		glog.Infof("HeliusWebhook: no USDC payment found for transaction: %s", transaction.Signature)
 		return &solanaPaymentDecision{
 			action:      solanaPaymentActionSkip,
@@ -3697,6 +3655,14 @@ func solanaDecidePaymentMatching(
 				decision.tokenAmountUsd,
 			)
 		case solanaPaymentActionRecord:
+			if tokenAmountReceived < DefaultSolanaReceiverSweepSettings().DustUsd {
+				// address poisoning, far less than anything we sell: not
+				// recorded, as the receiver leg passes it over
+				return &solanaPaymentDecision{
+					action:      solanaPaymentActionSkip,
+					skipMessage: "Ignoring a dust transfer",
+				}
+			}
 			glog.Errorf(
 				"HeliusWebhook: no payment intent found for transaction: %s; recording as unfulfilled (%s)\n",
 				transaction.Signature,

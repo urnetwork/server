@@ -68,7 +68,7 @@ func TestAuthNetworkClientExitClassWithoutSupplySpendsTheCreateRate(t *testing.T
 		ctx := context.Background()
 		defer testUniqueExitEnv(t, func() []*testExitProvider { return nil })()
 		searches := 0
-		defer Testing_SetExitClassSupplySource(func(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string) (bool, error) {
+		defer Testing_SetExitClassSupplySource(func(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string, strict bool) (bool, error) {
 			searches += 1
 			return false, nil
 		})()

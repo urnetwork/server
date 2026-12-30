@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server/model"
 )
 
@@ -24,7 +25,8 @@ var paymentFailuresRepairedEntitlementMarkets = []string{"apple", "google", "sol
 // The recurring markets, whose renewal can still bill once its account is
 // deleted: the subscription markets but the one-time crypto ones, which are
 // prepaid fixed windows. Each has its own disposition (paymentFailureFinding);
-// a test holds this list to the model's markets.
+// Google's is a note, not a finding (check). A test holds this list to the
+// model's markets.
 var paymentFailuresOrphanMarkets = []string{"apple", "gamma", "google", "stripe"}
 
 // paymentFailuresSqlList renders source-owned market names, never input, as
@@ -327,6 +329,14 @@ func (self paymentFailuresProbe) check(ctx context.Context, env *probeEnv) ([]fi
 		if err != nil || newestAge < 0 || newestAge > oldestAge {
 			return nil, fmt.Errorf("payment failures returned an invalid newest age")
 		}
+		if kind == "orphan_renewal" && target == "google" {
+			// Play renewals of deleted accounts are a note. The history stays
+			// until its paid window ends, after a trial too, and does not show
+			// whether Play still charges: a charge that no live network can be
+			// credited for is a credit_unfulfillable event.
+			glog.Infof("[monitor]deleted accounts with an in-window Google Play renewal: count=%d oldest_age_seconds=%d newest_age_seconds=%d\n", count, oldestAge, newestAge)
+			continue
+		}
 		finding, err := paymentFailureFinding(kind, target, count, oldestAge, newestAge)
 		if err != nil {
 			return nil, err
@@ -370,11 +380,6 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.observed = fmt.Sprintf("kind=%s target=%s deleted_owner_count=%d oldest_renewal_start_age_seconds=%d newest_renewal_start_age_seconds=%d", kind, target, count, oldestAge, newestAge)
 		common.action = "Using authorized provider tooling, determine whether each deleted owner's provider subscription remains active and complete the supported cancellation or support workflow. Compare exact running artifacts with current-main Server commit 2b28387a, which adds the network-row deletion/credit fence plus provider-confirmed cancellation-before-delete for Stripe and failure propagation, and commit df2ea15b, which adds complete bounded Stripe subscription discovery. Deploy API and Taskworker only where those runtime capabilities are absent. Stripe subscriptions missing active local renewal metadata remain a separate discovery gap until df2ea15b is present. Apple and Google disposition is separate policy, not evidence that Stripe cancellation covered them. Retain financial history; do not recreate the network, grant Pro, or infer current billing from the local row alone."
 		common.verify = "Every affected deleted owner has a provider-side disposition; a failed Stripe cancellation retains the network; delayed paid writers stop before consuming their ledger or intent; and no new deleted owner enters this aggregate through two reconciliation windows. Alert disappearance from natural expiry alone is not causal closure."
-		if target == "google" {
-			common.mechanism = "Account deletion removed the owner while its local Google renewal remains in the paid window. The aggregate counts distinct deleted owners rather than renewal rows. Google Play cancellation stops future payments without ending the paid local window, so successful cancellation before deletion can produce this same aggregate. Local history alone establishes neither current provider billing nor the deletion's artifact or ordering."
-			common.action = "Establish each deleted owner's Google Play provider-side disposition with authorized tooling, including whether future payments are stopped. Compare the exact running API artifact with Server commit 1a67d9d3 (Google Play cancellation before deletion) and commit cd881b22 (one store snapshot plus renewal recheck under the deletion lock); repair or deploy only where those capabilities are absent. Verify the shared payment network-row fence from commit 2b28387a separately in API and Taskworker. A source checkout or renewal start age does not establish the historical deletion artifact or deletion time. Retain financial history; do not recreate the network, grant Pro, or infer current billing from the local row alone."
-			common.verify = "Every affected deleted owner has a Google Play provider-side disposition; failed Play cancellation or a renewal outside the checked snapshot retains the network; and no new unresolved provider disposition appears through two reconciliation/deletion windows. Confirmed canceled paid-window history may remain in the aggregate until expiry. Alert disappearance from natural expiry alone is not causal closure."
-		}
 		if target == "gamma" {
 			common.mechanism = "Account deletion removed the owner while its local gamma renewal is still in its paid window. The aggregate counts distinct deleted owners rather than renewal rows. A plan paid with gamma renews through our own biller, not a store. Before server commit 57f98311f, deletion neither refused nor cancelled it, the account's gamma_account row (automatic renewal, plan and deposit hotkey) survived it switched on, and the biller renewed from that row near the end of the term without reading the network, so it could charge the deposit for an account the credit can no longer reach: the credit stops on the missing network. From 57f98311f, deletion turns that row's renewal, top-up and seat upgrade off, voids the account's open intents and waits for a charge in flight to be credited, and the biller charges nothing whose network is gone; on such a build this is the paid term's history running out, as a store's is after a cancellation."
 			common.action = "Compare the running taskworker and api artifacts with server commit 57f98311f. On an older build, stop the deleted owner's automatic gamma renewal with the owner's go before the term ends. On any build, check whether the biller made and charged a renew, top-up or seat intent for the deleted owner that was never credited (a gamma_alarm of kind credit_unfulfillable): that payment needs an authorized refund or support disposition, since gamma itself cannot be refunded on chain. Retain financial history; do not recreate the network, grant Pro, or credit another account from the local row."

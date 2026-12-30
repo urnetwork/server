@@ -50,8 +50,6 @@ var platformTestTargets = []platformTestTarget{
 // Tracked modules the check leaves out, by directory, with the reason. Every
 // other module is checked, so a new one is covered without a change here.
 var platformTestExcludedModuleDirReasons = map[string]string{
-	"connect/sim-latency/baseline": "preserved evidence that verify.sh checks against its MANIFEST.sha256: it does not build (it imports the server module without requiring it), and test-dirs.sh keeps it out of every suite",
-	"connect/sim-latency/baseline/prelaunch-cold-r9-2026-10-25/principal-reproduction": "part of the preserved baseline: its files are fixed by the baseline's manifest, and test-dirs.sh keeps it out of every suite",
 	"third_party/pgx": "pgx's fork: server's packages import it, so the root module's vet compiles it for every target; its own tests run only with URNETWORK_TEST_THIRD_PARTY=1 and need a dependency set no build uses",
 }
 

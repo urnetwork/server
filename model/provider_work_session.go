@@ -73,8 +73,12 @@ func providerWorkLockCurrentSessionMutationInTx(ctx context.Context, tx server.P
 
 // The compatibility bridge and endpoint key/order are identical for both
 // isolation modes. Only the old-snapshot guard depends on the caller's mode.
+// The fences and the setting that turns the journal's trigger on serve the
+// signer alone. Without one, configured or pinned in ctx, the connection owner
+// runs none of these statements and its mutation is not journaled (server
+// db_provider_work_session_opt_in.go).
 func providerWorkLockSessionMutationHeadInTx(ctx context.Context, tx server.PgTx, lockHead bool, clientIds ...server.Id) {
-	if len(clientIds) == 0 {
+	if len(clientIds) == 0 || providerWorkSessionSourceFromContext(providerWorkSessionContext(ctx)) == nil {
 		return
 	}
 	server.Raise(ctx.Err())
@@ -88,6 +92,40 @@ func providerWorkLockSessionMutationHeadInTx(ctx context.Context, tx server.PgTx
 	server.Raise(errors.Join(err, ctx.Err()))
 	_, err = tx.Exec(ctx, `SELECT set_config('urnetwork.provider_work_cooperating','1',true)`)
 	server.Raise(errors.Join(err, ctx.Err()))
+}
+
+// The maintenance form of the endpoint fence, for one client: the shared
+// bridge, the fence and the session head are each taken without waiting, and
+// false means one is held elsewhere, so the caller defers the client's rows.
+// With true the transaction journals its mutations. Without a signer there is
+// no fence to take and nothing to journal, and the caller proceeds.
+func providerWorkTryLockSessionMutationInTx(ctx context.Context, tx server.PgTx, clientId server.Id) bool {
+	if providerWorkSessionSourceFromContext(providerWorkSessionContext(ctx)) == nil {
+		return true
+	}
+	var acquired bool
+	err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(-776::bigint)`).Scan(&acquired)
+	server.Raise(errors.Join(err, ctx.Err()))
+	if !acquired {
+		return false
+	}
+	err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(776,('x'||substr(md5($1::uuid::text),1,8))::bit(32)::int)`, clientId).Scan(&acquired)
+	server.Raise(errors.Join(err, ctx.Err()))
+	if !acquired {
+		return false
+	}
+	var busy bool
+	err = tx.QueryRow(ctx, `WITH owned AS (
+		 SELECT client_id FROM provider_work_session_head WHERE client_id=$1 FOR UPDATE SKIP LOCKED)
+		 SELECT EXISTS(SELECT 1 FROM provider_work_session_head WHERE client_id=$1)
+		 AND NOT EXISTS(SELECT 1 FROM owned)`, clientId).Scan(&busy)
+	server.Raise(errors.Join(err, ctx.Err()))
+	if busy {
+		return false
+	}
+	_, err = tx.Exec(ctx, `SELECT set_config('urnetwork.provider_work_cooperating','1',true)`)
+	server.Raise(errors.Join(err, ctx.Err()))
+	return true
 }
 
 // Every session mutation owner writes network_client_connection under its

@@ -136,9 +136,10 @@ func Testing_SetMaxSessions(maxSessions int) func() {
 // exempts (owner decision 2026-11-18, ~23:50Z): a top-level client that
 // declared provide intent, while its qualification (a registered Public
 // provide key, a passing egress probe, the reliability floor) is pending or
-// qualified and its intent connection is live: ClientCapExemptUntil, the one
-// predicate both apply. A client with only a Stream key (every connected app),
-// a hosted proxy, and a network-only or friends-and-family provider count.
+// qualified, or it failed and is exempt in its address group, and its intent
+// connection is live: ClientCapExemptUntil, the one predicate both apply. A
+// client with only a Stream key (every connected app), a hosted proxy, and a
+// network-only or friends-and-family provider count.
 //
 // A provider install, a top-level client created with provide intent, skips
 // the creation gates of the client limits (AuthNetworkClientArgs.ProvideIntent)
@@ -312,11 +313,17 @@ func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, c
 	clientCapSessionMirror.entries[clientId] = entry
 }
 
-// recoverSessionRefusal, deferred by a minting route's model entry, returns a
-// session refusal its transaction raised (a *session.SessionError, such as the
-// cap's 409 session_limit_reached) as the route's error, which the router
-// answers with its status and code. Raised, it escaped the route as a 500
-// (session1118 D F1). Any other panic continues.
+// recoverSessionRefusal, deferred by the model entry of a route that mints or
+// registers a session, returns what its transaction raised as the route's
+// error, where the router has an answer for it:
+//   - a session refusal (a *session.SessionError, such as the cap's 409
+//     session_limit_reached), with its status and code;
+//   - a session store that did not answer, as session.ErrAuthUnavailable: 503
+//     with a retry hint. The raise rolled the transaction back, so the same
+//     request can be made again. The cause goes to the log.
+//
+// Raised, either escaped the route as a 500 (session1118 D F1). Any other
+// panic continues.
 func recoverSessionRefusal[R any](result *R, err *error) {
 	recovered := recover()
 	if recovered == nil {
@@ -328,6 +335,13 @@ func recoverSessionRefusal[R any](result *R, err *error) {
 			var zero R
 			*result = zero
 			*err = recoveredErr
+			return
+		}
+		if errors.Is(recoveredErr, session.ErrAuthUnavailable) || errors.Is(recoveredErr, session.ErrSessionStoreUnavailable) {
+			glog.Infof("[auth]session mint unavailable: %s\n", recoveredErr)
+			var zero R
+			*result = zero
+			*err = session.ErrAuthUnavailable
 			return
 		}
 	}

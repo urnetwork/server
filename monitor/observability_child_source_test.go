@@ -68,6 +68,8 @@ case "$*" in
     printf '%s\n' 'LISTEN 0 4096 127.0.0.1:19191 192.0.2.1:*'
     case "$CHILD_SOURCE_SHAPE" in mixed|mixed-positive)
      printf '%s\n' 'LISTEN 0 4096 127.0.0.1:19192 192.0.2.1:*';;
+    neighbors|neighbors-mute|neighbors-cut|neighbors-starting)
+     printf '%s\n' 'LISTEN 0 4096 127.0.0.1:19193 192.0.2.1:*' 'LISTEN 0 4096 127.0.0.1:19194 192.0.2.1:*' 'LISTEN 0 4096 127.0.0.1:19195 192.0.2.1:*' 'LISTEN 0 4096 127.0.0.1:19196 192.0.2.1:*';;
     esac
     ;;
   esac
@@ -81,6 +83,13 @@ printf 'call\n' >> "$CHILD_SOURCE_TRACE"
 for argument; do url=$argument; done
 source_status=0
 positive="$CHILD_SOURCE_POSITIVE"
+# a gRPC port, a gossip port, a mute listener and another HTTP service
+case "$CHILD_SOURCE_SHAPE:$url" in
+ neighbors*:*:19193/*) exit 1;;
+ neighbors*:*:19194/*) exit 52;;
+ neighbors*:*:19195/*|neighbors-mute:*:19191/*) exit 28;;
+ neighbors*:*:19196/*) exit 22;;
+esac
 case "$CHILD_SOURCE_SHAPE:$url" in
  mixed:*:19191/*|mixed-positive:*:19191/*) source_status=28; positive=false;;
  mixed-positive:*:19192/*) positive=true;;
@@ -117,6 +126,11 @@ case "$url" in
     tails=0
     if [ "$positive" = true ]; then tails=-1; fi
     if [ "$CHILD_SOURCE_SHAPE" = malformed ]; then tails=synthetic-private-source; fi
+    # an answer that breaks off early, and a complete one before the first tail
+    case "$CHILD_SOURCE_SHAPE" in
+     neighbors-cut) printf '%s\n' 'loki_build_info{version="3.7.3"} 1'; exit 28;;
+     neighbors-starting) printf '%s\n' 'loki_build_info{version="3.7.3"} 1' 'process_start_time_seconds 1956803400.125'; exit 0;;
+    esac
     printf '%s\n' 'loki_build_info{version="3.7.3"} 1' 'process_start_time_seconds 1956803400.125' "loki_querier_tail_active $tails" 'loki_querier_tail_active_streams 0'
     ;;
    mimir-index)
@@ -386,6 +400,60 @@ func TestChildSourceRetainsIndependentPositives(t *testing.T) {
 				t.Fatal("independent admission loss lost its page identity")
 			}
 		}
+	}
+}
+
+// The bundle's gRPC and gossip ports and any other local service never identify
+// themselves as the child, so they leave the child's own reading complete.
+func TestChildSourceIgnoresOtherListeners(t *testing.T) {
+	for _, owner := range []string{"loki-tailers", "mimir-index", "mimir-shutdown", "mimir-balance", "mimir-admission"} {
+		output := childSourceExecute(t, childSourceControl{owner: owner, shape: "neighbors"})
+		if output.err != nil || !strings.Contains(output.body, "_count 1\n") {
+			t.Fatalf("%s: the child beside other listeners was not read: %v", owner, output.err)
+		}
+		for _, alert := range childSourceAlerts(t, owner, output) {
+			if alert.Class != "mimir-replacement-continuity-unverified" {
+				t.Errorf("%s: another listener created the finding %s", owner, alert.Class)
+			}
+		}
+		// a failed read of the child itself is still a gap beside them
+		fault := map[string]string{"loki-tailers": "metrics", "mimir-shutdown": "config"}[owner]
+		if fault == "" {
+			fault = "build-info"
+		}
+		childSourceRequireUnknown(t, owner, childSourceExecute(t, childSourceControl{owner: owner, shape: "neighbors", fault: fault, status: 28}))
+	}
+}
+
+// A child that listens but doesn't answer is found: no port identifies itself,
+// so the host has no child to observe. Loki and Mimir each page once.
+func TestChildSourceFindsMuteChild(t *testing.T) {
+	for owner, want := range map[string]struct {
+		class    string
+		severity Severity
+	}{
+		"loki-tailers":    {class: "loki-tail-child-missing", severity: SeverityPage},
+		"mimir-index":     {class: "mimir-child-missing", severity: SeverityPage},
+		"mimir-shutdown":  {class: "mimir-shutdown-child-missing", severity: SeverityWarn},
+		"mimir-balance":   {class: "cannot-observe", severity: SeverityWarn},
+		"mimir-admission": {class: "cannot-observe", severity: SeverityWarn},
+	} {
+		alerts := childSourceAlerts(t, owner, childSourceExecute(t, childSourceControl{owner: owner, shape: "neighbors-mute"}))
+		alert := requireAlertClass(t, alerts, want.class)
+		if alert.Severity != want.severity || alert.Sustain != 2 {
+			t.Errorf("%s: mute child reported as %s with sustain %d, want %s and 2", owner, alert.Severity, alert.Sustain, want.severity)
+		}
+	}
+}
+
+// A slow Loki's cut answer is a gap and one without the tail gauges, as while it
+// starts, is a warning. Neither is a missing child.
+func TestChildSourceFindsLokiWithoutItsTailGauges(t *testing.T) {
+	childSourceRequireUnknown(t, "loki-tailers", childSourceExecute(t, childSourceControl{owner: "loki-tailers", shape: "neighbors-cut"}))
+	alerts := childSourceAlerts(t, "loki-tailers", childSourceExecute(t, childSourceControl{owner: "loki-tailers", shape: "neighbors-starting"}))
+	alert := requireAlertClass(t, alerts, "loki-tail-accounting-invalid")
+	if len(alerts) != 1 || alert.Severity != SeverityWarn {
+		t.Fatalf("a Loki without its tail gauges reported %d findings, severity %s", len(alerts), alert.Severity)
 	}
 }
 

@@ -18,6 +18,10 @@ func exerciseProberShardConnectionDeadlineWait(t testing.TB, boundary string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	if boundary == "endpoint" {
+		// only a connection owner with a session signer waits on the endpoint
+		ctx = WithProviderWorkSessionSource(ctx, newProviderWorkSessionTestSource(t))
+	}
 	owner := shardTestOwner(t, ctx, shardTestKey(0))
 	handler := CreateNetworkClientHandler(ctx)
 	var deadline time.Time

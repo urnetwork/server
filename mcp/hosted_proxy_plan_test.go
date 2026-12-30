@@ -66,8 +66,8 @@ func hostedProxyTestX402(t *testing.T) {
 }
 
 // fetch and proxy_create say the same of a network whose plan has no hosted
-// proxies: that a person can add one, the Embed plan, the refusal's reason, and
-// where to buy the Team month, which comes first in what to do next. Neither
+// proxies: that a person can add one, where to write for special needs, the
+// refusal's reason, and where to buy the Team month, which comes first in what to do next. Neither
 // names Pro: agents buy Teams. fetch quotes nothing for it, though the Team
 // month is on sale and quoted at the proxy cap, since fetch takes no payment
 // from such a network. Where x402 does not sell the Team month they say what a
@@ -84,7 +84,7 @@ func TestHostedProxyThatNeedsProIsRefusedWithoutTerms(t *testing.T) {
 		t.Fatal("a hosted proxy that needs Pro was quoted")
 	}
 
-	message := "Hosted proxies need a plan that this network doesn't have. A person can add a plan at https://ur.io. For many proxies, ask about the Embed plan at https://ur.io/embed."
+	message := "Hosted proxies need a plan that this network doesn't have. A person can add a plan at https://ur.io. Special proxy needs? Tell us about your use case: support@ur.io"
 	nextStep := "Buy a Team month by x402 at POST /x402/purchase, sku_id team_1month, then call again. Or a person on the account adds a plan at https://ur.io."
 	result, out, err := fetchUpgradeResult(upgrade)
 	connect.AssertEqual(t, err, nil)
@@ -123,7 +123,7 @@ func TestHostedProxyThatNeedsProIsRefusedWithoutTerms(t *testing.T) {
 }
 
 // What a new proxy's answer adds in the 30 days: when the proxy stops, how it is
-// kept and the Embed plan. The Team month is named where x402 sells it, except to
+// kept and where to write for special needs. The Team month is named where x402 sells it, except to
 // a store's client, which is told of no payment, and Pro nowhere.
 func TestNewHostedProxySaysWhenItStops(t *testing.T) {
 	hostedProxyTestX402(t)
@@ -135,7 +135,7 @@ func TestNewHostedProxySaysWhenItStops(t *testing.T) {
 	requireEndStep := func(name string, listingSafe bool, teamNamed bool) {
 		t.Helper()
 		endStep := hostedProxyEndStep(plan, listingSafe)
-		for _, says := range []string{"2027-02-19 17:00 UTC", "a person can add a plan at https://ur.io", "ur.io/embed"} {
+		for _, says := range []string{"2027-02-19 17:00 UTC", "a person can add a plan at https://ur.io", "Special proxy needs? Tell us about your use case: support@ur.io"} {
 			if !strings.Contains(endStep, says) {
 				t.Errorf("%s: %q lacks %q", name, endStep, says)
 			}
@@ -176,8 +176,8 @@ func TestListingSafeClientIsToldAHostedProxyNeedsProInPlainWords(t *testing.T) {
 				t.Errorf("%s shows a store client %q: %s", name, word, encoded)
 			}
 		}
-		if !strings.Contains(resultText(result), "ur.io/embed") {
-			t.Errorf("%s does not name the Embed plan: %s", name, resultText(result))
+		if !strings.Contains(resultText(result), "Special proxy needs? Tell us about your use case: support@ur.io") {
+			t.Errorf("%s does not say where to write for special needs: %s", name, resultText(result))
 		}
 	}
 }
@@ -220,6 +220,13 @@ func TestFetchRefusesANetworkThatNeedsProBeforeItPays(t *testing.T) {
 				ctx,
 				`UPDATE network SET create_time = $2 WHERE network_id = $1`,
 				networkId,
+				now.Add(-100*day),
+			))
+			// its address is as old: a sign-up writes both at once
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_user_auth_password SET create_time = $2 WHERE user_id = $1`,
+				userId,
 				now.Add(-100*day),
 			))
 		})

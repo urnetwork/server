@@ -528,7 +528,8 @@ func GrantTeamX402MonthInTx(
 }
 
 // A Team month where the binary links no Team (the file header): the month's own
-// row, the Pro renewal and Pro's data for the same window. The paid Pro days that the
+// row, the Pro renewal and Pro's data for the same window, in a second no other x402
+// month has (X402MonthStartInTx). The paid Pro days that the
 // month covers are added after everything the network has paid for.
 func grantTeamX402MonthBeforeTeamsInTx(
 	ctx context.Context,
@@ -544,6 +545,7 @@ func grantTeamX402MonthBeforeTeamsInTx(
 	if plan.Live && plan.EndTime != nil {
 		startTime = *plan.EndTime
 	}
+	startTime = X402MonthStartInTx(tx, ctx, networkId, startTime, TeamX402PeriodDuration)
 	endTime = startTime.Add(TeamX402PeriodDuration)
 	addTeamX402PeriodInTx(ctx, tx, networkId, &teamX402Period{
 		transactionId: transactionId,

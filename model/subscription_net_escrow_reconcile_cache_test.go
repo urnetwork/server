@@ -12,9 +12,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The current page must publish its cached amount before the next discovery
-// query takes its escrow relation lock. The baseline instead waits in the full
-// census before publication; no timing-based speedup assertion is needed.
+// A pass whose page is cached publishes its amount and ends while another
+// session holds the escrow history. A pass that reads the history, for the page
+// or for balances that are not current, waits for it instead.
 func TestNetEscrowReconcileWarmPageAvoidsHistory(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -42,54 +42,40 @@ func TestNetEscrowReconcileWarmPageAvoidsHistory(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			r := result{}
-			server.HandleError(func() { r.drift, r.count = ReconcileCachedNetEscrow(ctx) }, func(err error) { r.err = err })
-			done <- r
+			ended := result{}
+			server.HandleError(func() { ended.drift, ended.count = ReconcileCachedNetEscrow(ctx) }, func(err error) { ended.err = err })
+			done <- ended
 		}()
 
-		observedWait, censusWait := false, false
-		waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
+		// the lock ends with the wait, so a pass that needs the history joins
+		waitCtx, waitCancel := context.WithTimeout(ctx, 15*time.Second)
 		defer waitCancel()
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
-		for !observedWait && waitCtx.Err() == nil {
-			server.Db(ctx, func(observer server.PgConn) {
-				server.Raise(observer.QueryRow(ctx, `
-					SELECT count(*) > 0,
-						COALESCE(bool_or(position('SELECT requested_balance.balance_id,' IN activity.query)>0),false)
-					FROM pg_locks held JOIN pg_stat_activity activity ON activity.pid=held.pid
-					WHERE held.relation='transfer_escrow'::regclass AND NOT held.granted
-						AND activity.datname=current_database() AND activity.state='active'
-						AND activity.wait_event='relation'`).Scan(&observedWait, &censusWait))
-			})
-			if !observedWait {
-				select {
-				case <-tick.C:
-				case <-waitCtx.Done():
-				}
-			}
-		}
-		publishedWhileHistoryHeld := Testing_NetEscrowByteCount(ctx, f.balanceId)
-		server.Raise(held.Rollback(ctx))
+		var r result
+		endedWhileHistoryHeld := false
 		select {
-		case r := <-done:
-			if r.err != nil || r.count != 1 || r.drift[f.sourceNetworkId] != -10001 {
-				t.Fatal("reconciliation did not join with the exact one-balance repair")
-			}
-		case <-ctx.Done():
-			t.Fatal("reconciliation did not join after history was released")
+		case r = <-done:
+			endedWhileHistoryHeld = true
+		case <-waitCtx.Done():
 		}
-		if !observedWait || censusWait || publishedWhileHistoryHeld != 10001 {
-			t.Fatalf("warm reconciliation revisited history: wait=%t census=%t published=%d", observedWait, censusWait, publishedWhileHistoryHeld)
+		server.Raise(held.Rollback(ctx))
+		if !endedWhileHistoryHeld {
+			select {
+			case <-done:
+			case <-ctx.Done():
+			}
+			t.Fatal("the pass waited for the escrow history")
+		}
+		if r.err != nil || r.count != 1 || r.drift[f.sourceNetworkId] != -10001 || Testing_NetEscrowByteCount(ctx, f.balanceId) != 10001 {
+			t.Fatalf("the pass checked %d balances with drift %v (%v), want the exact one-balance repair", r.count, r.drift, r.err)
 		}
 		t.Log("current warm page published 10001 legacy reservations while historical escrow access was held")
 	})
 }
 
-// Scheduled repair retains a live expired balance, reuses its current cache,
-// and rebuilds it after one contract changes without erasing its neighbor.
-// The exact operator dry run never warms PostgreSQL or changes Redis.
-func TestNetEscrowReconcileCacheNoncurrentInvalidation(t *testing.T) {
+// Scheduled repair reuses a current balance's cache, and rebuilds it after one
+// contract changes without erasing its neighbor. The exact operator dry run
+// retains a live expired balance, and never warms PostgreSQL or changes Redis.
+func TestNetEscrowReconcileCacheInvalidation(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -110,6 +96,7 @@ func TestNetEscrowReconcileCacheNoncurrentInvalidation(t *testing.T) {
 		if count != 1 || drift[f.sourceNetworkId] != -40 || cached || Testing_NetEscrowByteCount(ctx, f.balanceId) != 0 {
 			t.Fatal("dry run changed a mirror or failed to retain the expired live reservation")
 		}
+		setNetEscrowTestBalanceEnd(ctx, f.balanceId, server.NowUtc().Add(time.Hour))
 		for _, step := range []struct {
 			name   string
 			mutate bool

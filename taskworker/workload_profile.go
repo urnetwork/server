@@ -175,9 +175,6 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(model.MarkOauthApplicationsEnd)},
 		// the subnet operator's api makes agent keys too
 		{target: task.NewTaskTarget(model.RemoveEndedAgentKeyClients), schedule: model.ScheduleAgentKeyEnds},
-		{target: model.NewLegacyProviderTotalsTaskTarget()},
-		// armed by work.ScheduleSettlementAccountingTasks, as in production
-		{target: model.NewLegacyProviderTotalsDrainTaskTarget()},
 		{target: model.NewLegacyNetEscrowMirrorTaskTarget()},
 		// Queued by a contract quarantine in its commit.
 		{target: model.NewQuarantineReservationReleaseTaskTarget()},

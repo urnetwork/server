@@ -14,7 +14,9 @@ import (
 // which the config repository keeps as config/<env>/extender.yml. It is not
 // the vault resource of the same name, which holds the extender network's keys
 // (extender_config.go). It also sets the extenders' limit fan-out, limit_fan_out
-// (server.ExtenderLimitFanOut). The complete key set of this file is:
+// (server.ExtenderLimitFanOut), and how many accounts a day an extender's address
+// may create, account_daily_limit (server.ExtenderAccountDailyLimit). The complete
+// key set of this file is:
 //
 //	activation:
 //	  address:

@@ -79,6 +79,41 @@ func TestSubmitEgressHealthDropsTheFullTestForAServerThatPredatesIt(t *testing.T
 	}
 }
 
+// A server that predates the country check alone gets the run without it, once
+// refused and from then on, and keeps every other part.
+func TestSubmitEgressHealthDropsTheCountryCheckForAServerThatPredatesIt(t *testing.T) {
+	posts := []string{}
+	client := &Client{ServerUrl: "https://operator.example", OperatorSecret: "synthetic", Http: &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(request.Body)
+		if err != nil {
+			return nil, err
+		}
+		post, status, message := "", http.StatusOK, "{}"
+		if strings.Contains(string(raw), `"country_check"`) {
+			// what the strict decoder's refusal reads
+			post, status, message = "c", http.StatusBadRequest, "Bad request\n"
+		}
+		if strings.Contains(string(raw), `"dns"`) {
+			post += "d"
+		}
+		posts = append(posts, post)
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(message))}, nil
+	})}}
+	for range 2 {
+		result := dnsEvidenceResult(true)
+		result.UrlProbeEvidence.CountryCheck = &egresshealth.UrlProbeCountryCheckEvidence{OkCount: 1, TotalCount: 1, Evidence: &egresshealth.UrlProbeEvidence{}}
+		if err := client.SubmitEgressHealth(t.Context(), "synthetic-provider", result); err != nil {
+			t.Fatalf("a run was lost: %v", err)
+		}
+		if !result.UrlProbeEvidence.HasCountryCheck() {
+			t.Fatal("the run lost its check to the server's refusal")
+		}
+	}
+	if !slices.Equal(posts, []string{"cd", "d", "d"}) {
+		t.Fatalf("posts %q, want the check dropped after one refusal", posts)
+	}
+}
+
 // A run refused whatever it carries says nothing about its evidence: the next
 // run is sent whole again.
 func TestSubmitEgressHealthKeepsTheFullTestAfterAnUnrelatedRefusal(t *testing.T) {

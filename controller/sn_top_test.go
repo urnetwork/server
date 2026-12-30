@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"math"
 	"math/big"
 	"strings"
 	"testing"
@@ -124,6 +125,36 @@ func TestSnTopRowPrivacy(t *testing.T) {
 	claimedJson, _ := json.Marshal(claimed)
 	if strings.Contains(string(claimedJson), "hotkey") {
 		t.Fatalf("a row carries a hotkey: %s", claimedJson)
+	}
+}
+
+// The generation of a fleet is unsigned on the contract and a signed 64-bit
+// integer in the answer.
+func TestSnTopFleetGenerationIsASignedInteger(t *testing.T) {
+	for _, c := range []struct {
+		generation uint64
+		want       int64
+	}{
+		{generation: 2, want: 2},
+		{generation: math.MaxInt64, want: math.MaxInt64},
+		{generation: math.MaxInt64 + 1, want: math.MaxInt64},
+		{generation: math.MaxUint64, want: math.MaxInt64},
+	} {
+		rowJson, err := json.Marshal(snTopRowFromModel(&model.SnTopNetworkRow{SnTopNetworkProjection: model.SnTopNetworkProjection{Position: 1, Claimed: true}}, []*model.SnTopFleetRow{{
+			Key: model.SnTopFleetKey{Uid: 42, Generation: c.generation},
+		}}, nil))
+		connect.AssertEqual(t, err, nil)
+		var read struct {
+			Fleets []struct {
+				Generation int64 `json:"generation"`
+			} `json:"fleets"`
+		}
+		if err := json.Unmarshal(rowJson, &read); err != nil {
+			t.Errorf("generation %d: %v", c.generation, err)
+			continue
+		}
+		connect.AssertEqual(t, len(read.Fleets), 1)
+		connect.AssertEqual(t, read.Fleets[0].Generation, c.want)
 	}
 }
 

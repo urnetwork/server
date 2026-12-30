@@ -1,15 +1,12 @@
-// The latency split's reads and its shadow after an export, against a
-// database: the newest drained block's valid rows with each connection's
-// latency and throughput, the median of each provider's newest successful URL
-// probe tcp times, the shadow computed once per interval and published, the
-// read-only listing of the members flagged as possibly providing through
-// another provider, and the export's scores left as they were.
+// The latency split's reads, against a database: the newest drained block's
+// valid rows with each connection's latency and throughput, the median of each
+// provider's newest successful URL probe tcp times, and the read-only listing
+// of the members flagged as possibly providing through another provider.
 package model
 
 import (
 	"encoding/json"
 	"math"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -156,45 +153,6 @@ func TestSubnetLatencySplitReadsTheDrainedBlockAndUrlLatencies(t *testing.T) {
 		}
 		if len(members) != 1 || members[0].ClientId != f.clientIds[2] || members[0].LatencyMillis != 230 || members[0].LowestMillis != 100 || members[0].SubnetMembers != 3 || math.Abs(members[0].Ratio-2.3) > 1e-9 {
 			t.Fatalf("recursive members %+v, want the 230 ms provider of three", members)
-		}
-	})
-}
-
-func TestSubnetLatencyShadowRunsOncePerIntervalAndLeavesTheScores(t *testing.T) {
-	testEnv := server.DefaultTestEnv()
-	testEnv.RerunCount = 0
-	testEnv.Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		f := newSubnetLatencySplitDbFixture(t)
-		locationClientScores := subnetLatencyShadowTestScores(f.clientIds[:4])
-		before := subnetLatencyShadowTestCopyScores(locationClientScores)
-		previous := subnetLatencyShadowMetrics.summary
-
-		runSubnetLatencyShadow(ctx, locationClientScores, f.now)
-		summary := func() *subnetLatencyShadowSummary {
-			subnetLatencyShadowMetrics.stateLock.Lock()
-			defer subnetLatencyShadowMetrics.stateLock.Unlock()
-			return subnetLatencyShadowMetrics.summary
-		}()
-		if summary == nil || summary == previous || summary.blockNumber != f.blockNumber {
-			t.Fatalf("the shadow did not publish a computation of block %d", f.blockNumber)
-		}
-		if summary.sharedSubnets != 1 || summary.cutoffMembers != 1 || summary.recursiveMember != 1 {
-			t.Fatalf("shared %d cut off %d recursive %d", summary.sharedSubnets, summary.cutoffMembers, summary.recursiveMember)
-		}
-		if after := subnetLatencyShadowTestCopyScores(locationClientScores); !reflect.DeepEqual(before, after) {
-			t.Fatalf("the shadow changed the export's scores")
-		}
-
-		// a second export within the interval does not compute again
-		runSubnetLatencyShadow(ctx, locationClientScores, f.now.Add(time.Second))
-		again := func() *subnetLatencyShadowSummary {
-			subnetLatencyShadowMetrics.stateLock.Lock()
-			defer subnetLatencyShadowMetrics.stateLock.Unlock()
-			return subnetLatencyShadowMetrics.summary
-		}()
-		if again != summary {
-			t.Fatalf("a second export within the interval computed the shadow again")
 		}
 	})
 }
