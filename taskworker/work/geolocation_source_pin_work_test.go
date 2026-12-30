@@ -14,6 +14,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/sidecar/sidecartest/realhosts"
 )
 
 // TestSourceTLSConfigMandatesWebPKI is the cheap, direct assertion of the line
@@ -76,6 +77,7 @@ func requireRealSourceReachable(t testing.TB, host string) (addr string) {
 	if os.Getenv("URNETWORK_LIVE_THIRD_PARTY_TESTS") != "1" {
 		t.Skipf("observes the live %s certificate; set URNETWORK_LIVE_THIRD_PARTY_TESTS=1 to run", host)
 	}
+	realhosts.Live(t)
 	addr = net.JoinHostPort(host, "443")
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {

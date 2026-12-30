@@ -31,16 +31,6 @@ func configLogRefusal(err error) (int, string) {
 	return configLogError.Status, configLogError.Code
 }
 
-// A network whose log our servers hold, as api's routes ask before they take
-// base 1: these tests' networks are free, and a free network's log is on its
-// own devices.
-func holdTestNetworkLog(t testing.TB, ctx context.Context, networkId server.Id) {
-	t.Helper()
-	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A sequencer on T2's fake first cluster, installed for the test and removed after it.
 func installTestConfigLogSequencer(t testing.TB, clock sidecar.Clock) {
 	t.Helper()

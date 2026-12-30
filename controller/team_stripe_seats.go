@@ -377,6 +377,11 @@ func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationT
 	return preview.Total, string(preview.Currency), nil
 }
 
+const teamSeatsPersonMessage = "A person's network sign-in is required."
+
+// The network whose seats a person reads, prices or changes: by their own sign-in, or by one command
+// of `ur admin team`. A seat is charged to the card on file at once, so an API key, which may be an
+// agent's, and a connected app's token reach none of it, whatever their scopes.
 func teamSeatsCaller(clientSession *session.ClientSession) (networkId server.Id, err error) {
 	if !server.SidecarMg6Linked() {
 		return server.Id{}, fmt.Errorf("%d %s", http.StatusServiceUnavailable, teamCheckoutUnavailableMessage)
@@ -385,6 +390,10 @@ func teamSeatsCaller(clientSession *session.ClientSession) (networkId server.Id,
 	// the router refuses client tokens on this Network route; this holds without it
 	if byJwt == nil || byJwt.ClientId != nil {
 		return server.Id{}, fmt.Errorf("%d %s", http.StatusForbidden, teamCheckoutClientMessage)
+	}
+	if clientSession.ApiKeyAuthenticated || byJwt.ApiKeyId != nil || clientSession.OauthClient != nil ||
+		clientSession.UnsignedIdentity && clientSession.AdminCommand == nil {
+		return server.Id{}, fmt.Errorf("%d %s", http.StatusForbidden, teamSeatsPersonMessage)
 	}
 	return byJwt.NetworkId, nil
 }
