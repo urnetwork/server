@@ -152,6 +152,7 @@ func newMerge17World(t testing.TB, closing *caseClose) *ItBridgeWorld {
 // share this machine's sockets, which are the laptop's here.
 func merge17Computers(ctx context.Context, t testing.TB, world *ItBridgeWorld) (*merge17Computer, *merge17Computer) {
 	t.Helper()
+	discoverer := newMerge17Sockets(ctx, t, world.clients[0].t3.Settings.Listeners)
 	net6Listen(t, "0.0.0.0", merge17SitePort)
 	net6Listen(t, "0.0.0.0", merge17NotesPort)
 	peers := world.clients
@@ -181,10 +182,6 @@ func merge17Computers(ctx context.Context, t testing.TB, world *ItBridgeWorld) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	discoverer, err := sidecar.NewListenersDiscoverer(peers[0].t3.Settings.Listeners)
-	if err != nil {
-		t.Fatalf("open this machine's socket tables: %v", err)
-	}
 	directory := userReviewRuntimeDirectory(t)
 	computers := []*merge17Computer{}
 	for index, peer := range peers {
@@ -205,6 +202,37 @@ func merge17Computers(ctx context.Context, t testing.TB, world *ItBridgeWorld) (
 		computers = append(computers, newMerge17Computer(ctx, t, peer, directory, []string{merge17Laptop, merge17Desktop}[index], tables))
 	}
 	return computers[0], computers[1]
+}
+
+// The laptop's socket tables: this machine's, less the listeners that stood before Dana started her services, which are
+// the machine's own and none of her laptop's.
+type merge17Sockets struct {
+	sidecar.ListenersDiscoverer
+	machine map[uint64]bool
+}
+
+// Reads what listens on this machine before any service of the case.
+func newMerge17Sockets(ctx context.Context, t testing.TB, settings *sidecar.ListenersSettings) *merge17Sockets {
+	t.Helper()
+	discoverer, err := sidecar.NewListenersDiscoverer(settings)
+	if err != nil {
+		t.Fatalf("open this machine's socket tables: %v", err)
+	}
+	standing, err := discoverer.Dump(ctx)
+	if err != nil {
+		t.Fatalf("read this machine's socket tables: %v", err)
+	}
+	machine := map[uint64]bool{}
+	for _, socket := range standing {
+		machine[socket.Inode] = true
+	}
+	return &merge17Sockets{ListenersDiscoverer: discoverer, machine: machine}
+}
+
+// See sidecar.ListenersDiscoverer.
+func (self *merge17Sockets) Dump(ctx context.Context) ([]*sidecar.ListenersSocket, error) {
+	sockets, err := self.ListenersDiscoverer.Dump(ctx)
+	return slices.DeleteFunc(sockets, func(socket *sidecar.ListenersSocket) bool { return self.machine[socket.Inode] }), err
 }
 
 // Gives the two computers their private names, and Dana's devices reach on each other's two web ports.

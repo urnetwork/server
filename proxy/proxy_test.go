@@ -73,6 +73,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/sidecartest/realhosts"
 )
 
 const (
@@ -442,6 +443,7 @@ func setupProxyTargetTest(t testing.TB) *proxyTestHarness {
 
 func setupProxyTargetTestWithOptions(t testing.TB, opts *proxyTestOptions) *proxyTestHarness {
 	if liveThirdPartyTests() {
+		realhosts.Live(t)
 		h := setupProxyTestWithOptions(t, opts)
 		h.targetUrl = testTargetUrl
 		return h

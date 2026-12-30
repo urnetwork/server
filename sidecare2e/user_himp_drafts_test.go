@@ -201,11 +201,12 @@ func (self *himp7Suite) arms(t testing.TB, rule string, count int) {
 // Scripts the two drafting sessions' answers.
 func (self *himp7Suite) drafts(t testing.TB, agents, needs string) {
 	t.Helper()
-	turn := func(scope, answer string) *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: himp7DraftPick, AfterUserText: "Edit the rule for " + scope + ","}, Text: []string{answer},
+	// what each session is asked for, by its own words (DESIGN-COMPUTE 54.5)
+	turn := func(asked, answer string) *computetest.ScriptedTurn {
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: himp7DraftPick, AfterUserText: asked}, Text: []string{answer},
 			Usage: &sidecar.InferUsage{InputTokens: himp7DraftInputTokens, OutputTokens: himp7DraftOutputTokens}}
 	}
-	if err := self.model.Script(turn(himp7Agents, agents), turn(himp7Needs, needs)); err != nil {
+	if err := self.model.Script(turn("Improve how the agents work: ", agents), turn("Improve what they know of this repository: ", needs)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -244,8 +245,8 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 				t.Errorf("a drafting session read %s %d times, not in three runs' trajectories and outputs", part.said(), runs)
 			}
 		}
-		// past the Harness's own words
-		_, shown, _ := strings.Cut(request, "Below are runs of agents")
+		// past the Harness's own words: the runs, of which it is told that they passed or failed and nothing of why
+		_, shown, _ := strings.Cut(request, "\nRun 1: ")
 		for _, secret := range []string{".test.ts", "expect(", "toBe(", "fullName", "retryCount", "verdict", "success"} {
 			if shown == "" || strings.Contains(shown, secret) {
 				t.Errorf("a drafting session read %q, a test or a result", secret)

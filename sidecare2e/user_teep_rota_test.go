@@ -49,7 +49,7 @@ func userTeepArgs(args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 // pipeline signs no line for one that names none.
 func userTeepRotaArgs(t testing.TB, args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 	t.Helper()
-	args.Instances, args.GpuModel, args.Evidence = userTeeOnGpus(userTeeSlug, args.Instances), "h100", userTeeGpuEvidence(t)
+	args.Instances, args.GpuModel, args.Evidence = userTeeOnGpus(userTeeSlug, args.Instances), "b200", userTeeGpuEvidence(t)
 	return userTeepArgs(args, says...)
 }
 
@@ -204,12 +204,21 @@ func userTeepText(t testing.TB, text *sidecar.ComputePolicyDisclosureText, head 
 	return &next
 }
 
-// text in the words of a provider called name in place of the seller.
+// The seller's published text as it is true of the rota's machines: each has one card, which the model uses alone, so no
+// other customer has a card in it.
+func userTeepPublishedText(t testing.TB) *sidecar.ComputePolicyDisclosureText {
+	t.Helper()
+	return userTeepText(t, userTeePublishedText(t, userTeeDisclosure), userTeeGpuSharedLine)
+}
+
+// text in the words of a provider called name in place of the seller, whose machines alone may have a driver with the hole.
 func userTeepNamed(text *sidecar.ComputePolicyDisclosureText, name string) *sidecar.ComputePolicyDisclosureText {
 	named := func(line string) string { return strings.ReplaceAll(line, "Chutes", name) }
 	other := &sidecar.ComputePolicyDisclosureText{Locale: text.Locale, Summary: named(text.Summary)}
 	for _, line := range text.Exposed {
-		other.Exposed = append(other.Exposed, named(line))
+		if line != userTeeGpuDriverLine {
+			other.Exposed = append(other.Exposed, named(line))
+		}
 	}
 	for _, line := range text.Private {
 		other.Private = append(other.Private, named(line))
@@ -224,7 +233,7 @@ func (self *userTeeWorld) addBeside(text *sidecar.ComputePolicyDisclosureText) *
 	self.t.Helper()
 	other := self.addSeller(userTeepOther, 100, userTeeWeights, userTeeBenchScore)
 	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		other.service.ApplyPolicy(policy)
+		self.applySeller(policy, other.service)
 		policy.Disclosure(userTeeDisclosure).Locales = []*sidecar.ComputePolicyDisclosureText{text}
 		disclosure := self.fakePolicy.Disclosure(userTeepOtherDisclosure, 1, time.Now().UTC())
 		disclosure.Locales = []*sidecar.ComputePolicyDisclosureText{userTeepNamed(text, userTeepOtherName)}

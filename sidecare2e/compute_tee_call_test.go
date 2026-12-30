@@ -302,7 +302,7 @@ func TestComputeTeeAttestationFailureRefuses(t *testing.T) {
 			{fault: string(computetest.FakeTeeFaultDebug), faults: &computetest.FakeTeeInstanceFaults{Cpu: []computetest.FakeTeeFault{computetest.FakeTeeFaultDebug}}, check: sidecar.AttestTeeCheckDebug},
 			{fault: string(computetest.FakeInstanceFaultReplay), faults: wrapper(computetest.FakeInstanceFaultReplay), check: sidecar.AttestCheckBody},
 			{fault: string(computetest.FakeInstanceFaultKey), faults: wrapper(computetest.FakeInstanceFaultKey), check: sidecar.AttestTeeCheckBinding},
-			{fault: string(computetest.FakeInstanceFaultRoot), faults: wrapper(computetest.FakeInstanceFaultRoot), check: sidecar.AttestCheckCertificate},
+			{fault: string(computetest.FakeInstanceFaultCertificate), faults: wrapper(computetest.FakeInstanceFaultCertificate), check: sidecar.AttestTeeCheckBinding},
 			{fault: string(computetest.FakeInstanceFaultFailed), faults: wrapper(computetest.FakeInstanceFaultFailed), check: sidecar.AttestCheckInstance},
 		} {
 			setFaults(failing.faults, instances...)

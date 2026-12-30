@@ -15,7 +15,8 @@ package sidecart3
 //     acl_contract_gate switch on; the process-wide gate and switch are undone at restore, or when the Net closes.
 //   - Partition takes a client's transport off the exchange, so server relays nothing to or from it, and brings it
 //     back on a new one (exchangeClient.partition): the exchange takes no per-pair conditions, so a partition here
-//     cuts one client off every peer.
+//     cuts one client off every peer. No client of the tier opens a direct connection (D-PROTO-10), over which a pair
+//     that moved to one would go on past the partition, as two devices whose server fails them rightly do.
 //
 // The exchange is built at the first client and closed with the Net, after every client the tier opened. Safe for
 // concurrent use.
@@ -227,8 +228,13 @@ func (self *aclExchangeTier) openSidecarClient(ctx context.Context, networkId si
 	if outcome != model.SidecarBindAppended {
 		return nil, fmt.Errorf("server did not bind sidecar client %q: %s", name, outcome)
 	}
+	// the relay alone carries it, so that Partition cuts every path it has
+	relayed := *settings
+	webRtcSettings := *settings.WebRtcSettings
+	webRtcSettings.DisablePeerConnections = true
+	relayed.WebRtcSettings = &webRtcSettings
 	// the client lives until the tier closes it; ctx bounds only the open's waits
-	opened, err := platform.openClientAs(self.ctx, ctx, name, settings, clientId, *result.ByClientJwt)
+	opened, err := platform.openClientAs(self.ctx, ctx, name, &relayed, clientId, *result.ByClientJwt)
 	if err != nil {
 		return nil, err
 	}

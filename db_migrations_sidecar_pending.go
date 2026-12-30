@@ -201,8 +201,9 @@ func sidecarMg1CoreMigrations() []any {
 		// (model/sidecar_let_in_model.go): which of its people's devices its
 		// devices let in, how (first, device, waited or log) and by whose
 		// signature, the public halves of those devices' presence keys, and
-		// the log's positions of the newest removal that parked one and of the
-		// newest confirmation of it.
+		// the log's positions of the newest removal that parked one, of the
+		// newest confirmation of it, of its own person's newest yes and of what
+		// last ended that.
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity_binding (
 				sidecar_id uuid NOT NULL,
@@ -231,6 +232,8 @@ func sidecarMg1CoreMigrations() []any {
 				consented boolean NOT NULL DEFAULT false,
 				limited boolean NULL,
 				limited_n bigint NOT NULL DEFAULT 0,
+				consent_n bigint NOT NULL DEFAULT 0,
+				consent_end_n bigint NOT NULL DEFAULT 0,
 
 				PRIMARY KEY (sidecar_id)
 			);

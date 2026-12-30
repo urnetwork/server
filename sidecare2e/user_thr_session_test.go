@@ -604,7 +604,7 @@ func thrFinished(review *sidecar.ThreadReview, id string) (string, bool) {
 // Waits until the thread closes on the merge commit the host then has at main, and answers that commit.
 func (self *thrDesk) awaitFinished(ctx context.Context, id string, fullName string, branch string) *computetest.FakeGitCommit {
 	self.t.Helper()
-	review := awaitThrLeft(ctx, self.t, self.desk.app, branch+" finished", func(review *sidecar.ThreadReview) bool {
+	review := awaitThrFinish(ctx, self.t, self.desk.app, branch+" finished", func(review *sidecar.ThreadReview) bool {
 		_, finished := thrFinished(review, id)
 		return finished
 	})

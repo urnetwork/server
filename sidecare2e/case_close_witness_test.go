@@ -4,9 +4,12 @@
 // device compares its log's head with its peers' at every start (DESIGN 6.4), over a relay where no direct path stands,
 // and every relayed byte is debited (owner decision 10). A contract draws as it settles, which most still have not when
 // a case ends, so which case sees such a line is chance. What two devices may draw follows from what the case did: one
-// comparison for each start of either, one for each device or member removed, whose signer asks its peers for a round,
-// and as much again for a repeat. Anything past that is no comparison: a file, a message or a loop that crossed the
-// relay, whether or not its contract has settled.
+// exchange for each start of either, one for each device or member removed, whose signer asks its peers for a round,
+// and as much again for a repeat: a device that was behind compares once more, and one whose first round had no witness
+// starts it again. WitnessExchangeByteCount says what an exchange is made of. Nothing in it goes on for as long as the
+// devices run: a proof is not sent again to a peer that has it, and tries at a direct path pause longer each time.
+// Anything past that is no exchange: a file, a message or a loop that crossed the relay, whether or not its contract
+// has settled.
 
 package sidecare2e
 
@@ -18,7 +21,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -158,27 +163,43 @@ func caseWitnessReading(contracts []*ItBridgeRelayedContract, mostByteCounts map
 	reading := sidecartest.NewCaseReading()
 	reading.Looked("device pairs", len(mostByteCounts))
 	byteCounts := map[caseClientPair]int64{}
+	// each contract of the pair with its bytes, so that a reader sees how many exchanges there were and which way they went
+	carried := map[caseClientPair][]string{}
 	for _, contract := range contracts {
-		byteCounts[caseClientPairOf(contract.SourceId, contract.DestinationId)] += contract.CarriedByteCount()
+		pair, way := caseClientPairOf(contract.SourceId, contract.DestinationId), "relayed"
+		if contract.StreamBound {
+			way = "stream"
+		}
+		byteCounts[pair] += contract.CarriedByteCount()
+		carried[pair] = append(carried[pair], fmt.Sprintf("%s %s %d", contract.CreateTime.UTC().Format("15:04:05"), way, contract.CarriedByteCount()))
 	}
 	for pair, byteCount := range byteCounts {
 		reading.Note(fmt.Sprintf("moved between %s and %s", pair[0], pair[1]), fmt.Sprintf("%d of at most %d bytes", byteCount, mostByteCounts[pair]))
 		if mostByteCounts[pair] < byteCount {
-			reading.Findf("a relay or a direct way carried %d bytes between %s and %s, whose starts account for %d at most", byteCount, pair[0], pair[1], mostByteCounts[pair])
+			reading.Findf("a relay or a direct way carried %d bytes between %s and %s, whose starts account for %d at most: %s", byteCount, pair[0], pair[1], mostByteCounts[pair], strings.Join(carried[pair], ", "))
 		}
 	}
 	return reading
 }
 
 // Counts a client's connection to the exchange, by whom the token its request sent names. A page can send none there: its
-// first message signs it in, and the case's capture tells countStart.
-func (self *caseClose) countConnection(request *http.Request) {
-	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
-	byJwt, err := connect.ParseByJwtUnverified(token)
-	if err != nil || byJwt.ClientId == (connect.Id{}) {
-		return
+// first message signs it in, and the case's capture tells signedIn. end is called as the exchange is done with it.
+func (self *caseClose) countConnection(request *http.Request) (signedIn func(byJwt *connect.ByJwt), end func()) {
+	var connection atomic.Pointer[caseConnection]
+	signedIn = func(byJwt *connect.ByJwt) {
+		self.countStart(byJwt)
+		connection.Store(self.presence.start(byJwt, time.Now()))
 	}
-	self.countStart(byJwt)
+	end = func() {
+		if ended := connection.Load(); ended != nil {
+			self.presence.end(ended, time.Now())
+		}
+	}
+	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
+	if byJwt, err := connect.ParseByJwtUnverified(token); err == nil && byJwt.ClientId != (connect.Id{}) {
+		signedIn(byJwt)
+	}
+	return signedIn, end
 }
 
 // Counts a connection to the platform by its network and client, before anything can relay for it.

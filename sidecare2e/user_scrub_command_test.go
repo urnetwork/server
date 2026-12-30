@@ -507,7 +507,7 @@ func (self *scrubDesk) requireNoHarnessRedacts(ctx context.Context, t testing.TB
 	if err != nil {
 		t.Fatalf("Claude Code's shell: %v\n%s", err, shown)
 	}
-	if ended, refused := strings.Count(shown, "ur ended "), strings.Count(shown, "with no harness process among its ancestors"); ended != len(commands) ||
+	if ended, refused := strings.Count(shown, "ur ended "), userScrubPersonOnly(shown); ended != len(commands) ||
 		refused != ended || strings.Contains(shown, "ur ended 0") || strings.Count(shown, "[y/N]") != 1 || strings.Contains(shown, "Found in") {
 		t.Fatalf("%d of Claude Code's %d commands were refused:\n%s", refused, len(commands), shown)
 	}

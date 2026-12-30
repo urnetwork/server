@@ -160,6 +160,31 @@ func TestNetworkRemoveOfTheLastTeamOwnerCancelsNothing(t *testing.T) {
 			}
 		}
 
+		// what an app asks before it ends anything for the deletion says the refusal that the deletion gives, signed in to
+		// the person's own network and to the team alike, and nothing where nothing refuses it
+		foretold := func(clientSession *session.ClientSession) *NetworkRemoveResult {
+			t.Helper()
+			before, err := GetAccountRemovalTeams(clientSession)
+			if err != nil || before == nil {
+				t.Fatalf("what stands before the deletion: %+v %v", before, err)
+			}
+			return &NetworkRemoveResult{Error: before.Refusal}
+		}
+		ownerInTeam := session.Testing_CreateClientSession(ctx, &session.ByJwt{
+			NetworkId: teamNetworkId, UserId: owner.userId, NetworkName: teamName, MemberId: &owner.member.MemberId,
+		})
+		for _, clientSession := range []*session.ClientSession{owner.session, ownerInTeam} {
+			requireNetworkRemoveLastTeamOwner(t, foretold(clientSession), nil, &model.LastOwnerTeam{NetworkId: teamNetworkId, NetworkName: teamName})
+		}
+		if refusal := foretold(admin.session).Error; refusal != nil {
+			t.Fatalf("an Admin's deletion is refused beforehand with %+v", refusal)
+		}
+		limited := *owner.session.ByJwt
+		limited.Limited = true
+		if refusal := foretold(owner.session.WithByJwt(&limited)).Error; refusal == nil || refusal.Code != session.SignInAgainCode || refusal.Message == "" {
+			t.Fatalf("a sign-in that is too old for the deletion is told %+v beforehand", refusal)
+		}
+
 		result, err := NetworkRemove(owner.session)
 		requireNetworkRemoveLastTeamOwner(t, result, err, &model.LastOwnerTeam{NetworkId: teamNetworkId, NetworkName: teamName})
 		if get, deleted := stripe.counts(invoiceId, subscriptionId); get != 0 || deleted != 0 {
@@ -189,6 +214,9 @@ func TestNetworkRemoveOfTheLastTeamOwnerCancelsNothing(t *testing.T) {
 				string(model.NetworkMemberRoleOwner),
 			))
 		})
+		if refusal := foretold(owner.session).Error; refusal != nil {
+			t.Fatalf("with another Owner the deletion is refused beforehand with %+v", refusal)
+		}
 		result, err = NetworkRemove(owner.session)
 		if err != nil || result == nil || result.Error != nil {
 			t.Fatalf("remove = %+v %v, want removed", result, err)

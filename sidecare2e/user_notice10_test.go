@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// the company the authored first version names
+	// the company the first version names
 	notice10Company = "Anthropic"
 
 	notice10First  = "The tide table opens on last week's page."
@@ -35,27 +35,18 @@ const (
 // and has an AI agent's help.
 var notice10Readers = []string{"a person runs and reviews support every day", "is copied on every message", "an AI agent helping sort and answer"}
 
-// The authored first version and the second in QD-1762's words, both over the one company. The first opens with the
-// sentence agents' readers are approved with, the one summary a recorded route takes; its own summary is held here.
-func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFlSupportRoute) {
-	t.Helper()
-	disclosures := readSafetyDisclosures(t)
-	i := slices.IndexFunc(disclosures, func(disclosure *sidecar.ComputePolicyDisclosure) bool {
-		return disclosure.Id == sidecar.SupportDisclosureId
-	})
-	if i < 0 {
-		t.Fatal("no support notice is authored")
+// Two policy fixtures over the one company (INTEGRATION.md's NOTICE-10): the version of support as a company reads it, and
+// the second in QD-1762's words. The first opens with the sentence agents' readers are approved with, the one summary a
+// recorded route takes. The authored notice names no company since support moved to URnetwork's own models.
+func readNotice10Routes() (first *userFlSupportRoute, second *userFlSupportRoute) {
+	first, second = userDec7Notices()
+	first.company, second.company = notice10Company, notice10Company
+	// its own words throughout, so that the second notice can be seen to keep none of them
+	first.exposed = []string{
+		"Not end-to-end encrypted: URnetwork, and " + notice10Company + " for it, read everything you and your agents send to support, and nothing else of yours.",
+		"Support's service keeps every message, file, log and reply where " + notice10Company + " reads them.",
 	}
-	authored, words := disclosures[i], disclosures[i].English()
-	first = &userFlSupportRoute{
-		version: authored.Version, revision: authored.Revision, company: notice10Company,
-		summary: userFlTriageReads, exposed: append([]string{words.Summary}, words.Exposed...), private: words.Private,
-	}
-	if first.version != 1 || !strings.Contains(words.Summary, notice10Company) || !strings.Contains(strings.Join(words.Exposed, "\n"), notice10Company) {
-		t.Fatalf("the authored first version does not name %s in its summary and its list: %+v", notice10Company, first)
-	}
-	_, second = userDec7Notices()
-	second.company = notice10Company
+	first.private = []string{"Support reads no repo, mail or conversation of yours."}
 	return first, second
 }
 
@@ -92,7 +83,7 @@ func requireNotice10Company(t testing.TB, cleo *userFlSupporter) {
 func TestE2eUserNotice10(t *testing.T) {
 	qualification := qualifyUserReview(t, "NOTICE-10", 2)
 	closing := newCaseClose(t, "NOTICE-10", nil)
-	first, second := readNotice10Routes(t)
+	first, second := readNotice10Routes()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -179,8 +170,11 @@ func TestE2eUserNotice10(t *testing.T) {
 				t.Errorf("the second notice does not say that %s: %q", words, replaced)
 			}
 		}
-		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(replaced, notice10Company) {
-			t.Errorf("the second notice is not generic about the model's provider: %q", replaced)
+		// the authored words are generic about the model's provider; with a company on the signed list the notice names it,
+		// and the days it keeps what it reads (owner decision 1420)
+		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(second.summary, notice10Company) ||
+			!strings.Contains(replaced, notice10Company+" reads it and keeps it 0 days.") {
+			t.Errorf("the second notice does not name the company beside its generic words: %q", replaced)
 		}
 		requireNotice10Company(t, cleo)
 		screens.Showed(notice10Phone, "the second notice", replaced)

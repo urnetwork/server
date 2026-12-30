@@ -33,7 +33,7 @@ type tierSheetPlan struct {
 func tierSheetPlans() []*tierSheetPlan {
 	return []*tierSheetPlan{
 		{plan: "community", name: "Community", site: "Community"},
-		{plan: "network_pro", name: "Pro", site: "UR Pro", cents: 500},
+		{plan: "network_pro", name: "Pro", site: "Pro", cents: 500},
 		{plan: "mini", name: "Compute Mini", site: "Compute Mini", cents: 1499, credits: 5},
 		{plan: "pro", name: "Compute Pro", site: "Compute Pro", cents: 2999, credits: 15},
 		{plan: "ultra", name: "Compute Ultra", site: "Compute Ultra", cents: 9999, credits: 70},
@@ -89,7 +89,7 @@ func requireTierSheetText(t testing.TB, printed string) {
 // Holds the products page's hero, cards, comparison and claims to the design.
 func (self *tierPagePlans) requirePlans(t testing.TB) {
 	t.Helper()
-	if self.Heading != "Privacy Super App" || !strings.Contains(self.Words, "One app for your network, mail, storage, and AI, and only you hold the keys.") {
+	if self.Heading != "Post-AI Privacy" || !strings.Contains(self.Words, "One app for your network, mail, storage, and AI, and only you hold the keys.") {
 		t.Fatalf("the hero reads %q", self.Heading)
 	}
 	plans := tierSheetPlans()
@@ -119,22 +119,29 @@ func (self *tierPagePlans) requirePlans(t testing.TB) {
 	}
 
 	yes := []string{"yes", "yes", "yes", "yes", "yes", "yes"}
-	for _, name := range []string{"IP routing", "TLS edge", "Custom domains", "Mail", "Connected harnesses", "Compute credits and pay as you go"} {
+	for _, name := range []string{"IP routing", "TLS edge", "Mail", "Connected harnesses", "Compute credits and pay as you go"} {
 		if cells := self.row(t, name); !slices.Equal(cells, yes) {
 			t.Fatalf("the comparison's %s reads %q", name, cells)
+		}
+	}
+	// How many addresses on its own domains a plan has: some, on every one.
+	for i, cell := range self.row(t, "Addresses on your own domains Each one counts as a DNS entry") {
+		if cell == "" || cell[0] < '1' || '9' < cell[0] {
+			t.Fatalf("%s has %q addresses on its own domains", plans[i].site, cell)
 		}
 	}
 	const (
 		always  = "Included, always on"
 		cloud   = "Self-service cloud, or on credits"
-		hosted  = "Billed on compute credits Hosted storage, 0.05 credits a GB a month"
+		more    = " Above that, 0.05 credits a GB a month"
 		islands = "Local islands"
 		monthly = "From monthly compute"
 		search  = "Per search, on credits"
 	)
+	hosted := fmt.Sprintf("%d GB hosted", tierStoresStorageByteCount/1_000_000_000)
 	for name, want := range map[string][]string{
 		"Mail and indexing enclave": {cloud, cloud, always, always, always, "From the shared balance"},
-		"Storage":                   {islands, islands, hosted, hosted, hosted, hosted},
+		"Storage":                   {islands, islands, hosted + more, hosted + more, hosted + more, hosted + " per seat, shared by the team" + more},
 		"Monthly compute":           {"Local", "Local", "5 credits", "15 credits", "70 credits", "Billed by usage"},
 		"Web search":                {search, search, monthly, monthly, monthly, "Billed by usage"},
 	} {
@@ -197,7 +204,37 @@ func (self *tierStackPose) room(keys []string, key string) float64 {
 	}
 }
 
-// Holds the stack to its eleven layers, the selections, the beam and the
+// Holds a page whose read of the plans was lost: it says so and asks again, and
+// shows no price that the API did not answer.
+func (self *tierPage) requireUnread(t testing.TB) {
+	t.Helper()
+	shown := &tierPagePlans{}
+	self.evaluate(`tierPage.plans()`, shown)
+	if !strings.Contains(shown.Notice, "The compute and Team prices couldn't be read. We keep trying.") {
+		t.Fatalf("without its live read the page says %q", shown.Notice)
+	}
+	plans := tierSheetPlans()
+	if len(shown.Cards) != len(plans) {
+		t.Fatalf("without its live read the page has %d cards, want %d", len(shown.Cards), len(plans))
+	}
+	for i, plan := range plans {
+		words, live := shown.Cards[i].Words, 0 < plan.credits || plan.plan == "team"
+		if strings.Contains(words, "Price not available") != live || live && strings.Contains(words, "$") {
+			t.Fatalf("without its live read %s's card reads %q", plan.site, words)
+		}
+	}
+	prices := self.prices(t, false, "")
+	if len(prices.Models) != 0 || prices.Local != nil || prices.Frontier != nil || prices.Storage != "— per GB a month" {
+		t.Fatalf("without its live read the page's price list is %+v", *prices)
+	}
+	for _, shape := range prices.Shapes {
+		if shape.Cells[0] != "—" {
+			t.Fatalf("without its live read an enclave costs %q", shape.Cells)
+		}
+	}
+}
+
+// Holds the stack to its eight layers, the selections, the beam and the
 // phone's tabs, on one open page.
 func (self *tierPage) requireStack(t testing.TB) {
 	t.Helper()
@@ -210,9 +247,9 @@ func (self *tierPage) requireStack(t testing.TB) {
 		return right - left
 	})
 	layers := []struct{ key, title string }{
-		{"dialogs", "Every option, in daylight"}, {"drawer", "Routing is a choice"}, {"canvas", "Watch it assemble"},
-		{"tls", "Your name, your key"}, {"mail", "Mail lands with you"}, {"evs", "Your files, encrypted"}, {"encl", "Sealed, and named"},
-		{"tee", "Private models, verified"}, {"harn", "Get more from your AI"}, {"sdk", "Open to the metal"}, {"route", "Your own private network"},
+		{"dialogs", "Fully auditable and safe"}, {"drawer", "Flexible routing options"}, {"canvas", "Trustless model based on encryption"},
+		{"tee", "Private models"}, {"mail", "Mail lands with you"}, {"evs", "Quickly use your data"},
+		{"sdk", "100% open source and encrypted"}, {"route", "Your own private cloud"},
 	}
 	keys := []string{}
 	if len(captions) != len(layers) {
@@ -243,15 +280,15 @@ func (self *tierPage) requireStack(t testing.TB) {
 				t.Fatalf("with %s open %s stands at %.0f, not under %s at %.0f", key, keys[j], pose.Heights[keys[j]], keys[j-1], pose.Heights[keys[j-1]])
 			}
 		}
-		// L8 to L3 have a picture on their face, which nothing may cover.
-		if 3 <= i && i <= 8 && !slices.Equal(pose.Face, []string{key, key, key, key, key}) {
+		// L5 to L2 have a picture on their face, which nothing may cover.
+		if 3 <= i && i <= 6 && !slices.Equal(pose.Face, []string{key, key, key, key, key}) {
 			t.Fatalf("with %s open its face shows %q", key, pose.Face)
 		}
 	}
 	for _, key := range keys {
 		own := poses[key].room(keys, key)
 		for _, other := range keys {
-			// The drawer's own room opens under L9's selection too, which lifts it.
+			// The drawer's own room opens under L6's selection too, which lifts it.
 			if other == key || slices.Index(keys, key) < 3 && slices.Index(keys, other) < 3 {
 				continue
 			}

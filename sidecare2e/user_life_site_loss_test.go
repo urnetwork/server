@@ -172,7 +172,8 @@ type life5Site struct {
 }
 
 // Puts restore_hold and reseed in sidecar.yml with the dump's time as restored_since, as the operator does from the loss on:
-// the last stays after the hold.
+// the last stays after the hold. The rest of the world's file stays, with the builds its file clusters are recorded at,
+// without which none of them deletes a byte.
 func (self *life5Site) setGates(hold bool, reseed bool) {
 	worldSettings := self.world.Settings()
 	networkIds := []string{}
@@ -183,7 +184,7 @@ func (self *life5Site) setGates(hold bool, reseed bool) {
 	lines = append(lines, fmt.Sprintf("  restore_hold: %t", hold), fmt.Sprintf("  reseed: %t", reseed),
 		"  restored_since: "+self.database.dumpTime.UTC().Truncate(time.Second).Format(time.RFC3339))
 	yaml := worldSidecarYaml(self.world.urnetworkEdge, worldSettings.Push, worldSettings.AclContractGate, lines)
-	pop := server.Testing_PushSidecarConfig(yaml(networkIds))
+	pop := server.Testing_PushSidecarConfig(yaml(networkIds) + sidecart3.T3WorldFileClustersYaml(self.world.T3().Net()))
 	if self.popGates != nil {
 		self.popGates()
 	}
@@ -526,10 +527,10 @@ func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk
 	// the store on the phone is looked through once the phone has closed
 	t.Cleanup(func() { closing.readHeldStores("the garden's phone", phone.settings.StateDir) })
 	t.Cleanup(func() { phone.close(t) })
+	// no app starts a network unasked (owner decision 1148): its person presses "Set up"
+	starts := &userVariantWorld{World: world, Space: space, Network: network, Credential: userSdkOwnerRoot(network.NetworkId, network.OwnerUserId)}
+	starts.startIsland(ctx, t, phone)
 	core := phone.app.Core()
-	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
-		t.Fatalf("the garden's own log on its phone: %v", err)
-	}
 	if mode := core.StorageMode(); mode != sidecar.StorageModeIsland {
 		t.Fatalf("the garden's phone stores on %s, not on itself", mode)
 	}
@@ -713,6 +714,8 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			settings.Blocks = blocks
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  downgrade_grace: {mode: warn}")
+			// the site is lost with evs stopped, and the case then counts the objects in its stores
+			settings.EvsPurgeDrainTimeout = 0
 			closing.join(settings)
 		})
 		defer world.Close()

@@ -459,12 +459,14 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 	terminal.keys(t, "y\n")
 	terminal.awaits(t, "the proposal", "Proposed program "+prog1PieceName, "+ "+prog1PieceDraft, "- "+prog1ScoutTask, "Type accept to save this program")
 	terminal.keys(t, "accept\n")
-	sheet := terminal.awaits(t, "the share sheet", "Description, open to anyone with the link: "+prog1PieceWords, "Agents (2)", "History: not included",
-		"Who sees the graph and the file: anyone signed in with a URnetwork account", "Share this program?")
+	sheet := terminal.awaits(t, "the share sheet", "Description: "+prog1PieceWords, "Agents (2)", "History: not included",
+		"Anyone with the link sees the name, the description, the number of agents, when it was shared and your network's name\n",
+		"Who sees the graph and the file: anyone signed in with a URnetwork account, in any network\n", "Share this program?")
 	terminal.keys(t, "y\n")
-	filed := prog1Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval ", "approval-capable devices.\n"))
-	if filed == nil {
-		t.Fatal("ur filed no approval")
+	// the network's rules count her yes on another device alone, so this terminal asks for none and names the command
+	filed := prog1Filed.FindStringSubmatch(terminal.awaitShown(t, "the approval", prog1Filed.MatchString))
+	if filed[1] != filed[2] {
+		t.Fatalf("ur waits for approval %s and names the command for %s", filed[1], filed[2])
 	}
 	approvalId, err := sidecar.ParseId(filed[1])
 	if err != nil {
@@ -512,8 +514,9 @@ type prog1Shared struct {
 }
 
 var (
-	// The approval `ur program share` waits for.
-	prog1Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
+	// The approval `ur program share` waits for, and the command that gives it. ur says "on this computer or another" where
+	// its daemon doesn't list the request yet.
+	prog1Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36}): run ur approve ([0-9a-f-]{36}) on (?:another approval-capable device|this computer or another device that can approve it)\.\n`)
 	// Its last line: the piece it shared, and the link.
 	prog1SharedLine = regexp.MustCompile(`Shared program ([0-9a-f-]{36}): (https://\S+)`)
 	// The sheet's line on the file the link gives.
@@ -1140,8 +1143,10 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
-		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so (DESIGN-COMPUTE 16.6, QD-1392)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+caseAlarmEnd, 1, 1); err != nil {
+		// his phone and the computer that receives his mail each raise one alarm of the version they drop
+		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and each of his devices says so (DESIGN-COMPUTE 16.6, QD-1392)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+
+				` repo \S+ peer `+sam.core.Identity().SidecarId.String()+"$", 2, 2); err != nil {
 			t.Fatal(err)
 		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
@@ -1161,12 +1166,18 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("Sam's phone shows the removed desktop's schedule as %+v", row)
 		}
 		sayUserReview(prog2Phone, "the digest's page", raw, `"waits_on":"approval"`)
-		config, err := sam.app.Core().MemberHarnessConfig()
-		if err != nil {
-			t.Fatal(err)
+		mail := sam.network.Clients[1].Sidecar()
+		if _, err := mail.ConfigFollower().Client().WaitFor(ctx, revoked); err != nil {
+			t.Fatalf("the computer that receives Sam's mail did not follow the removal: %v", err)
 		}
-		if read, err := config.Read(ctx); err != nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || len(read.PassedOver) != 1 {
-			t.Fatalf("Sam's phone still takes the setting the removed desktop wrote: %+v, %v", read, err)
+		for device, core := range map[string]*sidecar.Sidecar{"phone": sam.app.Core(), "mail computer": mail} {
+			config, err := core.MemberHarnessConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read, err := config.Read(ctx); err != nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || len(read.PassedOver) != 1 {
+				t.Fatalf("Sam's %s still takes the setting the removed desktop wrote: %+v, %v", device, read, err)
+			}
 		}
 		if made := len(sam.engine.Calls()); made != calls || sam.engine.Remaining() != 0 {
 			t.Fatalf("the removed desktop made %d model calls, with %d scripted turns left", made-calls, sam.engine.Remaining())

@@ -2818,14 +2818,16 @@ func (self *dueHostWorld) checkHostStatusPlace(ctx context.Context, t testing.TB
 // DUE-17. Dana's agent on her laptop has helpers at work on her desktop and on
 // build1, where she has sessions open. The run reports all three machines every five seconds over her own
 // links, her apps show them, each keeps its latest sample in her vault, and
-// no server is told a figure.
+// no server is told a figure. The answer of a helper whose run is untainted
+// leaves the run as it was, and a tainted one's keeps it to the laptop
+// (Q-HARN-8, owner decision 1687).
 func TestE2eUserDue17(t *testing.T) {
 	const gib = int64(1024 * 1024 * 1024)
 	qualification := readDueCapacityQualification(t, "DUE-17")
 	closing := newDueCaseClose(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
 	settings.Closing = closing
-	settings.Timeout = 9 * time.Minute
+	settings.Timeout = 10 * time.Minute
 	settings.Agents = true
 	// Every tool fits the model, those that launch and await helpers among them.
 	settings.ContextWindow = 1024 * 1024
@@ -3011,7 +3013,9 @@ func TestE2eUserDue17(t *testing.T) {
 		for _, host := range byWrite {
 			world.clock.AdvanceTo(kept[host].Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval))
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
-			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
+			// The five minutes lie between the writes. Each holds a read that took a moment longer or shorter to begin, and the
+			// read before this one is a whole sample interval earlier.
+			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval-late || status.Load != loads[host] {
 				t.Errorf("the %s's status followed after %s at load %v", host.name, since, status.Load)
 			}
 		}
@@ -3023,6 +3027,9 @@ func TestE2eUserDue17(t *testing.T) {
 			var queued []string
 			return event.Type == sidecar.HarnessEventQueueUpdate && event.Agent == agentId && event.Decode("steering", &queued) && len(queued) == 1
 		}, 1)
+		if scouts.agent.Run().Tainted() {
+			t.Fatal("the answer of an untainted helper on the desktop tainted the run")
+		}
 
 		// Also: the desktop sleeps. The others report on, and nothing more is
 		// placed on it.
@@ -3046,6 +3053,35 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Fatalf("the desktop was reported at %s, asleep since %s", sample.At, asleep)
 			}
 		}
+
+		// Beside it: a helper on build1 whose run took in a stranger's words. Its answer taints the run that hears it,
+		// which asks no other machine from then on (QD-2069), so its page shows the laptop alone.
+		outside, outsideHelpers := survey("dana-outside", "outside-notes")
+		if outsideHelpers[build1] == nil {
+			t.Fatal("with the desktop asleep the page of outside words did not go to build1")
+		}
+		outsideRun := outside.agent.Run().Id()
+		app.awaitHosts(ctx, t, outsideRun, "a report of both hosts before the answer", asSet, laptop, build1)
+		var helper string
+		app.awaitWhere(ctx, t, "the helper that dana-outside started", func(event *sidecar.HarnessEvent) bool {
+			return event.Type == sidecar.HarnessEventAgentSpawned && event.Agent == outside.id && event.Decode("child", &helper)
+		}, 1)
+		if err := build1.agent(t, helper).Run().Taint(ctx, sidecar.RunTaintUntrustedData); err != nil {
+			t.Fatal(err)
+		}
+		outsideHelpers[build1].Release()
+		app.awaitWhere(ctx, t, "the tainted answer in the agent's queue", func(event *sidecar.HarnessEvent) bool {
+			var queued []string
+			return event.Type == sidecar.HarnessEventQueueUpdate && event.Agent == outside.id && event.Decode("steering", &queued) && len(queued) == 1
+		}, 1)
+		heard := world.clock.Now()
+		if !outside.agent.Run().Tainted() || scouts.agent.Run().Tainted() {
+			t.Fatalf("after a tainted answer its reader's run is tainted %t, and the other agent's %t", outside.agent.Run().Tainted(), scouts.agent.Run().Tainted())
+		}
+		app.awaitHosts(ctx, t, outsideRun, "a report of the laptop alone after a tainted answer", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+			return asSet(host, sample) && sample.At.After(heard)
+		}, laptop)
+		outside.finish(ctx, t, app, laptop)
 
 		// Step 4: the run ends, and with it the reports of every host. Each
 		// status then in the vault is newer than its machine's last work.
@@ -3080,7 +3116,7 @@ func TestE2eUserDue17(t *testing.T) {
 
 		// Each agent's plan, its next turn and its last words. On the other machines, the words that open the session and
 		// one answer for each page.
-		for host, want := range map[*dueHostDevice]int{laptop: 9, desktop: 2, build1: 4} {
+		for host, want := range map[*dueHostDevice]int{laptop: 12, desktop: 2, build1: 5} {
 			if calls := len(host.model.Calls()); calls != want {
 				t.Errorf("the %s's model was called %d times, want %d", host.name, calls, want)
 			}
@@ -3099,10 +3135,10 @@ func TestE2eUserDue17(t *testing.T) {
 				}
 			}
 		}
-		for _, one := range []*dueScouts{scouts, more, next} {
+		for _, one := range []*dueScouts{scouts, more, outside, next} {
 			world.checkRecord(ctx, t, build1.record, laptop, one.agent, one.calls(laptop), one.end.text)
 		}
-		app.says(t, closing, scouts.end.text, scouts.id, more.id, next.id)
+		app.says(t, closing, scouts.end.text, scouts.id, more.id, outside.id, next.id)
 		closing.Screens().Showed("laptop", "ur harness deadline", terminal)
 		closing.Screens().Says("laptop", "ur harness deadline", lines...)
 		world.finish(ctx, t)
@@ -3474,12 +3510,13 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	const cores, helperCount = 32, 500
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
+	// its launches go one after another, each with its writes to the network's store, and take over three minutes (10.3's check 9)
+	closing.settings.Close.Bound = 10 * time.Minute
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = cores, cores
 	build.Memory, build.Available = 256*gib, 240*gib
 	settings := defaultDueHostWorldSettings("dana-due18")
 	settings.Closing = closing
-	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
 	settings.ContextWindow = 1024 * 1024
@@ -3703,9 +3740,11 @@ func (self *dueHostView) openScoutsAfter(ctx context.Context, t testing.TB, host
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
 	scouts.end = &dueCapacityTurn{text: dueScoutGoal + "."}
 	scriptDueCapacityTurns(t, host.model, name, prompt, slices.Concat(before, []*dueCapacityTurn{scouts.plan, scouts.started}))
-	// The answers come back as messages of the run, after the write's result.
+	// The answers come back as messages of the run, after the write's result. That result tells this agent's last words
+	// from those of another one on this host, whose helpers' answers read the same.
 	scouts.end.stall = computetest.NewScriptedStall(0)
-	if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Child answer"}, Text: []string{scouts.end.text},
+	answered := &computetest.ScriptedMatch{AfterToolCallId: scouts.started.calls[0].Id, AfterUserText: "Child answer"}
+	if err := host.model.Script(&computetest.ScriptedTurn{Match: answered, Text: []string{scouts.end.text},
 		Stall: scouts.end.stall, Usage: &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}}); err != nil {
 		t.Fatal(err)
 	}
@@ -3879,15 +3918,18 @@ func TestE2eUserDue19(t *testing.T) {
 			}, both...)
 		})
 		load(build1, .95)
+		released := world.clock.Now()
 		second.plan.release()
 		at(second, "three", build2)
 		waited := app.awaitWhere(ctx, t, "the end of the wait for build1", func(event *sidecar.HarnessEvent) bool {
 			record := event.Wait()
 			return record != nil && record.RunId == run && record.Row == "K-98" && record.Phase == sidecar.HarnessWaitPhaseEnd
 		}, 1)[0].Wait()
+		// the five seconds count from when the step asked for a host, after its plan was made and before it is shown to wait
 		hold := sidecar.DefaultHarnessSettings().Hosts.LocalityWait
-		if waited.Cause != sidecar.HarnessWaitHost || waited.On != "host "+build1.id().String()+": CPU" || !waited.Deadline.Equal(waited.Started.Add(hold)) {
-			t.Fatalf("the step waited for %+v", waited)
+		if waited.Cause != sidecar.HarnessWaitHost || waited.On != "host "+build1.id().String()+": CPU" ||
+			waited.Deadline.Before(released.Add(hold)) || waited.Deadline.After(waited.Started.Add(hold)) {
+			t.Fatalf("the step waited for %+v, its plan released at %s", waited, released)
 		}
 		load(build1, .1)
 		second.finish(ctx, t, app, build1)

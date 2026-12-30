@@ -104,7 +104,7 @@ const openInMemory = (name, version, upgrade) => new Promise((resolve, reject) =
 });
 globalThis.indexedDB = {
   open(name, version) {
-    const request = {result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null};
+    const request = {result: undefined, error: null, transaction: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null};
     (async () => {
       if (!control.databases.has(name)) {
         const kept = await ask("read", {database: name});
@@ -119,13 +119,17 @@ globalThis.indexedDB = {
       }
       request.result = await openInMemory(name, version, (opening, event) => {
         request.result = opening.result;
+        // an upgrade may be ended, which leaves the database as it was or absent
+        request.transaction = opening.transaction;
         request.onupgradeneeded?.({target: request, oldVersion: event.oldVersion, newVersion: event.newVersion});
+        request.transaction = null;
       });
       const {stores} = control.databases.get(name);
       parentPort.postMessage({host: "stores", database: name, version: control.databases.get(name).version, stores: Array.from(stores.keys())});
       observe(name);
       request.onsuccess?.({target: request});
     })().catch((error) => {
+      request.result = undefined;
       request.error = error;
       request.onerror?.({target: request});
     });

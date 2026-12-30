@@ -322,7 +322,7 @@ func TestE2eUserNotice5(t *testing.T) {
 	allowlist := computetest.NewFakeSetupAllowlist()
 	var closing *caseClose
 	runUserTeeCaseOf(t, "NOTICE-5", &userTeeWorldArgs{
-		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
+		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "b200", Evidence: evidence,
 		Close: func(made *caseClose) {
 			closing = made
 			leaveUserTeeChecks(closing, userTeeRecorded)
@@ -344,26 +344,13 @@ func TestE2eUserNotice5(t *testing.T) {
 		var taken <-chan []byte
 		dialer.setupServer, taken = newNoticeSetupServer(world.t, noticeSessionBytes(downCanary, noticeSetupDownByteCount))
 
-		// the policy pins a machine of one GPU too, which NVIDIA is asked about
-		world.listGpuMachines(&userTeeGpuState{name: "pinned", gpus: 1})
-		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
-			world.seller.evidence.ApplyGpuPolicy(policy)
-			for _, profile := range policy.Provider(world.seller.service.Slug()).Profiles {
-				if 0 < profile.GpuCount {
-					profile.GpuTopology = "single"
-					profile.GpuDriverMin = "570.86.15"
-					profile.GpuVbiosReleases = []*sidecar.ComputePolicyGpuVbiosRelease{{Version: "97.00.88.00.0f", Release: "1.8.0"}}
-				}
-			}
-		})
 		dana := world.addPerson(ctx, "user-notice-5-dana")
 		if err := dana.running.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: world.seller.net}, world.seller.net.RootCAs()); err != nil {
 			world.t.Fatal(err)
 		}
 		sellerHost, nvidiaHost := world.seller.service.ApiHost(), nras.Hostname()
 
-		// Step 1, the first evidence host: her agent's call reads the seller's machines there.
-		world.listGpuMachines(&userTeeGpuState{name: "plain"})
+		// Step 1, the first evidence host: her agent's call reads the seller's machines there, which have no GPU yet.
 		start := awaitNoticeTunnelRise(world.t, ctx, nil)
 		agent := dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
 		agent.requireServed(ctx, promptCanary+": file the lease.", answerCanary+": filed.", userTeeRegion)
@@ -376,11 +363,17 @@ func TestE2eUserNotice5(t *testing.T) {
 		requireNoticeEvidenceBytes(world.t, "the seller's host", rise, seller)
 		world.cutAt(ctx, 0, 3, dana)
 
-		// The second: a machine with a GPU, which her device asks NVIDIA about and refuses.
+		// The second: machines with GPUs, which the next policy pins and her device asks NVIDIA about and refuses.
+		world.listGpuMachines(&userTeeGpuState{name: "pinned"})
+		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
+			provider := policy.Provider(world.seller.service.Slug())
+			provider.Profiles = slices.DeleteFunc(provider.Profiles, func(profile *sidecar.ComputePolicyProfile) bool { return profile.GpuCount == 0 })
+		})
+		dana.fetchPolicy(ctx)
 		middle := awaitNoticeTunnelRise(world.t, ctx, nil)
 		asking := dana.newAgent("asking", userTeeModel, sidecar.HarnessHedgeOff)
 		dana.requireGpuRefused(ctx, asking, &userTeeGpuState{
-			name: "debug", gpus: 1, fault: computetest.FakeGpuFaultDebug, asked: true, claims: []string{"dbgstat"}, check: sidecar.AttestCheckGpu,
+			name: "debug", fault: computetest.FakeGpuFaultDebug, asked: true, claims: []string{"dbgstat"}, check: sidecar.AttestCheckGpu,
 		})
 		rise = awaitNoticeTunnelRise(world.t, ctx, middle)
 		nvidia, sellerAgain := dialer.end(nvidiaHost), dialer.end(sellerHost)

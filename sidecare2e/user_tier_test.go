@@ -226,11 +226,11 @@ func TestE2eUserTier16(t *testing.T) {
 			runPayMockTopupWorker(ctx, world.computeLedgerStripeFixture, outcome)
 		}
 		// All of it is spent within a day, so a balance below what is spent holds
-		// less than a day of it and reads low, as one below $5 does.
+		// less than a day of it and reads low, as one below $1 does.
 		requireSpent := func(blocks int64) {
 			t.Helper()
 			balance, state := tierMiniGrant+blocks*tierBlock-spent, sidecar.ComputeAccountStateActive
-			if balance < spent || balance < tierBlock {
+			if balance < spent || balance < computeLedgerCredit {
 				state = sidecar.ComputeAccountStateLow
 			}
 			runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
@@ -248,6 +248,11 @@ func TestE2eUserTier16(t *testing.T) {
 				amount = tierCent
 			}
 			spend(amount)
+			if block == 1 {
+				// A cent under $5 the account is still active. The block comes all the
+				// same, since pay as you go doesn't wait for the account to read low.
+				requireSpent(0)
+			}
 			if block == 1 && world.qualification.chaos {
 				// The processor drops the block's meter event after the block is
 				// committed. The next pass sends that same event, not a second block.
@@ -259,7 +264,7 @@ func TestE2eUserTier16(t *testing.T) {
 					return nil
 				}
 				world.route.beforeForward.Store(&refuse)
-				if _, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil); err == nil {
+				if _, err := world.billingPass(ctx, nil); err == nil {
 					t.Fatal("a dropped meter event read as sent")
 				}
 				world.route.beforeForward.Store(nil)
@@ -423,7 +428,7 @@ func TestE2eUserTier17(t *testing.T) {
 		world.publishCatalog(ctx, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		cleo := addUserPay6Member(ctx, t, team, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-		dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0)
+		dee, deeInvite := addUserPay6InvitedMember(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0)
 		if err := team.AwaitServerRole(ctx, dee, model.NetworkMemberRoleBillingAdmin); err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +436,7 @@ func TestE2eUserTier17(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := team.AdmitMemberDevices(ctx, dee, nil, deeDevices); err != nil {
+		if err := team.AdmitMemberDevices(ctx, dee, deeInvite, deeDevices); err != nil {
 			t.Fatal(err)
 		}
 		workers := slices.Concat(team.Owner.Devices(), ben.Devices(), cleo.Devices())
@@ -751,7 +756,10 @@ func TestE2eUserTier20(t *testing.T) {
 			defer world.seller.stateLock.Unlock()
 			return slices.Clone(world.seller.models)
 		}
-		const gemma = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
+		const (
+			gemma  = "E2B on phones · E4B on laptops · E4B on desktops"
+			larger = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
+		)
 
 		// The first hour lists the design's prices of 2026-12-16.
 		start := world.jobClock.Now()
@@ -759,11 +767,11 @@ func TestE2eUserTier20(t *testing.T) {
 		first := world.read(ctx, laptop)
 		before := table()
 		first.requireModels(t, "the first list", before, nil)
-		first.requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
+		first.requireLocal(t, "Gemma 4", "32K", gemma, false)
 		first.requireRates(t)
 		first.requireCard(t, "the first list", start, before)
 		if devices := first.list.LocalModel.Devices; len(devices) != 3 || devices[1].DeviceClass != "laptop" || devices[1].MemoryGib != 16 ||
-			devices[0].ContextWindow != 32*tierKib || devices[1].ContextWindow != 32*tierKib || devices[2].ContextWindow != 128*tierKib {
+			devices[0].ContextWindow != 32*tierKib || devices[1].ContextWindow != 32*tierKib || devices[2].ContextWindow != 32*tierKib || devices[2].MemoryGib != 16 {
 			t.Fatalf("the local row's devices are %+v", devices)
 		}
 
@@ -835,10 +843,13 @@ func TestE2eUserTier20(t *testing.T) {
 		world.read(ctx, laptop).requireModels(t, "a measured cache use", measured, map[string]int64{tierPriceQwen38: 5_000})
 
 		// A release with other local packages, and one with remote harnesses.
-		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
+		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierLargerLocalRelease))
+		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K–128K", larger, false)
+		restore()
+		restore = controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
 		world.read(ctx, laptop).requireLocal(t, "Juniper 2", "32K–96K", "S on phones · M on laptops · L on desktops", true)
 		restore()
-		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
+		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K", gemma, false)
 
 		// A refreshed score that no longer supports a Good for line flags it.
 		data, err := computemodel.ComputeFrontierReleaseData()
@@ -923,7 +934,7 @@ func TestE2eUserTier20(t *testing.T) {
 // The page makes the owner's claims in the owner's words, and its stack opens
 // each layer uncovered, closes on the network, and stands still for a visitor
 // who asked for less motion. A fault run drops the page's first live read, and
-// the plans it was built with stand in.
+// the page then says that it has no price.
 func TestE2eUserTier18(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
@@ -937,6 +948,8 @@ func TestE2eUserTier18(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		// The test's stack has no pro.yml, and a plan without a price is shown without one.
+		defer tierStoresSellPlans()()
 		world := newTierPriceWorld(t, ctx, ledger)
 		world.hour(ctx)
 
@@ -965,7 +978,7 @@ func TestE2eUserTier18(t *testing.T) {
 		if qualification.chaos {
 			site.setDown(true)
 			page := site.open(1280, 900, true)
-			requirePlans(page)
+			page.requireUnread(t)
 			page.close()
 			site.setDown(false)
 			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
@@ -1035,17 +1048,16 @@ func TestE2eUserTier20Page(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		// The test's stack has no pro.yml, and the page shows the plans beside the prices.
+		defer tierStoresSellPlans()()
 		world := newTierPriceWorld(t, ctx, ledger)
 		start := world.jobClock.Now()
 		world.hour(ctx)
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
-			// A page whose live read is lost shows the build's own list, whole.
 			site.setDown(true)
 			page := site.open(1280, 900, true)
-			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
-				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
-			}
+			page.requireUnread(t)
 			page.close()
 			site.setDown(false)
 			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
@@ -1055,8 +1067,8 @@ func TestE2eUserTier20Page(t *testing.T) {
 		}
 
 		const (
-			gemma    = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
-			contexts = "Context: phones and 16 GB laptops 32K · desktops up to 128K"
+			gemma    = "E2B on phones · E4B on laptops · E4B on desktops"
+			contexts = "Context: phones, 16 GB laptops, and 16 GB desktops 32K"
 		)
 		show := func(label string) (*tierPriceReading, *tierPage) {
 			reading := world.read(ctx, laptop)
@@ -1078,11 +1090,11 @@ func TestE2eUserTier20Page(t *testing.T) {
 		plans.requirePlans(t)
 		shut := page.prices(t, false, "")
 		shut.requireRates(t)
-		shut.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		shut.requireLocal(t, "Gemma 4", gemma, "32K", contexts, false)
 		shut.requireCard(t, reading, start)
 		open := page.prices(t, true, `[data-open] thead button`)
 		open.requireModels(t, reading)
-		open.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		open.requireLocal(t, "Gemma 4", gemma, "32K", contexts, false)
 		// A tap on a price shuts them again.
 		page.prices(t, false, `[data-model] button`).requireModels(t, reading)
 		page.close()
@@ -1105,9 +1117,15 @@ func TestE2eUserTier20Page(t *testing.T) {
 			t.Fatalf("a day after the raise the list has %+v", kimi)
 		}
 
-		// Another release's local model, one with remote harnesses.
-		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
-		defer restore()
+		// Another release's local models: larger ones on desktops, and one with remote harnesses.
+		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierLargerLocalRelease))
+		_, page = show("larger local models")
+		page.prices(t, true, `[data-open] thead button`).requireLocal(t, "Gemma 4", "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops",
+			"32K–128K", "Context: phones and 16 GB laptops 32K · desktops up to 128K", false)
+		page.close()
+		restore()
+		restore = controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
+		defer func() { restore() }()
 		reading, page = show("another local model")
 		page.prices(t, true, `[data-open] thead button`).requireLocal(t, "Juniper 2", "S on phones · M on laptops · L on desktops", "32K–96K",
 			"Context: phones and 16 GB laptops 32K · desktops up to 96K", true)
@@ -1147,18 +1165,21 @@ func TestE2eUserTier19(t *testing.T) {
 		dana.repoId = dana.createRepo(ctx, "Film archive")
 		reels := world.write(ctx, dana.laptop, dana.repoId, "reels", 1, 12)
 		papers := dana.tierWritePapers(ctx, closing)
+		// the phone's own list is stored and charged like any file, so it is there before the first count
+		dana.tierAwaitPhoneList(ctx)
 		index := dana.tierIndexNotes(ctx, dana.repoId)
 		held := world.count(ctx, networkId)
 		world.scale(held, 120)
 
-		// 1. An hour passes, then a day.
+		// 1. An hour passes, then a day. The hour's price is that of the bytes evs counted for it, to the nano-USD: on the
+		// balance and in the reserve (balance.hour), and in the app and ur.
 		balance := dana.balance()
 		balance.hour(ctx)
-		hour := world.hourPrice(held)
+		hour := balance.chargedNanoUsd
 		if got := tierFineCredits(hour); got != "0.00822" {
 			t.Fatalf("an hour of 120 GB is %s credits, want 0.00822", got)
 		}
-		if without := world.hourPrice(held - index); hour <= without {
+		if without := world.hourPrice(balance.heldByteCount - index); hour <= without {
 			t.Fatalf("the search index's %d bytes cost nothing: %d nano-USD with them, %d without", index, hour, without)
 		}
 		dana.checkBalance(ctx, balance.nanoUsd)
@@ -1167,7 +1188,7 @@ func TestE2eUserTier19(t *testing.T) {
 		for range 23 {
 			balance.hour(ctx)
 		}
-		if got := tierFineCredits(24 * hour); got != "0.19726" {
+		if got := tierFineCredits(24 * world.hourPrice(held)); got != "0.19726" {
 			t.Fatalf("a day of 120 GB is %s credits, want 0.19726", got)
 		}
 		// Every hour cost what the store held then, which the network's own upkeep may have grown by a few bytes.
@@ -1305,11 +1326,17 @@ func TestE2eUserTier19Team(t *testing.T) {
 		// longer than the 31 days, by the worker's clock too
 		settings.GrantPeriod = 60 * 24 * time.Hour
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// the Team's own plan stores nothing either, so the credit pays for all 300 GB (newUserTierStorageWorld), from the
+		// first byte on
+		settings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
 		networkId := team.NetworkId
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		world.awaitCredited(ctx, networkId)
 		dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		if err := team.AwaitServerRole(ctx, dee, model.NetworkMemberRoleBillingAdmin); err != nil {
@@ -1342,8 +1369,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 		world.scale(held, 300)
 
 		// The hour is charged on the Team's shared balance, and what is left of it goes on models.
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		world.hour(ctx, networkId)
 		hour, reserve := world.hourPrice(held), world.reservePrice(held)
 		if got := tierFineCredits(hour); got != "0.02055" {
@@ -1720,18 +1745,37 @@ func TestE2eUserTier24(t *testing.T) {
 		if window := cutoff.Sub(time.Now()); window < 7*24*time.Hour-world.storage.CaseTimeout || 7*24*time.Hour < window {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
+		// What the files hold is counted, and set aside for, to the byte all the while. Their records, which evacuation packs
+		// meanwhile, are not: a night may count some twice (§20.7). They are a few KB for each file, which here stands for
+		// 10 GB. Nor is a small file without versions, as her devices write for each other: it rides in its push's
+		// record until evacuation writes it to the store as a segment (§11.13's staged row). Nothing else adds one.
+		files := func() map[string]int64 {
+			held := userStoreRetentionSegments(ctx, t, &retention.host, studioId)
+			maps.Copy(held, userStoreRetentionSegments(ctx, t, &retention.host, clientId))
+			return held
+		}
+		windowFiles, stagedCount := files(), 0
+		windowReserveNanoUsd, window, recordsMax := balance.reserveNanoUsd, world.storedByFamily(ctx, networkId), world.reservePrice(int64(world.storage.FileByteCount)/16)
 		for day := range 7 {
 			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
 			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
-			retention.evacuate(ctx, studioId)
+			stagedCount += retention.evacuate(ctx, studioId).StagedWrittenCount
 			for _, repoId := range []sidecar.Id{studioId, clientId} {
 				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 {
 					t.Fatalf("day %d of the window: the drop job already moved %+v", day+1, early)
 				}
 			}
 			balance.hour(ctx)
-			if userTierStorageCredits(balance.reserveNanoUsd) != "6.90" {
-				t.Fatalf("day %d of the window: the reserve moved to %d nano-USD", day+1, balance.reserveNanoUsd)
+			if held := files(); !maps.Equal(held, windowFiles) {
+				t.Fatalf("day %d of the window: the files hold the segments %v, not the %v they had", day+1, held, windowFiles)
+			}
+			added := world.storedByFamily(ctx, networkId).SegmentByteCount - window.SegmentByteCount
+			if added < 0 || int64(stagedCount)*sidecar.EvsStagedSegmentMaxByteCount < added {
+				t.Fatalf("day %d of the window: the network's segments hold %d bytes more than the %d they had, with %d small files written out of their records",
+					day+1, added, window.SegmentByteCount, stagedCount)
+			}
+			if moved := balance.reserveNanoUsd - windowReserveNanoUsd; moved < 0 || recordsMax < moved {
+				t.Fatalf("day %d of the window: the reserve moved from %d to %d nano-USD", day+1, windowReserveNanoUsd, balance.reserveNanoUsd)
 			}
 		}
 		qualification.outage(t, world)
@@ -1919,8 +1963,9 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 			t.Fatalf("storage came to %d nano-USD with %d drawn from the reserve and %d absorbed", amount, reserve.DrawnNanoUsd, absorbed)
 		}
 
-		// 7. acme adds credit. The next hour sets aside what the settings that stayed need, and gives the rest back.
-		const topUp = computeLedgerCredit
+		// 7. acme adds credit, well past the $1 under which an account counts as low (DESIGN-COMPUTE §9.9), also after
+		// what is set aside. The next hour sets aside what the settings that stayed need, and gives the rest back.
+		const topUp = 20 * computeLedgerCredit
 		world.tierTopUp(ctx, networkId, "tier-25-after", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		world.passHour(ctx, networkId)

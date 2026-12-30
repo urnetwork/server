@@ -531,6 +531,8 @@ func runEvsConcurrency(t testing.TB, settings *evsConcurrencySettings) {
 	worldSettings := DefaultWorldSettings()
 	worldSettings.NetworkCount = 1
 	worldSettings.ClientsPerNetwork = settings.ClientCount
+	// evs stops before the last look, which holds the stored count to the objects in the stores
+	worldSettings.EvsPurgeDrainTimeout = 0
 	t3Settings := sidecart3.DefaultT3WorldSettings()
 	limits := *t3Settings.SidecarLimits
 	limits.LimitKeyValues = maps.Clone(limits.LimitKeyValues)

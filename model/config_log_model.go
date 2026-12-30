@@ -292,6 +292,9 @@ func configLogCoreError(err error) error {
 		if cause == nil {
 			cause = errors.New(status.Code)
 		}
+		if status.Status == http.StatusForbidden {
+			glog.Infof("[config]a statement fails at the tip %d: %v\n", status.Tip.GetVersion(), cause)
+		}
 		return &ConfigLogError{Status: status.Status, Code: status.Code, Tip: status.Tip, Err: cause}
 	}
 	if cause != nil {

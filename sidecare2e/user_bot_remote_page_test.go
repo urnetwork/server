@@ -374,12 +374,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the card offers %v", card.Decisions)
 	}
 	disturbed := run.DisturbFront(t, self.Ingress, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs", Method: http.MethodPost, Count: 1})
-	decided := self.page.Call(ctx, t, "chat", "decideApproval", map[string]any{
-		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation,
-	})
-	if !decided.Ok {
-		t.Fatalf("the page's yes was refused: %s\n%s", decided.raw, self.page.diagnosis())
-	}
+	self.page.Decide(ctx, t, "chat", card, userSite3Approved, nil)
 	self.requireDecidedOnPage(ctx, t, card.Id)
 	self.hear(ctx, t, "that the change is written", func(event *sidecar.HarnessEvent, _ bool) bool {
 		var steering []string

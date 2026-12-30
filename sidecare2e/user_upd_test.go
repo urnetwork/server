@@ -408,8 +408,8 @@ func TestE2eUserUpd3(t *testing.T) {
 		// 3. the clock passes 2026.4.5's expiry, and nothing newer came: named, and still installed
 		clock(0)
 		serve(updRelease5)
-		expired := "The newest release statement ur can find expired on " + newest.Expires.Format(time.DateOnly) + ", so ur can't confirm it's up to date."
-		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, "expired on")
+		expired := "The newest signed release of ur is too old to rely on (it was good until " + newest.Expires.UTC().Format(time.DateOnly) + "), so ur can't confirm that it's up to date. ur keeps working."
+		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, "too old to rely on")
 		updSays(tb, "ur status past the expiry", on.Do(ctx, tb, 0, "ur", "status"), "update:     "+expired+"\n", "update:     ur "+updRelease5+" is out (this is "+updRelease3+"): ur update\n")
 		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease5)...)
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease3, updRelease5), Typed: "y"})
@@ -459,10 +459,10 @@ func TestE2eUserUpd3(t *testing.T) {
 		}
 		kit.promote(t, fresh)
 		updSays(tb, "the check of the fresh statement", on.Do(ctx, tb, 0, "ur", "update", "--check"), "ur "+updRelease5+" is the newest")
-		at("with the clock right", 0, []string{"version:    " + updRelease5 + "\n"}, []string{"expired on", "This computer's clock"})
+		at("with the clock right", 0, []string{"version:    " + updRelease5 + "\n"}, []string{"too old to rely on", "This computer's clock"})
 		// the statement holds three days more, so by this clock alone it would be expired
-		at("5 days ahead", 5*day+10*time.Minute, []string{ahead}, []string{"expired on"})
-		at("before the signing", -58*day-10*time.Minute, []string{behind(58) + unsigned}, []string{"expired on"})
+		at("5 days ahead", 5*day+10*time.Minute, []string{ahead}, []string{"too old to rely on"})
+		at("before the signing", -58*day-10*time.Minute, []string{behind(58) + unsigned}, []string{"too old to rely on"})
 		clock(0)
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)

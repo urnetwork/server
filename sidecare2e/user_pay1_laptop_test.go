@@ -150,12 +150,17 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 		}
 	}
 
-	// Dana's plan renews in a phone's store, so the desktop app sends the change there.
+	// Dana's plan renews in a phone's store, and the desktop app still sells her one of its own (§48.6): one page of
+	// Stripe's own Checkout, which nobody pays here.
 	compute := self.app.Compute()
 	answer, err = compute.Tiers()
 	self.appAnswer(answer, err, &sidecar.ComputeTiers{})
-	if url, err := compute.Subscribe("mini"); err == nil || err.Error() != "compute refused: manage_in_store" {
-		t.Fatalf("the desktop app opened a second subscription: %q, %v", url, err)
+	sessions := self.world.stripe.RequestCount(userTierCheckoutRoute)
+	if url, err := compute.Subscribe("mini"); err != nil || !strings.HasPrefix(url, self.world.checkoutUrlBase) {
+		t.Fatalf("the desktop app offered Compute Mini beside a store's at %q, %v", url, err)
+	}
+	if opened := self.world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 1 {
+		t.Fatalf("the desktop app's one page opened %d Stripe checkouts", opened)
 	}
 
 	charges, err := dana.Charges(ctx, "")

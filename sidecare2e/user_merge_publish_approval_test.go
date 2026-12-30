@@ -512,7 +512,11 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 	} {
 		index := slices.IndexFunc(state.Endpoints, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Name == row.site.name() })
 		if index < 0 || !slices.Equal(state.Endpoints[index].Routes, row.routes) || !slices.Equal(state.Endpoints[index].Invites, row.invites) {
-			t.Errorf("the laptop's rules for %s: %+v", row.site.host, state.Endpoints)
+			held := []sidecar.TlsSignInEndpoint{}
+			for _, endpoint := range state.Endpoints {
+				held = append(held, *endpoint)
+			}
+			t.Errorf("the laptop's rules for %s: %+v", row.site.host, held)
 		}
 	}
 	if state.MayEditRules {

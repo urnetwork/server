@@ -28,12 +28,14 @@ import (
 const (
 	userTeeScheme   = "fixture-tee-v1"
 	userTeeProvider = "chutes"
-	userTeeAnswer   = "The private TEE fixture answered."
-	userTeePrompt   = "Answer the synthetic hardware fixture question."
-	userTeeEvidence = "Private synthetic evidence from one fixture instance."
-	userTeeInstance = "model-4-instance"
-	userTeeKeyLabel = "scripted model-4 instance key"
-	userTeeCharge   = 3000
+	// How many GPUs a model of the fake policy's Chutes line uses, which a change that puts a model on another pin names.
+	userTeeModelGpuCount = 1
+	userTeeAnswer        = "The private TEE fixture answered."
+	userTeePrompt        = "Answer the synthetic hardware fixture question."
+	userTeeEvidence      = "Private synthetic evidence from one fixture instance."
+	userTeeInstance      = "model-4-instance"
+	userTeeKeyLabel      = "scripted model-4 instance key"
+	userTeeCharge        = 3000
 )
 
 // Uses the existing enclave evidence script for this test's instance. It does

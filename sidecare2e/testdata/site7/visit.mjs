@@ -76,13 +76,14 @@ function read(page) {
   return {
     lang: html.attrs.lang, dir: html.attrs.dir, title: words(tagged(main, "h1")[0]), text: words(still(main)),
     points: all(main, ({ attrs }) => attrs["data-cli-point"] !== undefined).map((at) => ({
-      key: at.attrs["data-cli-point"], title: words(tagged(at, "h2")[0]), text: words(tagged(at, "p")[0]),
+      // its label comes before its title, and its text after
+      key: at.attrs["data-cli-point"], title: words(tagged(at, "h2")[0]), text: words(tagged(at, "p").at(-1)),
       figure: at.attrs["data-cli-claim-figure"] ?? "", basis: at.attrs["data-cli-claim-basis"] ?? "", note: describes(at),
     })),
-    works: all(under(main, "compatibility-title"), ({ attrs }) => (attrs.class ?? "").split(" ").includes("cli-card")).map((at) => ({
+    works: all(under(main, "compatibility-title"), ({ attrs }) => (attrs.class ?? "").split(" ").includes("cli-works-row")).map((at) => ({
       title: words(tagged(at, "h3")[0]), text: words(at), names: tagged(at, "li").map((name) => ({ text: words(name), note: describes(name) })),
     })),
-    boxes: tagged(under(main, "features-title"), "li").map((at) => ({ title: words(tagged(at, "h3")[0]), text: words(tagged(at, "p")[0]), links: links(at) })),
+    boxes: tagged(under(main, "features-title"), "li").map((at) => ({ title: words(tagged(at, "h3")[0]), text: words(tagged(at, "p").at(-1)), links: links(at) })),
     topics: tagged(under(main, "docs-title"), "ul").flatMap(links),
     install: { text: words(box), commands: tagged(box, "code").map(textOf), links: links(box), copied: "", said: "" },
     honesty: all(main, ({ attrs }) => attrs["data-honesty-line"] !== undefined).map(words).join(" "),
@@ -155,7 +156,7 @@ const visitWithBrowser = async () => {
     follow: (href) => within(asked.page, undefined, async (page) => {
       const [answer] = await Promise.all([
         page.waitForResponse((response) => new URL(response.url()).pathname === href),
-        page.locator(`.cli-content a[href="${href}"]`).first().click(),
+        page.locator(`.cli-preview a[href="${href}"]`).first().click(),
       ]);
       await page.waitForURL(origin + href);
       await page.waitForLoadState("load");
@@ -170,7 +171,9 @@ try {
   const page = await visitor.open(asked.page);
   const followed = {};
   if (page.boxes) {
-    for (const { href } of [...page.boxes.flatMap((box) => box.links), ...page.install.links, ...page.topics]) followed[href] ??= await visitor.follow(href);
+    // the script the install box links stands on no page: INST-20 reads it
+    const guides = page.install.links.filter(({ href }) => href.startsWith("/docs/"));
+    for (const { href } of [...page.boxes.flatMap((box) => box.links), ...guides, ...page.topics]) followed[href] ??= await visitor.follow(href);
   }
   const locales = {};
   for (const locale of asked.locales) locales[locale] = await visitor.open(asked.page, locale);

@@ -70,7 +70,7 @@ func (self *userTeeWorld) pinSellers(others ...*userTeeOtherSeller) {
 		picked := policy.Provider(userTeeSlug).Models[0]
 		picked.Weights, picked.BenchTasks, picked.BenchScore = userTeeWeights, userTeeBenchTasks, &score
 		for _, other := range others {
-			other.service.ApplyPolicy(policy)
+			self.applySeller(policy, other.service)
 			other.prices.PinList(policy.Provider(other.service.Slug()))
 		}
 	})
@@ -235,8 +235,8 @@ func TestE2eUserTee7(t *testing.T) {
 
 // TEE-7's runs at the cheapest seller.
 func TestE2eUserTee7CheapestSeller(t *testing.T) {
-	t.Skip("not run: nothing starts a run at another verified seller. inferTeeSellerChoice has no constructor outside its tests, it takes a price " +
-		"only from an authenticated read of the seller's own, which no build has (DESIGN-COMPUTE QD-2130; CO-145 and QD-1697 hold it), and the " +
+	t.Skip("not run: no run leaves the seller its model names. The choice is built (sidecar/infer_tee_seller_run.go), and it compares only prices " +
+		"that the device read at the seller: no reader is approved (inferTeeSellerPriceReaders, QD-2130; CO-145 and QD-1697 hold it), and the " +
 		"broker's TEE adapter admits provider chutes alone (computeservice/broker_tee_install.go; a second seller's is deferred, QD-1836). So the start at qtest, the attended run's 100 ms bound, stest's return " +
 		"within the margin, the 10% bound, seller_choice any_verified and the picker's lowest price at 2 sellers have nothing to show them")
 }
@@ -292,8 +292,8 @@ func TestE2eUserTee8(t *testing.T) {
 
 // TEE-8's check of a price against its seller's own.
 func TestE2eUserTee8SellerPrice(t *testing.T) {
-	t.Skip("not run: no device reads a seller's own price. A policy may pin price_list or price_key, and no build has a reader or a format for " +
-		"either: inferTeeSellerChoice takes the read as a function no product code supplies (DESIGN-COMPUTE QD-2130, whose live reads CO-145 and " +
-		"QD-1697 hold). So no mismatch is refused or reported, no signed price starts a run at qtest, no list travels the tunnel for the broker " +
+	t.Skip("not run: no device reads a seller's own price. The fetch of a policy's price_list is built (sidecar/infer_tee_seller_price.go), and each " +
+		"seller's list needs a reader approved with the seller: there is none, and no form for a signed price_key (DESIGN-COMPUTE QD-2130, whose " +
+		"live reads CO-145 and QD-1697 hold). So no mismatch is refused or reported, no signed price starts a run at qtest, no list travels the tunnel for the broker " +
 		"to see only its host, sizes and times, and there is no fetch of one to fail")
 }

@@ -298,6 +298,22 @@ func (self *notice13World) settleDesk(ctx context.Context, t testing.TB) {
 	})
 }
 
+// Waits until the desk owes the mailbox no first index build. Its mail component makes that build by itself once it
+// administers the mailbox, reading every message, so one that still ran would be counted against the searches. The
+// call here is the component's own: it answers nothing once a whole build stands, which it makes where none does, and
+// it is refused while the component holds the index's lock.
+func (self *notice13World) awaitDeskMailIndex(ctx context.Context, t testing.TB) {
+	t.Helper()
+	evs, err := self.desk.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the desk's first build of the mail index", func() (bool, error) {
+		built, err := sidecar.MailIndexBuildOnce(ctx, &sidecar.MailIndexBuildArgs{Repo: evs.Repo(self.home.mailboxId)})
+		return err == nil && built == nil, err
+	})
+}
+
 // What an agent may see at one time.
 type notice13Sight struct {
 	// Her mcp_mail switch, which the search tool follows.
@@ -316,6 +332,7 @@ type notice13Sight struct {
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
+	self.awaitDeskMailIndex(ctx, t)
 	agent := openNotice13Agent(ctx, t, self.desk)
 	defer agent.leave()
 	agent.linkShown = sight.SignInAllowed
@@ -335,12 +352,21 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 		wants[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
 		wants[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
 	}
+	// which search read messages, for the reads' own finding below
+	readers, counted := []string{}, before
+	note := func(way string, query string) {
+		if now := self.reads.count.Load(); now != counted {
+			readers = append(readers, fmt.Sprintf("%d by %s for %q", now-counted, way, query))
+			counted = now
+		}
+	}
 	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
 		want, mail := wants, true
 		if way == "the search tool" && !sight.Mail {
 			want, mail = map[string]string{}, false
 		}
 		found := agent.search(ctx, t, ask, notice13Ordinary)
+		note(way, notice13Ordinary)
 		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
 			t.Errorf("%s, %s for %s shows %q and the files %q", when, way, notice13Ordinary, found.SubjectSnippets, found.Paths)
 		}
@@ -353,14 +379,16 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
 				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
 			}
+			note(way, query)
 		}
 		numbered := agent.search(ctx, t, ask, notice13Number)
+		note(way, notice13Number)
 		if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != mail || (mail && len(numbered.SubjectSnippets) != 1) {
 			t.Errorf("%s, %s for %s shows %q", when, way, notice13Number, numbered.SubjectSnippets)
 		}
 	}
 	if read := self.reads.count.Load() - before; read != 0 {
-		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched", when, read)
+		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched: %q", when, read, readers)
 	}
 }
 

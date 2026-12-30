@@ -240,6 +240,22 @@ func writeSite7Ledger(t *testing.T, site string, ledger []byte, publication *har
 	return site1Read(t, name)
 }
 
+// The keys of the points that the page shows of a claim ledger, by the site's own claims.
+func readSite7Points(t *testing.T, site string, ledger []byte) []string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "ledger.json")
+	site1Write(t, name, ledger)
+	const script = `import { readFileSync } from "node:fs"; import { pathToFileURL } from "node:url";
+const { cliPagePoints } = await import(pathToFileURL(process.argv[1]).href);
+console.log(JSON.stringify(cliPagePoints(JSON.parse(readFileSync(process.argv[2], "utf8"))).map(({ key }) => key)));`
+	output, err := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", script, filepath.Join(site, "claims", "src", "config", "cli-claims.js"), name).CombinedOutput()
+	points := []string{}
+	if err != nil || json.Unmarshal(output, &points) != nil {
+		t.Fatalf("read the page's points: %v\n%s", err, output)
+	}
+	return points
+}
+
 // A digest of one of the bench's files, as a record's source names it.
 var site7Digest = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
@@ -313,6 +329,9 @@ func requireSite7Ledger(t *testing.T, name string, written []byte, publication *
 	}
 }
 
+// The words that make a number a promise of no one. "Set up together" is none.
+var site7UpTo = regexp.MustCompile(`(?i)\bup to\b`)
+
 // A figure of value, speed or share: "36×", "10x", "72%", "4 times".
 var site7Figure = regexp.MustCompile(`\d[\d.,]*\s*(?:×|%|[xX]\b|times\b)`)
 
@@ -322,7 +341,7 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 	if page.Title != "Get more from your AI" || page.Lang != "en" || page.Dir != "ltr" {
 		t.Errorf("%s: the headline is %q, in %s, %s", what, page.Title, page.Lang, page.Dir)
 	}
-	titles := []string{title, "Fewer deviations", "Zero lock-in", "Privacy tools", "Instant results", "Full audit trail", "Zero waits", "No work left behind", "Secrets stay secret"}
+	titles := []string{title, "Fewer deviations", "Zero lock-in", "Zero extra charge for privacy", "Instant results", "Full audit trail", "Zero waits", "No work left behind", "Secrets stay secret"}
 	points := map[string]site7Point{}
 	shown := []string{}
 	for _, point := range page.Points {
@@ -363,13 +382,13 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 	if found := site7Figure.FindAllString(rest, -1); len(found) != 0 {
 		t.Errorf("%s: the page has other numbers: %q", what, found)
 	}
-	if strings.Contains(strings.ToLower(page.Text), "up to") {
+	if site7UpTo.MatchString(page.Text) {
 		t.Errorf("%s: the page says \"up to\": %q", what, page.Text)
 	}
 	if !tag.Projected && strings.Contains(strings.ToLower(page.Text), "projected") {
 		t.Errorf("%s: the page still says projected: %q", what, page.Text)
 	}
-	if !strings.Contains(page.Honesty, "haven't been audited yet") {
+	if !strings.Contains(page.Honesty, "haven’t been audited yet") {
 		t.Errorf("%s: the page does not say what was not audited: %q", what, page.Honesty)
 	}
 	if said := strings.ToLower(strings.Replace(page.Text, page.Honesty, "", 1)); strings.Contains(said, "audited") {
@@ -378,10 +397,11 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 
 	// what each name in "Works with" is
 	works := []site7Group{
-		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity"}, {Text: "Claude", Note: "* API plans only"}}},
+		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity", Note: "* API plans only"}, {Text: "Claude", Note: "* API plans only"}}},
 		{Title: "Enclaves", Names: []site7Name{{Text: "AWS"}, {Text: "GCP"}}},
-		{Title: "Private decentralized infrastructure", Names: []site7Name{{Text: "Cathedral · confidential enclaves"},
-			{Text: "engy · decentralized inference Planned after provider approval. The initial offering runs without a TEE."}}},
+		{Title: "Private decentralized infrastructure", Names: []site7Name{
+			{Text: "Cathedral · enclaves", Note: "Cathedral: URnetwork and Cathedral can run commands inside."},
+			{Text: "engy · decentralized inference", Note: "engy: planned after provider approval. The initial offering runs without a TEE."}}},
 	}
 	if len(page.Works) != len(works) {
 		t.Fatalf("%s: Works with has the groups %+v", what, page.Works)
@@ -407,8 +427,9 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 		}
 	}
 	guides := map[string]string{
-		"Storage": "Storage and sharing", "IP": "Addresses and subnets", "Port forwarding": "Port forwarding", "TLS edge": "TLS edge", "Email": "Email",
-		"Model router": "Check available models", "Console": "Harness console", "Amplifiers": "Harness amplifiers",
+		"Encrypted, versioned storage": "Storage and sharing", "An IP for every device": "Addresses and subnets", "Ports between your devices": "Port forwarding",
+		"Public HTTPS, key on your device": "TLS edge", "Your own mail server": "Email", "One endpoint for every model": "Model router",
+		"The Harness in your terminal": "The console", "More from every model": "Mentor and reviewer",
 	}
 	boxes := []string{}
 	for _, box := range visit.Page.Boxes {
@@ -418,11 +439,15 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 			continue
 		}
 		opened("the box "+box.Title, box.Links[0], guides[box.Title])
+		// the ledger's switch for it is off: ur can't prove yet that such mail is the network's own (owner decision 1214)
+		if box.Title == "Your own mail server" && !strings.Contains(box.Text, "It can’t send to addresses outside URnetwork yet.") {
+			t.Errorf("%s: the box %q does not say where ur sends no mail: %q", what, box.Title, box.Text)
+		}
 	}
 	if want := slices.Sorted(maps.Keys(guides)); !slices.Equal(slices.Sorted(slices.Values(boxes)), want) {
 		t.Errorf("%s: the boxes are %q, want %q", what, boxes, want)
 	}
-	if len(visit.Page.Topics) != 9 {
+	if len(visit.Page.Topics) != 18 {
 		t.Errorf("%s: the docs list has %+v", what, visit.Page.Topics)
 	}
 	for _, topic := range visit.Page.Topics {
@@ -434,13 +459,10 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 	if !slices.Equal(box.Commands, []string{site7Commands}) || box.Copied != site7Commands {
 		t.Errorf("%s: the install box shows %q and copied %q", what, box.Commands, box.Copied)
 	}
-	if len(box.Links) != 1 || box.Links[0].Text != "install guide" {
-		t.Fatalf("%s: the install box links %+v", what, box.Links)
+	if want := []site7Link{{Href: "/app/install.sh", Text: "Read it first."}, {Href: site7Install, Text: "install guide"}}; !slices.Equal(box.Links, want) {
+		t.Fatalf("%s: the install box links %+v, want %+v", what, box.Links, want)
 	}
-	opened("the install box", box.Links[0], "Install the CLI")
-	if box.Links[0].Href != site7Install {
-		t.Errorf("%s: the install guide is at %q", what, box.Links[0].Href)
-	}
+	opened("the install box", box.Links[1], "Install the CLI")
 }
 
 // SITE-7 (INTEGRATION.md 11): ur.io/cli says how sidecar gets more from a developer's AI, its one number the picker's own
@@ -462,11 +484,21 @@ func TestE2eUserSite7(t *testing.T) {
 	}) {
 		t.Fatal("no other pair projects more than the measured one")
 	}
-	// The two sites are what the bench's files make of the ledger the checkout ships, once its guides are published.
+	// The two sites are what the bench's files make of the ledger the checkout ships, once its guides are published and the
+	// three points that wait for their proof (DESIGN-UI.md D-UI-105) are switched on.
 	shipped := site1Read(t, filepath.Join(site, "claims", "src", "config", "cli-claim-ledger.json"))
-	released := bytes.Replace(shipped, []byte(`"guidesPublished": false`), []byte(`"guidesPublished": true`), 1)
-	if bytes.Equal(released, shipped) {
-		t.Fatalf("the shipped ledger publishes the guides before a release:\n%s", shipped)
+	released := shipped
+	for _, name := range []string{"zeroWaits", "noWorkLeftBehind", "secretsStaySecret", "guidesPublished"} {
+		if off := []byte(`"` + name + `": false`); !bytes.Contains(released, off) {
+			t.Fatalf("the shipped ledger turns %s on before it may:\n%s", name, shipped)
+		} else {
+			released = bytes.Replace(released, off, []byte(`"`+name+`": true`), 1)
+		}
+	}
+	// as shipped, a point whose switch is off is on no page, and each switch brings its own
+	held := []string{"zero-waits", "no-work-left-behind", "secrets-stay-secret"}
+	if points, all := readSite7Points(t, site, shipped), readSite7Points(t, site, released); len(points) != 6 || !slices.Equal(all, slices.Concat(points, held)) {
+		t.Errorf("the shipped ledger shows the points %q, and with its switches on %q", points, all)
 	}
 	before := writeSite7Ledger(t, site, released, projections)
 	requireSite7Ledger(t, "ledger-projected.json", before, projections)

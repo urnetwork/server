@@ -1,0 +1,198 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// Access asked for at a blocked port (DESIGN-UI BR4, Q-UI-30), as its people drive it: a stock `ur` on each laptop, Dana's
+// desktop app on hers, and Ben's phone.
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+)
+
+// Bridge in Dana's desktop app, on what is blocked for her laptop.
+type net3AccessPage struct {
+	*sdk.SidecarBridgeViewController
+	person *casePerson
+	target sidecar.Id
+}
+
+// Opens Bridge in app on what is blocked, as the person signed in to api.
+func openNet3Access(t testing.TB, person *casePerson, app *sdk.Sidecar, api *sdk.Api, target sidecar.Id) *net3AccessPage {
+	t.Helper()
+	self := &net3AccessPage{SidecarBridgeViewController: app.OpenBridgeViewController(api), person: person, target: target}
+	t.Cleanup(self.Close)
+	self.Start()
+	self.OpenEndpoints(sdk.SidecarBridgeFilterBlocked)
+	return self
+}
+
+// Opens a blocked port of the target once the list has it.
+func (self *net3AccessPage) openPort(ctx context.Context, t testing.TB, port int) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		snapshot := self.GetSnapshot()
+		for i := range snapshot.EndpointRows.Len() {
+			row := snapshot.EndpointRows.Get(i)
+			if row.DeviceId == self.target.String() && row.Port == int64(port) && row.BadgeId == "blocked" {
+				self.OpenEntry(row.Key)
+				return nil
+			}
+		}
+		return fmt.Errorf("Bridge shows no blocked port %d: %d rows, read as %+v", port, snapshot.EndpointRows.Len(), snapshot.Read)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the person reads of their access to the open port, once it stands as state.
+func (self *net3AccessPage) reads(ctx context.Context, t testing.TB, port int, state string, parts ...string) *sdk.SidecarBridgeAccess {
+	t.Helper()
+	var access *sdk.SidecarBridgeAccess
+	self.person.sees(ctx, t, "laptop", fmt.Sprintf("access to port %d, %s", port, state), func() (string, error) {
+		snapshot := self.GetSnapshot()
+		if snapshot.Entry == nil || snapshot.Entry.Port != int64(port) || snapshot.Access == nil || snapshot.Access.StateId != state {
+			return "", fmt.Errorf("the page is at %+v with access %+v", snapshot.Entry, snapshot.Access)
+		}
+		if snapshot.Rule != nil && snapshot.Rule.CanAdd {
+			return "", fmt.Errorf("the page offers the rule itself: %+v", snapshot.Rule)
+		}
+		access = snapshot.Access
+		text, err := json.Marshal(access)
+		return string(text), err
+	}, append([]string{fmt.Sprintf(`"state_id":%q`, state)}, parts...)...)
+	return access
+}
+
+// NET-3, a port that Dana finds blocked in her app. She may not change the Team's rules, so the page names Ben, whose
+// laptop it is, before she asks, and says that it is for an hour. She asks, and it waits until Ben says yes on his phone.
+// Then the page says until when she has access, and her laptop reaches the port with nobody asked again. That is for the
+// one port. The other she asks for as well, he says no, and the page doesn't let her ask again at once.
+func TestE2eUserNet3Access(t *testing.T) {
+	run := newUserVariantRun(t, "NET-3", userVariantHosted)
+	closing := newCaseClose(t, "NET-3", nil)
+	settings := DefaultUserVariantSettings(run.Variant)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-3"))
+		defer cancel()
+		acme := newUserNetTeam(ctx, t, world, closing, "acme")
+		ben := acme.join(ctx, t, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		dana := acme.join(ctx, t, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		target, laptop := ben.computer(ctx, t, "ben-laptop"), dana.computer(ctx, t, userVariantLaptop)
+		acme.nameDevices(ctx, t, target, laptop)
+		const databasePort, notesPort, open = 5432, 5433, 8080
+		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{
+			fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"], "ip": ["tcp:%d"] }`, open),
+		}), laptop, target)
+		for _, native := range []*userVariantNative{laptop, target} {
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
+		}
+
+		// Ben opens two services at his laptop's address and has the network see its list.
+		database, notes := newUserNetService(t, "ben's database", "orders"), newUserNetService(t, "ben's notes", "notes")
+		for port, service := range map[int]*userNetService{databasePort: database, notesPort: notes} {
+			exposed, err := target.run(ctx, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port, service.Port()))
+			if err != nil || !regexp.MustCompile(fmt.Sprintf(`exposed    100\.[0-9.]+:%d, rule [0-9a-f]+`, port)).MatchString(exposed) {
+				t.Fatalf("ben maps port %d: %v %q\n%s", port, err, exposed, target.recentLogs())
+			}
+		}
+		publishing := target.Terminal(ctx, t, "listeners")
+		publishing.Await(`type "I understand" to acknowledge it`)
+		publishing.Answer(sidecar.HarnessDisclosureAcknowledgment)
+		publishing.Await("Publish this device's list to the network?")
+		publishing.Answer("y")
+		publishing.Finish()
+
+		// 1. Her app shows the database's port as blocked, who decides and for how long, before she asks anybody.
+		desktop := openHomeDesktop(ctx, t, laptop)
+		page := openNet3Access(t, dana.casePerson, desktop, dana.Phone.space.GetApi(), target.Binding.SidecarId)
+		page.openPort(ctx, t, databasePort)
+		benId := ben.Member.MemberId.String()
+		access := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessNone, benId, `"can_ask":true`)
+		if access.Deciders.Len() != 1 || access.DeciderCount != 1 || access.Count != 1 || access.AdminToo || access.RoleIds.Len() != 0 {
+			t.Fatalf("the page does not name Ben alone: %+v", access)
+		}
+		if decider := access.Deciders.Get(0); decider.MemberId != benId || decider.You || decider.ForId != sdk.SidecarBridgeAccessForOwner {
+			t.Fatalf("the page says of who decides: %+v", decider)
+		}
+		if access.Hours != 1 || access.ForMillis != time.Hour.Milliseconds() || access.LimitMillis < access.ForMillis {
+			t.Fatalf("the access is not for an hour: %+v", access)
+		}
+
+		// She asks, with a word to him.
+		var fault *userVariantFaultRun
+		if run.Chaos {
+			// the store loses or refuses one call of the laptop that asks
+			disturbed := userVariantFault{Device: laptop.Name, Service: "evs", Count: 1}
+			if run.Seed%2 == 1 {
+				disturbed.Status = 503
+			}
+			fault = world.Ingress.AddFault(disturbed)
+		}
+		reason := world.World.T3().Net().Capture().CanaryText("why dana asks")
+		asked := time.Now()
+		page.AskAccess(reason)
+		if waits := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessWaiting, benId, `"can_ask":false`); waits.AskedMillis == 0 || waits.UntilMillis == 0 {
+			t.Fatalf("the request that waits says no times: %+v", waits)
+		}
+
+		// 2. Ben reads the port, the laptop that asks and her word on his phone, and says yes. The page says it by itself.
+		card := func(port int, more ...string) *casePersonCard {
+			return &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: append([]string{
+				fmt.Sprintf("sealed_detail.target_port: %d", port), "asked by sidecar " + laptop.Binding.SidecarId.String(),
+			}, more...)}
+		}
+		ben.approve(ctx, t, "phone", ben.Phone.app, card(databasePort, reason))
+		granted := page.reads(ctx, t, databasePort, sdk.SidecarBridgeAccessGranted, `"can_ask":false`)
+		if length := time.UnixMilli(granted.UntilMillis).Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
+			t.Fatalf("the access ends %s after it was asked, not an hour: %+v", length, granted)
+		}
+		hearUserNetLog(ctx, t, closing, acme.desk().Follower().Client())
+		if fault != nil {
+			acted := fault.Stop()
+			if acted == 0 {
+				t.Fatal("no call of the laptop's met the fault")
+			}
+			run.AddFaults(acted)
+		}
+
+		// The database answers her laptop with nobody asked again, until the access ends.
+		local, timeout := userNetFreePort(t), acme.settings.DialTimeout
+		words, err := laptop.run(ctx, "bridge", "forward", fmt.Sprintf("%s:%d:%d", target.Name, databasePort, local))
+		if err != nil || strings.Contains(words, "approval pending") {
+			t.Fatalf("reach the database after the yes: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		forward := readUserNetForward(t, words)
+		if forward.Until.After(time.UnixMilli(granted.UntilMillis)) {
+			t.Fatalf("the way to the database is open until %s, the access until %s", forward.Until, time.UnixMilli(granted.UntilMillis))
+		}
+		userNetReach(ctx, t, database, fmt.Sprintf("127.0.0.1:%d", local), "select 1", timeout).close()
+
+		// 3. The other port stays blocked: the yes was for the one. She asks for it, and he says no.
+		page.openPort(ctx, t, notesPort)
+		page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessNone, benId, `"can_ask":true`)
+		page.AskAccess("")
+		page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessWaiting, benId)
+		ben.decline(ctx, t, "phone", ben.Phone.app, card(notesPort))
+		refused := page.reads(ctx, t, notesPort, sdk.SidecarBridgeAccessRefused, `"can_ask":false`)
+		if refused.AgainMillis <= time.Now().UnixMilli() {
+			t.Fatalf("a refusal says no time to ask again: %+v", refused)
+		}
+
+		// his no leaves nothing in the network's log
+		closing.expect(acme.expected("bridge_address by ben-laptop", "bridge_map by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop"))
+		closing.finish(ctx, t)
+	})
+	run.Complete()
+}

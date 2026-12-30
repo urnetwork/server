@@ -107,8 +107,10 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 	settings.ConfigureWorld = func(world *WorldSettings) {
 		closing.join(world)
 		if args.remote {
-			// the desk's clock moves by days, so a device needs api's own time for its next proof (QD-757)
+			// the desk's clock moves by days, so a device needs api's own time for its next proof (QD-757), and evs's for a
+			// push: what the desk writes of a new day, its inventory among it, would wait those days out else
 			world.T3.Sidecar.DeviceClock, world.T3.Sidecar.DateAnswers = dana.days, true
+			world.T3.Sidecar.EvsClock = sidecar.RealClock{}
 		}
 	}
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod {
@@ -785,9 +787,15 @@ func (self *userScrubListDana) harnessRefused(ctx context.Context, t testing.TB,
 			t.Fatalf("record the harness's process: %v", err)
 		}
 	}, append([]userHumanPrompt{{prompt: "ready", answer: "go"}}, answers...)...)
-	if err != nil || !strings.Contains(output, "no harness process among its ancestors") || strings.Contains(output, "ur ended 0") {
+	if err != nil || userScrubPersonOnly(output) != 1 || strings.Contains(output, "ur ended 0") {
 		t.Errorf("ur %s in a harness answered %v: %s", strings.Join(args, " "), err, output)
 	}
+}
+
+// How many of the commands in output ur refused as the person's alone. An act is refused by its method's own check, and
+// one that asks who called, as an answer to a value does, before that by the rule for every method (DESIGN 16.6).
+func userScrubPersonOnly(output string) int {
+	return strings.Count(output, sidecar.ErrHarnessPersonOnly.Error()) + strings.Count(output, sidecar.ErrDaemonMethodPersonOnly.Error())
 }
 
 // Where items hold a value, in any form the privacy scan knows.

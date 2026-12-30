@@ -224,10 +224,24 @@ func (self *userBw1Sender) check(t testing.TB, card *sdk.SidecarBlockCard) {
 	}
 }
 
+// How often a device looks again whether Dana has answered what an unsubscribe waits for, in place of a minute.
+const userBw1RetryInterval = 5 * time.Second
+
+// Takes the waits out of BW-1's five minutes that are of none of its steps: api's one policy a minute, which the home's
+// second one of its first minute waits for, and most of the minute between Dana's yes and the request that goes out on it.
+func quickenBw1(settings *bwHomeSettings) {
+	settings.Configure = append(settings.Configure, func(world *WorldSettings) {
+		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	})
+	settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
+		mail.Vault.Block.RetryInterval = userBw1RetryInterval
+	}
+}
+
 // Dana opens Block Wizard on her phone, judges eight of a dozen senders and changes her mind on one, leaves, and
 // finishes on her laptop. Until her Done nothing is asked of a list, no receiver holds a block and nothing is refused.
 func TestE2eUserBw1(t *testing.T) {
-	runBwCase(t, "BW-1", nil, func(ctx context.Context, t testing.TB, bw *bwCase) {
+	runBwCase(t, "BW-1", quickenBw1, func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop, screens := bw.Handset, bw.Receiver, bw.closing.Screens()
 		inbox := newUserBw1Inbox(t, bw.Domains, bw.settings.Sender)
 		servers := openBwListServers(t, inbox.hosts...)

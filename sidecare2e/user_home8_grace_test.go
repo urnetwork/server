@@ -267,6 +267,8 @@ func newUserHome8World(t testing.TB, configure ...func(*WorldSettings)) (*World,
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
+		// evs restarts before a network's files are deleted, and the stores are then held to what is left of them
+		settings.EvsPurgeDrainTimeout = 0
 	})...)
 }
 
@@ -683,10 +685,10 @@ func (self *userHome8Journey) requireReadOnly(ctx context.Context, network *user
 	self.requireRead(ctx, network)
 }
 
-// Holds that the network still reads its file, which nothing touches before its day.
-func (self *userHome8Journey) requireRead(ctx context.Context, network *userHome8Network) {
+// Holds that the network still reads its file, which nothing touches before its day, and returns what its laptop read.
+func (self *userHome8Journey) requireRead(ctx context.Context, network *userHome8Network) string {
 	self.t.Helper()
-	requireUserHomeDowngradeRead(ctx, self.t, network.repo, userHome8FilePath, network.text, network.ack, network.Owner().Sidecar().Identity().SidecarId)
+	return requireUserHomeDowngradeRead(ctx, self.t, network.repo, userHome8FilePath, network.text, network.ack, network.Owner().Sidecar().Identity().SidecarId)
 }
 
 // The networks' hosted logs and repos stand, and the laptops read them.

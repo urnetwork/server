@@ -19,8 +19,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/cipher"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/mlkem"
 	"crypto/rand"
@@ -31,7 +29,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -373,48 +370,35 @@ type aloneInstance struct {
 
 // The private model's provider, at its own host name.
 type alonePrivateProvider struct {
-	model     *aloneModel
-	chip      *computetest.FakeTeeEvidence
-	root      *x509.Certificate
-	leaf      *x509.Certificate
-	leafKey   *rsa.PrivateKey
-	image     *computetest.FakeTdxMeasurements
-	instances []*aloneInstance
+	model *aloneModel
+	chip  *computetest.FakeTeeEvidence
+	// The machines' own key and certificate, which their quotes name.
+	vmKey       *rsa.PrivateKey
+	certificate *x509.Certificate
+	image       *computetest.FakeTdxMeasurements
+	instances   []*aloneInstance
 	// the provider's key of our own server
 	apiKey string
 }
 
 func newAlonePrivateProvider(model *aloneModel, chip *computetest.FakeTeeEvidence, apiKey string) (*alonePrivateProvider, error) {
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	vmKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, err
 	}
-	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
 		return nil, err
 	}
-	certificate := func(name string, public any, issuer *x509.Certificate, isCa bool) (*x509.Certificate, error) {
-		serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
-		if err != nil {
-			return nil, err
-		}
-		template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: name, Organization: []string{"urnetwork journeys"}},
-			NotBefore: time.Now().Add(-24 * time.Hour), NotAfter: time.Now().Add(365 * 24 * time.Hour), IsCA: isCa,
-			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign}
-		if issuer == nil {
-			issuer = template
-		}
-		der, err := x509.CreateCertificate(rand.Reader, template, issuer, public, rootKey)
-		if err != nil {
-			return nil, err
-		}
-		return x509.ParseCertificate(der)
-	}
-	self := &alonePrivateProvider{model: model, chip: chip, leafKey: leafKey, image: chip.TdxImage("journey"), apiKey: apiKey}
-	if self.root, err = certificate("sek8s-vm-root-ca", rootKey.Public(), nil, true); err != nil {
+	// each machine's own, made at its start: nobody issues it
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "attestation-service", Organization: []string{"urnetwork journeys"}},
+		NotBefore: time.Now().Add(-24 * time.Hour), NotAfter: time.Now().Add(365 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, vmKey.Public(), vmKey)
+	if err != nil {
 		return nil, err
 	}
-	if self.leaf, err = certificate("attestation-service", leafKey.Public(), self.root, false); err != nil {
+	self := &alonePrivateProvider{model: model, chip: chip, vmKey: vmKey, image: chip.TdxImage("journey"), apiKey: apiKey}
+	if self.certificate, err = x509.ParseCertificate(der); err != nil {
 		return nil, err
 	}
 	for i := range 3 {
@@ -429,8 +413,7 @@ func newAlonePrivateProvider(model *aloneModel, chip *computetest.FakeTeeEvidenc
 
 // The provider's line of the signed policy.
 func (self *alonePrivateProvider) policy(line *sidecar.ComputePolicyProvider) {
-	root := sha256.Sum256(self.root.Raw)
-	line.Roots = []*sidecar.ComputePolicyProviderRoot{{Name: "sek8s-vm-root-ca", Sha256: hex.EncodeToString(root[:])}}
+	line.Roots = []*sidecar.ComputePolicyProviderRoot{}
 	line.Models = []*sidecar.ComputePolicyModel{{Model: aloneModelName, ProviderModelId: aloneModelChuteId}}
 	line.Profiles = []*sidecar.ComputePolicyProfile{self.chip.TdxProfile("chutes-journey-1", self.image, false)}
 	endpoint := func(path string) sidecar.ComputePolicyTeeEndpoint {
@@ -496,16 +479,18 @@ func (self *aloneInstance) spend(nonce string) bool {
 	return self.nonces[nonce]
 }
 
-// Every instance's quote over the device's nonce, its own key and its certificate.
+// Every instance's quote over the device's nonce, its own key, its workload and its certificate.
 func (self *alonePrivateProvider) evidence(nonce string) ([]byte, error) {
 	raw, err := hex.DecodeString(nonce)
 	if err != nil {
 		return nil, err
 	}
-	spki := sha256.Sum256(self.leaf.RawSubjectPublicKeyInfo)
+	spki := sha256.Sum256(self.certificate.RawSubjectPublicKeyInfo)
 	entries := []map[string]any{}
 	for i, instance := range self.instances {
-		reportData, err := sidecar.AttestReportDataChutesE2e(raw, instance.key.EncapsulationKey().Bytes(), spki[:])
+		workload := &sidecar.AttestChutesWorkload{ImageSha256: sha256.Sum256([]byte("journey image")), ChuteId: aloneModelChuteId, ConfigId: "config-" + instance.id,
+			GpuEvidence: "[]", NvswitchEvidence: "[]"}
+		reportData, err := sidecar.AttestReportDataChutesE2e(raw, instance.key.EncapsulationKey().Bytes(), workload, spki[:])
 		if err != nil {
 			return nil, err
 		}
@@ -515,21 +500,21 @@ func (self *alonePrivateProvider) evidence(nonce string) ([]byte, error) {
 			return nil, err
 		}
 		quoted := base64.StdEncoding.EncodeToString(quote)
-		body, err := json.Marshal(map[string]any{"evidence": map[string]any{"tdx_quote": quoted, "nvtrust_evidence": []any{}}, "nonce": nonce})
+		body, err := json.Marshal(map[string]any{"nonce": nonce, "evidence": map[string]any{
+			"quote": quoted, "gpu_evidence": workload.GpuEvidence, "nvswitch_evidence": workload.NvswitchEvidence,
+			"workload": map[string]any{"image_digest": "sha256:" + hex.EncodeToString(workload.ImageSha256[:]), "chute_id": workload.ChuteId, "config_id": workload.ConfigId},
+		}})
 		if err != nil {
 			return nil, err
 		}
 		digest := sha256.Sum256(body)
-		signature, err := rsa.SignPKCS1v15(rand.Reader, self.leafKey, crypto.SHA256, digest[:])
+		signature, err := rsa.SignPKCS1v15(rand.Reader, self.vmKey, crypto.SHA256, digest[:])
 		if err != nil {
 			return nil, err
 		}
-		chain := ""
-		for _, certificate := range []*x509.Certificate{self.leaf, self.root} {
-			chain += string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw}))
-		}
-		entries = append(entries, map[string]any{"instance_id": instance.id, "tee_type": "tdx", "quote": quoted, "gpu_evidence": []any{}, "certificate": chain,
-			"signature": base64.StdEncoding.EncodeToString(signature), "attested_body": base64.StdEncoding.EncodeToString(body)})
+		entries = append(entries, map[string]any{"instance_id": instance.id, "tee_type": "tdx", "quote": quoted,
+			"certificate": base64.StdEncoding.EncodeToString(self.certificate.Raw), "signature": base64.StdEncoding.EncodeToString(signature),
+			"attested_body": base64.StdEncoding.EncodeToString(body)})
 	}
 	return json.Marshal(map[string]any{"evidence": entries, "failed_instance_ids": []string{}, "excluded_instance_ids": []string{}})
 }

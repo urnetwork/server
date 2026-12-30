@@ -1333,7 +1333,7 @@ func (self *T3Device) buildKeys() error {
 	}
 	device := self
 	if !network.world.settings.FakeGkm {
-		keys, err := newT3WorldKeys(running.Sidecar(), running.Settings.Log, func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error {
+		keys, err := newT3WorldKeys(running.Sidecar(), running.Settings.Log, network.world.api.Settings().EvsClock, func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error {
 			_, err := network.FileStatement(ctx, device, signedType, body)
 			return err
 		})
@@ -1513,6 +1513,7 @@ func (self *T3Network) bootstrapByFollower(ctx context.Context, owner *T3Device)
 		defer owner.stateLock.Unlock()
 		owner.follower = follower
 	}()
+	owner.tellFollower(follower)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -1858,10 +1859,20 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 		follower.Close()
 		return fmt.Errorf("%s's follower did not stand, %s (%s): %w", self.Name, status.State, status.Reason, err)
 	}
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.follower = follower
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.follower = follower
+	}()
+	self.tellFollower(follower)
 	return nil
+}
+
+// Tells T3SidecarSettings.FollowerTee of the device's follower, which stands.
+func (self *T3Device) tellFollower(follower *sidecar.SidecarConfigFollower) {
+	if tee := self.Network.world.api.settings.FollowerTee; tee != nil {
+		tee(self.Name, follower.Client())
+	}
 }
 
 // The device's EvsClient, made at the first call as a host makes it (Sidecar.EvsClientArgs): SidecarApi's transport,
@@ -1897,6 +1908,9 @@ func (self *T3Device) EvsClient() (*sidecar.EvsClient, error) {
 	args, err := self.Sidecar().EvsClientArgs(self.Gkm, config, fileStatement)
 	if err != nil {
 		return nil, err
+	}
+	if clock := self.Network.world.api.Settings().EvsClock; clock != nil {
+		args.Clock = clock
 	}
 	client, err := sidecar.NewEvsClient(args)
 	if err != nil {

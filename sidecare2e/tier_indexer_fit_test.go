@@ -806,9 +806,22 @@ func watchTierRemote() func() string {
 	started := time.Now()
 	stateLock := sync.Mutex{}
 	steps := []string{}
+	// the time each shard of the archive took, the phone's own shards with them
+	shardStart, shardTime, shardMost, shardCount := time.Time{}, time.Duration(0), time.Duration(0), 0
 	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
 		step := ""
 		switch name {
+		case "search.shard.read.before":
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			shardStart = time.Now()
+			return
+		case "search.shard.read.after":
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			took := time.Since(shardStart)
+			shardTime, shardMost, shardCount = shardTime+took, max(shardMost, took), shardCount+1
+			return
 		case "search.remote.asked":
 			step = "asked"
 		case "search.remote.reply":
@@ -823,7 +836,9 @@ func watchTierRemote() func() string {
 	return func() string {
 		stateLock.Lock()
 		defer stateLock.Unlock()
-		return strings.Join(steps, ", ")
+		shards := fmt.Sprintf("%d shards read, one in %v on average and %v at most", shardCount,
+			(shardTime / time.Duration(max(shardCount, 1))).Round(time.Microsecond), shardMost.Round(time.Microsecond))
+		return strings.Join(append(slices.Clone(steps), shards), ", ")
 	}
 }
 

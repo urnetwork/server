@@ -13,7 +13,7 @@ nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestSaveWorldBaseLooksAgainWhereTheHeadMoved
 nightly stack - sidecare2e TestS5WaitGrowingEndsOnlyWhereNothingNewComes
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
-nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
+nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseKnowsAPeerThatWentAway TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
@@ -45,7 +45,7 @@ full stack - sidecare2e TestE2eHostsVerifyServiceTokensUnderTheirInjectedKeys
 full stack - sidecare2e TestE2eEvsConcurrency
 full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2eGkmConcurrencySecondDevice TestE2eGkmConcurrencyExactRaceHoldsEachRotatorToWhatItRacedFor
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
-full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
+full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients TestE2eItBridgeNeverDirect
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
 full stack - sidecare2e TestE2eOutsidePartiesMailReports tags=sidecar_testhooks
 full stack - sidecare2e TestE2eDnsCertsConcurrency
@@ -73,7 +73,7 @@ full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture T
 # Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 full stack - sidecare2e TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime TestUserBot3TalkerAnswersEachMessageOnce TestUserFindOwnPassIsToldFromASearch tags=sidecar_testhooks
 # What the programs of the sdk's one-app journeys (cgo/alone) are built with is what their server signs with.
-full stack - sidecare2e TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
+full stack - sidecare2e TestAloneDoorNamesSupportAsTheExchangeDoes TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
 # Not scheduled: TestAloneWorld, for it is the server that the sdk's one-app journeys (cgo/alone) start for themselves.
 # Not scheduled: TestAloneReleasePolicy, for it writes the policy that the journeys' programs are built with, and checks nothing.
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantPathNamesNoId tags=sidecar_testhooks
@@ -273,6 +273,7 @@ user stack hosted sidecare2e TestE2eUserLife5SiteLossPastAnErasure tags=sidecar_
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
+user stack fake-engine sidecare2e TestE2eUserModel1NewChatOffline
 user stack fake-engine sidecare2e TestE2eUserModel1PastBudgets
 user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
 user stack hosted sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
@@ -294,6 +295,8 @@ user stack hosted sidecare2e TestE2eUserBot4Terminal
 user stack hosted sidecare2e TestE2eUserBot4DesktopApp
 user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack hosted sidecare2e TestE2eUserBot4OtherWriter
+user stack hosted sidecare2e TestE2eUserBot4NotChecked tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBot4ShownAgain tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
@@ -407,6 +410,7 @@ user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart4LostOrStolen tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
 user stack hosted sidecare2e TestE2eUserStart4RefusedBeforeItHears
 user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
@@ -473,7 +477,9 @@ user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPruneRefuses tags=sidecar_native_s5
-# Not scheduled: TestE2eUserMail6Model, for no model can be chosen for spam yet (B20, DESIGN.md 15.9).
+user stack hosted sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserMail6SealedModel tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
@@ -586,7 +592,7 @@ user stack node sidecare2e TestE2eUserSite2Download
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserSite4Fill, for URnetwork's extension has no fill, and ur native-host relays no vault method to it (DESIGN.md 18.8, D-SDK-30).
+user stack fixture sidecare2e TestE2eUserSite4Fill tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
@@ -602,6 +608,7 @@ user stack store sidecare2e TestE2eUserStore2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet3Database
+user stack hosted sidecare2e TestE2eUserNet3Access tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel5
 user stack default sidecare2e TestE2eUserModel5ProviderLeaves
 user stack island sidecare2e TestE2eUserHome9 tags=sidecar_native_s5
@@ -629,7 +636,6 @@ user stack hosted sidecare2e TestE2eUserWeb6ZoneWatch
 user stack two-versions sidecare2e TestE2eUserLife6
 # Not scheduled: TestE2eUserLife6HostedEvsProcessRollback, for TestE2eUserLife6 runs it itself; life6-stock-private.sh runs it alone.
 user stack two-versions sidecare2e TestE2eUserLife6EveryBlock
-user stack two-versions sidecare2e TestE2eUserLife6FormatTurnOn tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserLife7
 user stack default sidecare2e TestE2eUserLife7EachNotice
 user stack default sidecare2e TestE2eUserLife7TwoNetworks
@@ -942,17 +948,20 @@ user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserTee1
+user stack default sidecare2e TestE2eUserTee1Stream
 user stack default sidecare2e TestE2eUserTee2
 # Not scheduled: TestE2eUserTee2NamedCustodians, for no device names the custodian of a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee2ThreeMachines
 user stack default sidecare2e TestE2eUserTee2ColdBroker
 user stack default sidecare2e TestE2eUserTee3
+user stack default sidecare2e TestE2eUserTee3Stream
 user stack default sidecare2e TestE2eUserTee3CreateSheet
 user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTee4
 # Not scheduled: TestE2eUserTee4CustodyEvidence, for no device accepts custody evidence for a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee5
-# Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for nothing starts a run at another verified seller (DESIGN-COMPUTE.md 19, infer-m15-02).
+user stack default sidecare2e TestE2eUserTee5Stream
+# Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for no reader of a second seller's prices is approved, so no run starts at one (QD-2130; DESIGN-COMPUTE.md 19, infer-m15-02).
 user stack default sidecare2e TestE2eUserTee11
 user stack default sidecare2e TestE2eUserTee11VbiosFloor
 user stack default sidecare2e TestE2eUserTee11GpuBehindTwoHosts
@@ -966,7 +975,7 @@ user stack default sidecare2e TestE2eUserTeep1
 user stack default sidecare2e TestE2eUserTeep2
 user stack default sidecare2e TestE2eUserTeep3
 user stack default sidecare2e TestE2eUserTeep4
-# Not scheduled: TestE2eUserTeep4Stream, for no build streams a sealed answer (QD-1832).
+user stack default sidecare2e TestE2eUserTeep4Stream
 user stack default sidecare2e TestE2eUserTeep5
 # Not scheduled: TestE2eUserTeep5Canary, for the providers' hourly canary is deferred (D-BAL-11).
 user stack default sidecare2e TestE2eUserImp18
@@ -1026,9 +1035,9 @@ user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee6OwnCloudRow
 user stack default sidecare2e TestE2eUserTee6CustodianRow
 user stack default sidecare2e TestE2eUserTee7
-# Not scheduled: TestE2eUserTee7CheapestSeller, for nothing starts a run at another verified seller or reads a seller's own price (QD-2130, QD-1836).
+# Not scheduled: TestE2eUserTee7CheapestSeller, for no reader of a second seller's prices is approved, and the broker sells Chutes' machines alone (QD-2130, QD-1836).
 user stack default sidecare2e TestE2eUserTee8
-# Not scheduled: TestE2eUserTee8SellerPrice, for no build reads a seller's own price (QD-2130).
+# Not scheduled: TestE2eUserTee8SellerPrice, for no reader of a seller's own price is approved (QD-2130).
 user stack default sidecare2e TestE2eUserTee9
 # Not scheduled: TestE2eUserTee9CheapestBy, for nothing can offer Cheapest by without a second seller and a reader of its prices (QD-2179, QD-2181).
 user stack default sidecare2e TestE2eUserTee10
@@ -1093,6 +1102,7 @@ user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack hosted sidecare2e TestE2eUserTmpl1Preview
 user stack default sidecare2e TestE2eUserTmpl2Install
 user stack default sidecare2e TestE2eUserTmpl3
+user stack default sidecare2e TestE2eUserTmpl3Broken
 user stack default sidecare2e TestE2eUserTmpl4Refusals
 user stack default sidecare2e TestE2eUserTmpl5Limit
 user stack default sidecare2e TestE2eUserTmpl5Agent
@@ -1283,6 +1293,7 @@ user stack hosted sidecare2e TestE2eUserTeam3OwnRole tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1DesktopJoins tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1SignsInToTheOtherTeam tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam4RulesTaken tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope1
 user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
 user stack default sidecare2e TestE2eUserScope3
@@ -1321,6 +1332,7 @@ user stack default sidecare2e TestE2eUserHstr17ParityTainted tags=sidecar_testho
 user stack default sidecare2e TestE2eUserHstr17WebSearch tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserWasm14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserThr10
 user stack default sidecare2e TestE2eUserThr11
 user stack default sidecare2e TestE2eUserHstr11
@@ -1367,7 +1379,8 @@ user stack default sidecare2e TestE2eUserNotice5
 user stack default sidecare2e TestE2eUserNotice4
 user stack default sidecare2e TestE2eUserNotice3
 user stack default sidecare2e TestE2eUserNotice2
-# Not scheduled: TestE2eUserNotice1AttachedSessions, for CO-145 and QD-1697 defer what every app build and BOT-6 have, and one of the two has to change.
+user stack default sidecare2e TestE2eUserNotice1AttachedSessions
+user stack default sidecare2e TestE2eUserNotice1AttachedSessionsPage tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserNotice1
 user stack default sidecare2e TestE2eUserScope11
 user stack default sidecare2e TestE2eUserScope12 tags=sidecar_native_s5
@@ -1479,7 +1492,8 @@ user stack hosted sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserBw11Model, for no model can be chosen for spam yet (DESIGN.md 15.9, Q-UI-42).
+user stack hosted sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 

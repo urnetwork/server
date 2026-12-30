@@ -417,10 +417,8 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	set, took := awaitBw5Set(ctx, t, "the network's indexer", indexer.mail, mailboxId, last.Version)
 	t.Logf("the indexer held set %d %s after it was asked for", set.Version, took)
 	checkBw5Set(t, "the network's indexer", set, blocked, nil)
-	keyPath := sidecar.MailBlockKeyPathForTest()
 	key := func(client *sidecar.EvsClient) error {
-		_, err := client.Repo(mailboxId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: keyPath, Fresh: true}, &bytes.Buffer{})
-		return err
+		return sidecar.ReadMailBlockKeyForTest(ctx, client, mailboxId)
 	}
 	if err := key(phone.app.Core().EvsClient()); err != nil {
 		t.Errorf("Dana's own phone cannot read her block key: %v", err)

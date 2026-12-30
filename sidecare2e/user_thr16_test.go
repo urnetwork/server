@@ -33,7 +33,7 @@ import (
 
 const (
 	thr16Refused  = "choose one folder below the disk root, other than the home folder"
-	thr16Person   = "no harness process among its ancestors"
+	thr16Person   = "this is for the person alone. Run it in a terminal of its own, which neither an agent nor node started"
 	thr16Terminal = "this needs a terminal"
 	thr16Asks     = "Watch this folder for open work?"
 )

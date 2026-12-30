@@ -18,6 +18,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -55,6 +56,10 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		}
 		world.awaitApiProjection(ctx, computer)
 		search.open(ctx, world)
+		// Her few files are less than any plan includes, which no credit pays for and no suspension stops (owner decision 1341).
+		// From here on every byte needs credit, as one above that does. The world sets its plans' limits as it starts, so this
+		// comes after it, and after her first credit, without which her store would take nothing.
+		defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()
 			shown := &sidecar.ComputeBalance{}

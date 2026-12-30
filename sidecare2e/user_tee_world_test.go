@@ -230,6 +230,9 @@ type userTeeWorldArgs struct {
 	Deps func(*userTeeWorld, *computeservice.ComputeEngineDeps)
 	// Whether the seller waits for its gate: no result is recorded and nothing lists it.
 	Ungated bool
+	// Whether the seller streams its answers, as a release's policy pins and its broker bills (owner decision 1268), rather
+	// than answer whole.
+	Streams bool
 	// Where the seller's gamma service answers; empty for a seller with none.
 	GammaHost string
 	// What the CPU vendor signs; nil for the fake's defaults.
@@ -328,7 +331,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel, GammaHost: args.GammaHost}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel, GammaHost: args.GammaHost, Streams: args.Streams}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -649,6 +652,39 @@ func (self *userTeeAuthority) units(usage *computeservice.ComputeUsage) int64 {
 	return (pico + 999) / 1000
 }
 
+// The authority over a seller whose streamed answers alone say what a call used: the broker's counts of one are its bill,
+// and no record of the seller's stands in for them.
+type userTeeStreamAuthority struct {
+	*userTeeAuthority
+
+	stateLock sync.Mutex
+	bills     map[sidecar.Id]computeservice.ComputeTeeBill
+}
+
+var _ computeservice.ComputeTeeServedAuthority = (*userTeeStreamAuthority)(nil)
+
+// See computeservice.ComputeTeeServedAuthority.
+func (self *userTeeStreamAuthority) Served(_ context.Context, lookup computeservice.ComputeTeeLookup, usage computeservice.ComputeUsage) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.bills[lookup.OpKey] = computeservice.ComputeTeeBill{Lookup: lookup, Usage: usage, Units: self.units(&usage)}
+	return nil
+}
+
+// See computeservice.ComputeTeeAuthority.
+func (self *userTeeStreamAuthority) Lookup(_ context.Context, lookup computeservice.ComputeTeeLookup) (computeservice.ComputeTeeBill, error) {
+	self.stateLock.Lock()
+	bill, ok := self.bills[lookup.OpKey]
+	self.stateLock.Unlock()
+	switch {
+	case ok && bill.Lookup == lookup:
+		return bill, nil
+	case self.service.Records().Unserved(lookup.NonceDigest[:]):
+		return computeservice.ComputeTeeBill{Lookup: lookup, Unserved: true}, nil
+	}
+	return computeservice.ComputeTeeBill{}, errors.New("no answer has said what the call used")
+}
+
 // The seller's record of a call, as the broker reads it.
 func userTeeUsage(record *computetest.FakeUsageRecord) *computeservice.ComputeUsage {
 	return &computeservice.ComputeUsage{
@@ -665,6 +701,8 @@ type userTeeWorld struct {
 	args      *userTeeWorldArgs
 	ingress   *userTeeIngress
 	authority *userTeeAuthority
+	// What the broker settles by: the authority, or userTeeStreamAuthority over it.
+	billing computeservice.ComputeTeeAuthority
 	// The model on each person's own laptop, nil without one.
 	local *computetest.ScriptedModel
 	// The policy the broker holds: the newest published, verified as a deployment verifies it.
@@ -770,6 +808,10 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 		directComputeWorld: newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, direct), seller: seller, args: args, ingress: ingress,
 		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
+	self.billing = self.authority
+	if args.Streams {
+		self.billing = &userTeeStreamAuthority{userTeeAuthority: self.authority, bills: map[sidecar.Id]computeservice.ComputeTeeBill{}}
+	}
 	self.publishPolicy(nil)
 	if !args.Ungated {
 		self.listSeller(ctx)
@@ -787,6 +829,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	providers.Chutes.UsdcFallback = true
 	providers.Chutes.Tee.InvocationIdHeader = seller.service.Settings().InvocationIdHeader
 	providers.Chutes.Attest = seller.evidence.AttestSettings()
+	if args.Streams {
+		providers.Chutes.Tee.Usage = computeservice.ComputeChutesUsageStream
+	}
 	self.settings.Tunnel = computeservice.DefaultComputeTunnelSettings()
 	self.settings.Tunnel.Attest = seller.evidence.AttestSettings()
 	// a person's calls take seconds; a scripted seller's take none, so a case opens in seconds what a person would in
@@ -805,6 +850,33 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	return self
 }
 
+// Puts service's line in policy, with what it asks of the machines' GPUs.
+func (self *userTeeWorld) applySeller(policy *sidecar.ComputePolicy, service *computetest.FakeTeeService) {
+	service.ApplyPolicy(policy)
+	self.fillGpuFloors(policy.Provider(service.Slug()))
+}
+
+// service's line as the next policy may hold it, with what it asks of the machines' GPUs.
+func (self *userTeeWorld) sellerLine(service *computetest.FakeTeeService) *sidecar.ComputePolicyProvider {
+	line := service.PolicyProvider()
+	self.fillGpuFloors(line)
+	return line
+}
+
+// Says of each machine of line with GPUs what a device holds them to. A line that is not Chutes' may not name a driver with
+// a known hole as its lowest (owner decision 1703).
+func (self *userTeeWorld) fillGpuFloors(line *sidecar.ComputePolicyProvider) {
+	for _, profile := range line.Profiles {
+		if profile.GpuCount == 0 {
+			continue
+		}
+		self.seller.evidence.GpuFloor(profile)
+		if line.Id != userTeeSlug && profile.GpuDriverMin == userTeeGpuDriver {
+			profile.GpuDriverMin = computetest.DefaultFakeTeeEvidenceSettings().GpuDriverVersion
+		}
+	}
+}
+
 // Signs and publishes the next policy version, with the seller's line, the machines' measurements and the model's
 // signed first-token time; adjust edits it first. The broker holds it at once, a device at its next fetch.
 func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
@@ -812,15 +884,10 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 	policy := self.fakePolicy.NewPolicy(self.policy.Policy.Version + 1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{self.provider.PolicyDirect()}
 	self.seller.evidence.ApplyPolicy(policy)
-	self.seller.service.ApplyPolicy(policy)
 	if self.args.GpuModel != "" {
 		self.seller.evidence.ApplyGpuPolicy(policy)
-		for _, profile := range policy.Provider(self.seller.service.Slug()).Profiles {
-			if 0 < profile.GpuCount {
-				self.seller.evidence.GpuFloor(profile)
-			}
-		}
 	}
+	self.applySeller(policy, self.seller.service)
 	if 0 < self.args.FirstTokenP95 {
 		milliseconds := self.args.FirstTokenP95.Milliseconds()
 		policy.Provider(self.seller.service.Slug()).Models[0].HarnessSettings = &sidecar.HarnessModelSettings{
@@ -988,7 +1055,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 			return directClient.Transport.RoundTrip(request)
 		})},
 		HotkeySigner: self.signer, DirectLedger: self.ledger, Log: self.serviceLog.Logger("compute"),
-		Tee:          &computeservice.ComputeTeeInstallation{Account: account, Authority: self.authority, Ledger: self.computeLedgerWorld.settings},
+		Tee:          &computeservice.ComputeTeeInstallation{Account: account, Authority: self.billing, Ledger: self.computeLedgerWorld.settings},
 		TunnelDialer: self.seller.net, CollateralHttpClient: self.seller.evidence.HttpClient(),
 		SecretFile: func(name string) ([]byte, error) {
 			switch name {
@@ -1109,10 +1176,21 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 // such calls first moves the broker's clock past that.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
+	self.requireSpent(ctx, funded, self.recordedNanoUsd(), people...)
+}
+
+// What the seller's records price together.
+func (self *userTeeWorld) recordedNanoUsd() int64 {
 	paid := int64(0)
 	for _, record := range self.seller.service.Records().All() {
 		paid += self.authority.units(userTeeUsage(record))
 	}
+	return paid
+}
+
+// See requireLedger: the people paid that much between them, and nothing is held.
+func (self *userTeeWorld) requireSpent(ctx context.Context, funded int64, paid int64, people ...*userTeePerson) {
+	self.t.Helper()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -1134,7 +1212,7 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			self.t.Fatalf("the ledger did not come to rest: %d nano-USD held and %d spent, the seller's records price %d", held, spent, paid)
+			self.t.Fatalf("the ledger did not come to rest: %d nano-USD held and %d spent, wanted %d", held, spent, paid)
 		}
 	}
 }
@@ -1380,14 +1458,14 @@ func (self *userTeePerson) open(ctx context.Context) {
 }
 
 // Turns the person's mail on and takes one message from the internet into her inbox, which her laptop reads.
-func (self *userTeePerson) receiveMail(ctx context.Context, subject string, body string) {
+func (self *userTeePerson) receiveMail(ctx context.Context, subject string, body string) *worldSmokeMailbox {
 	self.world.t.Helper()
 	settings := defaultWorldSmokeSettings()
 	settings.Mail.Subject, settings.Mail.Body = subject, body
 	if err := worldAgeNetwork(ctx, self.network.NetworkId, settings.Mail.SenderNetworkAge); err != nil {
 		self.world.t.Fatal(err)
 	}
-	worldSmokeMailInbound(self.world.t, self.world.World, settings, self.network)
+	return worldSmokeMailInbound(self.world.t, self.world.World, settings, self.network)
 }
 
 // Takes the newest published policy on every device, as a day's fetch does.

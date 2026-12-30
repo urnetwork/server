@@ -553,7 +553,8 @@ func (self *sitePage) mustAsk(ctx context.Context, t testing.TB, what string, re
 	return reply
 }
 
-// Opens ur.io/app in a tab, whose page frames the key origin for the signed-in network.
+// Opens ur.io/app in a tab, whose page frames the key origin for the person who is signed in: the frame takes the page's
+// session at its hello and asks api whose it is (loader.js's signedInPerson).
 func (self *sitePage) Open(ctx context.Context, t testing.TB, tab string) *sitePageHello {
 	t.Helper()
 	opened := struct {
@@ -562,7 +563,7 @@ func (self *sitePage) Open(ctx context.Context, t testing.TB, tab string) *siteP
 		Hello *sitePageHello
 		Frame string
 	}{}
-	reply := self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": self.world.NetworkId().String()})
+	reply := self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": self.world.NetworkId().String(), "by_jwt": self.Session})
 	if err := json.Unmarshal(reply, &opened); err != nil || !opened.Ok || opened.Hello == nil {
 		t.Fatalf("%s did not open: %s (%v)\n%s", tab, reply, err, self.diagnosis())
 	}
@@ -875,10 +876,10 @@ func TestE2eSitePageBecomesADevice(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		page := newSitePage(ctx, t, world, pageSettings)
+		page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
 		if hello := page.Open(ctx, t, "first"); hello.State != "locked" && hello.State != "unenrolled" {
 			t.Errorf("a new browser opens %+v", hello)
 		}
-		page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
 		page.Enroll(ctx, t, "first")
 		admitted := page.ApproveOn(ctx, t, "first", world.Laptop)
 		if hello := page.Open(ctx, t, "second"); hello.State != "relay" {

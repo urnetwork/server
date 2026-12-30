@@ -7,7 +7,6 @@ package sidecare2e
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -279,16 +278,18 @@ func TestE2eUserAttach4(t *testing.T) {
 	if path, ours := strings.CutPrefix(mcp.McpCatalogInstallUrl, "https://ur.io"); !ours || wants[path] == nil {
 		t.Errorf("a tool that needs ur installed sends the person to %s, which the build does not have", mcp.McpCatalogInstallUrl)
 	}
-	hosts, err := sidecar.SidecarHostListV1()
+	// ur.io's list is that of the ur a release builds, which embeds the table in Sidecar's sources. This program and its ur
+	// are built with the test worlds' table in that one's place, so the list is held to the sources' table and not to theirs.
+	hosts, err := sidecar.ParseSidecarHostList(site1Read(t, filepath.Join("..", "..", "sidecar", "api_hosts_v1.json")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	embedded, err := hosts.PublishedJson()
+	released, err := hosts.PublishedJson()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !equalAttach4Json(t, embedded, current.files["app/hosts/v1.json"]) {
-		t.Errorf("the published host list is not the one ur embeds:\n%s", current.files["app/hosts/v1.json"])
+	if published := current.files["app/hosts/v1.json"]; !bytes.Equal(published, released) {
+		t.Errorf("the published host list is not the one a release's ur embeds:\n%s\nwant\n%s", published, released)
 	}
 	if response, body := current.request(t, http.MethodGet, "ur.io", "/app/smtpproof/keys/00/keyset.json"); response.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte("<")) {
 		t.Errorf("a key set nobody published reads %s and %q", response.Status, body)
@@ -330,22 +331,4 @@ func TestE2eUserAttach4(t *testing.T) {
 		}
 	}
 	run.Complete()
-}
-
-// Whether two JSON documents say the same.
-func equalAttach4Json(t *testing.T, a, b []byte) bool {
-	t.Helper()
-	texts := [][]byte{}
-	for _, document := range [][]byte{a, b} {
-		var value any
-		if err := json.Unmarshal(document, &value); err != nil {
-			t.Fatal(err)
-		}
-		text, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		texts = append(texts, text)
-	}
-	return bytes.Equal(texts[0], texts[1])
 }

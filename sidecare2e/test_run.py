@@ -286,10 +286,16 @@ class UserQualificationTest(unittest.TestCase):
                               if user.smoke != "-" and (user.name, user.smoke) not in qualified])
 
     def test_the_build_without_test_hooks_asks_for_none(self):
-        """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run."""
+        """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run.
+        What package server has in every build of its own, by a file with no build line, is no hook."""
         shared = [path for path in USER_TESTS.parent.glob("*_test.go")
                   if "sidecar_testhooks" not in re.search(r"^//go:build .*", path.read_text(encoding="utf-8"), re.M)[0]]
-        self.assertEqual([], [path.name for path in shared if re.search(r"\w+ForTest\(", path.read_text(encoding="utf-8"))])
+        built = [source for path in USER_TESTS.parent.parent.glob("*.go") if not path.name.endswith("_test.go")
+                 and not re.search(r"^//go:build ", (source := path.read_text(encoding="utf-8")).partition("\npackage ")[0], re.M)]
+        always = {f"server.{name}" for source in built for name in re.findall(r"^func (\w+ForTest)\(", source, re.M)}
+        self.assertIn("server.UseIpDbFileForTest", always)
+        self.assertEqual([], [f"{path.name} {name}" for path in shared
+                              for name in re.findall(r"((?:\w+\.)?\w+ForTest)\(", path.read_text(encoding="utf-8")) if name not in always])
 
     def test_every_scheduled_case_can_print_the_receipt_its_row_needs(self):
         """A case that passes without its receipt, or with one that names no planned case, fails in every scheduled run."""

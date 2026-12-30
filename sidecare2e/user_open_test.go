@@ -759,7 +759,7 @@ func TestE2eUserOpen4(t *testing.T) {
 		editors.tell(ctx, t, window, "add Bring cash", "save", "quit")
 		window.ended(ctx, t)
 		lines, version = append(lines, "Bring cash"), version+1
-		if said := regexp.MustCompile(fmt.Sprintf(`Merged with .+'s change of \d\d:\d\d · Saved notes/123\.md · version %d · \+1`, version)); !said.MatchString(window.painted()) {
+		if said := regexp.MustCompile(fmt.Sprintf(`Merged with your change of \d\d:\d\d · Saved notes/123\.md · version %d · \+1`, version)); !said.MatchString(window.painted()) {
 			t.Fatalf("the merge ended with %q, want %s", window.painted(), said)
 		}
 		stored(userOpenPath, version, laptopId, text(lines))
@@ -800,7 +800,8 @@ func TestE2eUserOpen4(t *testing.T) {
 		theirs[last-1] = "Bring a cheque"
 		version = writeUserOpen(ctx, t, other, repoId, userOpenPath, text(theirs), version)
 		editors.tell(ctx, t, console, fmt.Sprintf("line %d Bring tokens", last), "save", "quit")
-		console.awaitText(ctx, t, "the choices", "Changed while you edited · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
+		// what her other computer wrote is her own change
+		console.awaitText(ctx, t, "the choices", "Changed while you edited by you", " · "+address+" · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
 		stored(userOpenPath, version, other.Identity().SidecarId, text(theirs))
 		console.press(t, userPar12Enter)
 		lines[last-1], version = "Bring tokens", version+1
@@ -1974,13 +1975,24 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 				t.Errorf("%s, the workspace's file reads %+v, want %q: %v", when, cards, text, err)
 			}
 		}
-		// Has the agent make a call that waits for Dana's editor.
+		// Has the agent make a call that waits for Dana's editor, and read that it waits. The end of a wait that ran out
+		// before that would come to the agent in one with it.
 		wait := func(id, prompt string, held *computetest.ScriptedToolCall) *sidecar.HarnessWaitRecord {
 			t.Helper()
 			stack.model.onWork(t, "plan-"+id, prompt, userParCalls("", held))
-			stack.model.onResult(id, func(string) *computetest.ScriptedTurn { return userParText("It waits for Dana.") })
+			told := make(chan struct{})
+			stack.model.onResult(id, func(string) *computetest.ScriptedTurn {
+				close(told)
+				return userParText("It waits for Dana.")
+			})
 			stack.prompt(ctx, t, agent, prompt)
-			return stack.waits.start(ctx, t, "K-102", id)
+			start := stack.waits.start(ctx, t, "K-102", id)
+			select {
+			case <-told:
+			case <-ctx.Done():
+				t.Fatalf("build-helper never heard that %s waits: %v", id, ctx.Err())
+			}
+			return start
 		}
 		// the end of the call as the agent hears it, after which it says what it does next
 		heard := func(id, outcome string, turn *computetest.ScriptedTurn) <-chan struct{} {

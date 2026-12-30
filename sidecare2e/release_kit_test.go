@@ -530,7 +530,7 @@ func TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd(t *testing.T) {
 			t.Fatalf("%s: got %+v and %v, want exit %d and %q", person, result, err, exit, words)
 		}
 	}
-	says(late, "", 0, "can't confirm it's up to date")
+	says(late, "", 0, "can't confirm that it's up to date")
 	kit.promote(t, kit.release(t, releaseKitSecond, nil))
 	says(on, "", 2, releaseKitSecond)
 	if err := kit.Site.Replay(releaseKitFirst); err != nil {

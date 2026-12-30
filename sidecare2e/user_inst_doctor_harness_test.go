@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -235,28 +236,27 @@ func requireUserDocWrote(t testing.TB, on *userOffComputer, daemons map[int]bool
 	}
 }
 
-// Waits until the computer's daemon has seen a session of the harness that called a tool of ur's.
-func (self *userOffComputer) AwaitToolsSeen(ctx context.Context, t testing.TB, harness string) {
+// Waits until the person's ur doctor fails with want, which it learns from the record of the daemon. The test asks through
+// ur doctor and not the daemon itself: a session no hook vouches for is untrusted, and the daemon shows it to no program
+// that an agent may have started, as the test's own is where an agent runs the tests.
+func (self *userOffComputer) AwaitDoctorFails(ctx context.Context, t testing.TB, want string) {
 	t.Helper()
 	ctx, cancel := userOffStep(ctx)
 	defer cancel()
+	screen := ""
 	if err := s5Wait(ctx, func() error {
-		var activity struct {
-			Sources map[string]struct {
-				ToolMillis int64 `json:"tool_millis"`
-				HookMillis int64 `json:"hook_millis"`
-			} `json:"sources"`
-		}
-		if err := self.call(ctx, "status.hooks", struct{}{}, &activity); err != nil {
+		result, err := self.Run(ctx, &computer.Command{Argv: []string{"ur", "doctor"}, Env: self.Env})
+		if err != nil {
 			return err
 		}
-		if seen := activity.Sources[harness]; seen.ToolMillis == 0 {
-			return fmt.Errorf("it has seen %+v", activity.Sources)
+		screen = result.Stdout + result.Stderr
+		if !slices.Contains(userDocLines(screen, "✗"), want) {
+			return fmt.Errorf("it does not fail with %q", want)
 		}
 		return nil
 	}); err != nil {
 		words, _ := self.ReadFile(userDocUnits + "/ur@default.service.log")
-		t.Fatalf("%s: the record of the %s session: %v\nits daemon says\n%s", self.Name, harness, err, words[max(0, len(words)-userDocLogTail):])
+		t.Fatalf("%s: ur doctor: %v\nit said last\n%s\nits daemon says\n%s", self.Name, err, screen, words[max(0, len(words)-userDocLogTail):])
 	}
 }
 
@@ -333,7 +333,7 @@ func TestE2eUserInst22(t *testing.T) {
 		// a run no hook ends is over when the daemon stops
 		on.Do(ctx, t, 0, "systemctl", "--user", "restart", "ur@default.service")
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		on.AwaitToolsSeen(ctx, t, "codex")
+		on.AwaitDoctorFails(ctx, t, userDocHooksOff)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), rule, userDocHooksOff)
 
 		// 3. Codex records untainted; Claude Code does once the rule is gone.
@@ -378,6 +378,11 @@ func TestE2eUserInst22Team(t *testing.T) {
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
 		on.SignIn(ctx, t)
+		// Sam's laptop warns him of the desktop that Ben lets in, as of any device under his name that none of his own let in
+		if err := world.closing.Surprises().Expect("Sam's laptop warns of the desktop that Ben let in under his name, which none of his own signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+" peer "+on.Binding.SidecarId.String()+"$", 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		bens := *side
 		bens.Phone = ben
 		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{

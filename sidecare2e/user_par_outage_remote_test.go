@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -173,14 +174,20 @@ func runPar15Remote(t *testing.T, stock *parDeskStock) {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, card.InboxRepoId, vaultId)
-		par15RegisterSsh(t, ctx, desktop.Sidecar(), laptop.Sidecar())
+		// Another computer's Harness is shown by the app on the laptop: only an app holds its member's replica, and a
+		// computer that runs ur alone opens such a view through its person's own session with ur (§7.10).
+		laptopApp := openUserBot5Phone(ctx, t, space, session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign())
+		defer laptopApp.close(t)
+		userFindAdmitPhone(ctx, t, desktop, laptopApp.app)
+		viewer := laptopApp.app.Core()
+		par15RegisterSsh(t, ctx, desktop.Sidecar(), viewer)
 		if err := desktop.Sidecar().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
 		desk := newParDesk(t, ctx, executable, desktop.Sidecar())
 		prepareUserBotFileRecord(ctx, t, desk.core)
 
-		networkId, laptopId, desktopId := sidecar.Id(network.NetworkId), laptop.Sidecar().Identity().SidecarId, desk.core.Identity().SidecarId
+		networkId, laptopId, desktopId := sidecar.Id(network.NetworkId), viewer.Identity().SidecarId, desk.core.Identity().SidecarId
 		endpoint, err := desk.core.NewSshDeviceEndpoint(func(context.Context, net.Conn) (sidecar.Id, sidecar.AclSubject, error) {
 			return networkId, sidecar.AclSidecarSubject(laptopId), nil
 		})
@@ -194,11 +201,7 @@ func runPar15Remote(t *testing.T, stock *parDeskStock) {
 		defer listener.Close()
 		way := &par15Way{endpoint: endpoint, desktop: desktopId, listener: listener, missed: make(chan struct{}, 1)}
 		defer way.setAway(true)
-		remove, err := laptop.Sidecar().InstallDeviceSshRoster(way.dial, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer remove()
+		viewer.UseDeviceSshDialForTest(t, way.dial)
 
 		closing.Plant(closing.currentCapture(), "a message to the agent", par15RemotePrompt)
 		closing.Plant(closing.currentCapture(), "the agent's report", par15RemoteReport)
@@ -220,7 +223,7 @@ func runPar15Remote(t *testing.T, stock *parDeskStock) {
 		shown, closeShown := desk.watch(t, ctx, agent)
 		defer closeShown()
 
-		view, err := laptop.Sidecar().OpenHarnessManagement(ctx, "device:"+desktopId.String())
+		view, err := viewer.OpenHarnessManagement(ctx, "device:"+desktopId.String())
 		if err != nil {
 			t.Fatalf("open the desktop's Harness from the laptop: %v", err)
 		}

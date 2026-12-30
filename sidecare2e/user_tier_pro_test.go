@@ -91,21 +91,26 @@ type tierProView struct {
 	tier    model.NetworkTier
 	limits  map[string]int64
 	markets []string
+	// Whether the limits say that the network's storage is with us, and by which rule where its plan alone keeps none.
+	storageHosted bool
+	storageRule   string
 	// The data of the Pro grants the balance holds, and when each ends.
 	proByteCount model.ByteCount
 }
 
-// Whether the view's caps are caps, but for where the network stores: a compute
-// plan's store is hosted on its credits with no quota, and Pro's and
-// Community's are on their own devices (§48.11).
+// Whether the view's caps are caps, but for where the network stores. Our
+// servers hold the log of each network here, and it stays with us on any plan
+// until its owner moves it home (owner decisions 1188 and 1341), so none has a
+// quota. By its own plan it stays only on a compute plan (hosted), and Pro and
+// Community say that it stays for the log's sake.
 func (self *tierProView) keeps(caps map[string]int64, hosted bool) bool {
 	const storage = "storage"
-	want := maps.Clone(caps)
-	want[storage] = 0
+	want, rule := maps.Clone(caps), sidecar.QuotaStorageRuleStays
+	want[storage] = -1
 	if hosted {
-		want[storage] = -1
+		rule = ""
 	}
-	return maps.Equal(self.limits, want)
+	return maps.Equal(self.limits, want) && self.storageHosted && self.storageRule == rule
 }
 
 // Shows network as its owner's device and app read it at instant.
@@ -121,7 +126,8 @@ func (self *tierDesk) viewPro(ctx context.Context, device *sidecart3.T3Device, n
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || limits.Tier != string(view.tier) {
 		t.Fatalf("the device's limits at %s: HTTP %d, tier %q beside %q, %v", instant, status, limits.Tier, view.tier, err)
 	}
-	view.limits = limits.Limits
+	view.limits, view.storageRule = limits.Limits, limits.StorageRule
+	view.storageHosted = limits.StorageHosted != nil && *limits.StorageHosted
 	status, body, err = self.t3.Api().Call(ctx, http.MethodGet, "/subscription/balance", bearer, nil)
 	balance := &controller.SubscriptionBalanceResult{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, balance) != nil {

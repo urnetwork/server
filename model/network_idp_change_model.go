@@ -128,7 +128,7 @@ const (
 const (
 	networkIdpChangeRefusedMessage  = "Only the team's Owners may change its IdPs."
 	networkIdpReadmitRefusedMessage = "Only the team's Owners and Admins may let members in again."
-	networkIdpGoneMessage           = "The team has no such IdP."
+	networkIdpGoneMessage           = "The team has no such IdP. If it was removed, the team's log says by whom, and whose access stays open without it."
 	networkIdpOwnSignInMessage      = "Sign in through your team's IdP yourself first. Then you can require it."
 	networkIdpNoneMessage           = "Connect an IdP first."
 )

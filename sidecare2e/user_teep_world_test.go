@@ -197,7 +197,7 @@ func (self *userTeeWorld) requireTeepAttested(body *protocol.ModelCallBody, sinc
 	}
 	requireUserTeeAnonymousHolder(t, "the record", attestation, userTeeRegion)
 	if 0 < profile.GpuCount {
-		requireUserTeeGpuSaid(t, "the record", attestation)
+		requireUserTeeGpuSaid(t, "the record", attestation, "b200", 1, "single", userTeeGpuDriverLine)
 	}
 	if !slices.ContainsFunc(service.EvidenceReads(), func(read *computetest.FakeTeeEvidenceRead) bool {
 		digest, answered := read.BodySha256s[instance.Id()]
@@ -222,7 +222,8 @@ func (self *userTeeWorld) requireTeepSealed(texts ...string) {
 
 // One machine of a round, with at most one failure.
 type userTeepMachine struct {
-	id   string
+	id string
+	// How many of its GPUs NVIDIA is asked about and finds something wrong with; 0 for one sound GPU.
 	gpus int
 	// Its CPU's, its own or its last GPU's.
 	cpu     computetest.FakeTeeFault
@@ -242,7 +243,7 @@ func (self *userTeeWorld) listTeepMachines(machines ...*userTeepMachine) {
 	listed := service.Instances(userTeeModelId)
 	for _, machine := range machines {
 		args := &computetest.FakeTeeInstanceArgs{Id: machine.id, Region: userTeeRegion}
-		for gpu := range machine.gpus {
+		for gpu := range max(1, machine.gpus) {
 			args.Gpus = append(args.Gpus, fmt.Sprintf("%s-gpu-%d", machine.id, gpu))
 		}
 		instance, err := service.AddInstance(userTeeModelId, args)
@@ -298,8 +299,8 @@ func (self *userTeeWorld) requireTeepJudged(machine *userTeepMachine, judged int
 
 // Her device's own reading of NVIDIA's verdicts, through her tunnel and under the policy she holds: it takes a sound
 // GPU's, and refuses one with confidential computing off, one in DevTools mode and one under another root, each for that.
-// A machine is refused under the one check gpu whatever its GPUs lack, their floors and mode included (QD-2142), so a
-// refused call alone does not say that the fault was seen.
+// A machine is refused under the one check gpu whatever its GPUs lack, their floors and mode included, so a refused call
+// alone does not say that the fault was seen.
 func (self *userTeePerson) requireTeepGpusRead(ctx context.Context) {
 	world := self.world
 	t := world.t

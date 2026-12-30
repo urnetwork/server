@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -76,6 +77,26 @@ func (self *userPlanWorld) requireNoLogin(t testing.TB, ctx context.Context, dev
 	}
 	if now := len(userPlanCalls(t, self.companies.chat)) + len(userPlanCalls(t, self.companies.grok)); now != called {
 		t.Fatalf("%s sent the companies %d calls", device.Name, now-called)
+	}
+}
+
+// Has each of devices ask after its member's removal, which the admin has signed by now, and waits until it holds that
+// signature: our servers' refusal of its credential carries it, and only that ends what it may use here. One that they
+// refused before the admin signed asks again by itself, and a claim could tell it nothing more.
+func hearUserPlanRemoval(t testing.TB, ctx context.Context, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		core := device.Sidecar()
+		if core.Status().State != sidecar.SidecarStateUnenrolled {
+			if _, err := core.VerifyRevocationClaim(ctx); err != nil {
+				t.Fatalf("%s did not ask after its member's removal: %v", device.Name, err)
+			}
+		}
+		userRecoveryWait(ctx, t, device.Name+" to hold its member's signed removal", func() (bool, error) {
+			status := core.Status()
+			return status.State == sidecar.SidecarStateRevoked && status.Reason == sidecar.SidecarReasonSigned,
+				fmt.Errorf("it stands at %s (%s)", status.State, status.Reason)
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -235,7 +236,12 @@ func TestE2eUserInst9(t *testing.T) {
 			t.Fatal("setting Codex up admitted Sam's desktop")
 		}
 
-		// 4. Ben compares the numbers and approves on his phone.
+		// 4. Ben compares the numbers and approves on his phone. Sam's laptop warns him of it, as of any device under his name
+		// that none of his own let in.
+		if err := world.closing.Surprises().Expect("Sam's laptop warns of the desktop that Ben let in under his name, which none of his own signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		approvalId, err := ben.app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: desktop.Binding.SidecarId, MemberId: sam.MemberId, IdentityPublicKey: desktop.Binding.IdentityPublicKey})
 		if err != nil {
 			t.Fatalf("put Sam's desktop on Ben's list: %v", err)
@@ -370,7 +376,7 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		_, number := desktop.signInWaitingWith(ctx, t, terminal, "The person who invited you lets this device in", func() string {
 			return acceptInst9Invitation(ctx, t, desktop, sam, link)
 		})
-		world.signInCount += 1
+		// the accept's answer holds the desktop's key once, and api keeps none of it, so it counts as no kept sign-in
 		if words := terminal.Finish(); words != inst9NoHarness {
 			t.Fatalf("after an invited sign-in, step 2 says %q, not %q", words, inst9NoHarness)
 		}
@@ -484,8 +490,19 @@ func TestE2eUserInst10(t *testing.T) {
 				t.Fatalf("ur %s shows another code than the page's %q: %s", command, code, ended.stderr)
 			}
 			requireNothing("a declined ur " + command)
-			if _, err := os.Stat(state); !os.IsNotExist(err) {
-				t.Fatalf("a declined ur %s left an instance signed in: %v", command, err)
+			// a daemon that starts makes the instance's own key, where it keeps one, and no network comes with it
+			var document struct {
+				Networks []json.RawMessage `json:"networks"`
+			}
+			if data, err := os.ReadFile(state); err == nil {
+				if err := json.Unmarshal(data, &document); err != nil {
+					t.Fatal(err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if len(document.Networks) != 0 {
+				t.Fatalf("a declined ur %s left an instance signed in to %d networks", command, len(document.Networks))
 			}
 			laptop.stopDaemons(t)
 			return ended

@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stripe/stripe-go/v85"
 
@@ -52,5 +54,19 @@ func TestComputeApiLogsAFailureWithNothingOfThePayer(t *testing.T) {
 	computeApiNoteFailure(t.Context(), route, caller, &handler.ComputeApiAnswer{Status: http.StatusConflict})
 	if len(logged) != 1 {
 		t.Errorf("a refusal of the caller's own is logged: %q", logged[1:])
+	}
+
+	// a caller who left isn't logged, and a call that ran out of its time is
+	left, leave := context.WithCancel(t.Context())
+	leave()
+	computeApiNoteFailure(left, route, caller, &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: left.Err()})
+	if len(logged) != 1 {
+		t.Errorf("a caller who left is logged: %q", logged[1:])
+	}
+	late, end := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer end()
+	computeApiNoteFailure(late, route, caller, &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: late.Err()})
+	if len(logged) != 2 || !strings.Contains(logged[1], context.DeadlineExceeded.Error()) {
+		t.Errorf("a call that ran out of its time left %q", logged[1:])
 	}
 }

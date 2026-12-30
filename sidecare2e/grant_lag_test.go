@@ -117,6 +117,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -410,6 +411,11 @@ func runGrantLag(t testing.TB, settings *grantLagSettings) {
 		}
 	}()
 	ctx, cancel := world.StepContext(t.Context(), settings.PhaseTimeout)
+	// this world runs no DNS, which makes the root of the networks' names: without it api tries to place the network's
+	// zone again at every statement, before it answers, one after the other, and a burst's answers come after the lag
+	if err := model.EnsureDnsRoot(ctx, model.DnsUserRoot()); err != nil {
+		t.Fatalf("make the root of the networks' names: %v", err)
+	}
 	if err := self.setUp(ctx); err != nil {
 		cancel()
 		self.failProgress("the setup", err, nil)

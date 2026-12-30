@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -105,7 +106,15 @@ func TestE2eUserPhoneMailsTheInternet(t *testing.T) {
 		}
 		userRecoveryWait(ctx, t, "the phone to be what sends its own mail", func() (bool, error) {
 			sender, err := client.OutsideSender(ctx)
-			return err == nil && sender == sidecar.MailOutsideSenderHere, err
+			if err != nil || sender == sidecar.MailOutsideSenderHere {
+				return err == nil, err
+			}
+			// a wait that runs out says which gate holds the phone's own sender back
+			status, err := client.Status(ctx)
+			if err != nil {
+				return false, err
+			}
+			return false, fmt.Errorf("its outside sender is %v, its own %+v", sender, status.Sender)
 		})
 
 		shop := world.dnssec.sender

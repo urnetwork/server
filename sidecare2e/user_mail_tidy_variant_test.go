@@ -9,7 +9,7 @@
 // The assistant is an agent on the laptop, over a scripted local model. The network's policy decides for a newsletter
 // request and a calendar write that a person is asked, so both wait on the phone.
 //
-// Not here, and TestE2eUserMail6Model says why: a model the person picks for spam.
+// The model Sam picks for spam is user_mail_spam_model_test.go's.
 
 package sidecare2e
 
@@ -437,9 +437,8 @@ func (self *userMail6Home) leaveNewsletter(ctx context.Context, t testing.TB) {
 	})
 }
 
-// A category's mail is one site's, so the tools leave it alone: the same newsletter at a category's address has no
-// Unsubscribe.
-func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB) {
+// Makes a category for the newsletter's site on the phone, once the laptop takes mail for it: its address and its label.
+func (self *userMail6Home) openCategory(ctx context.Context, t testing.TB) (address string, label string) {
 	t.Helper()
 	answer, err := self.Handset.app.GetMail().Book().CreateCategory(`{"site":"` + userMail6Lists + `"}`)
 	made := &struct {
@@ -452,10 +451,18 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 		t.Fatalf("make a category on the phone: %s: %v", answer, err)
 	}
 	self.awaitTaken(ctx, t, made.Address)
+	return made.Address, made.Label
+}
+
+// A category's mail is one site's, so the tools leave it alone: the same newsletter at a category's address has no
+// Unsubscribe.
+func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB) {
+	t.Helper()
+	address, label := self.openCategory(ctx, t)
 	const newest = "The harbor's reading list"
-	self.sendNewsletter(ctx, t, made.Address, newest)
+	self.sendNewsletter(ctx, t, address, newest)
 	message := self.message(ctx, t, self.Handset, "all", newest)
-	if message.BurnerLabel != made.Label || message.Spam {
+	if message.BurnerLabel != label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
 	self.askNothing(t, func() {
@@ -748,10 +755,9 @@ type userMail6Group struct {
 	ApprovalId string `json:"approval_id"`
 }
 
-// The tools run on a group's mail too. The same newsletter at the household's address takes Sam's verdict both ways and
-// a report. Unsubscribe is his own addresses' alone (DESIGN 15.9.2, gate 6): one reader of a group does not leave a list
-// for the others.
-func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
+// Makes Sam's household a group on the laptop, whose address he allows on the phone, once both devices know the address
+// and the laptop takes mail for it.
+func (self *userMail6Home) openGroup(ctx context.Context, t testing.TB) (made *userMail6Group, address string) {
 	t.Helper()
 	memberId := self.Network.MemberId()
 	request, err := json.Marshal(map[string]any{"local_part": "household", "display_name": "Household", "member_ids": []string{memberId.String()}})
@@ -768,7 +774,7 @@ func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
 		return made
 	}
 	// the address is for Sam to allow, and the laptop makes the group at its next try
-	made := makeGroup()
+	made = makeGroup()
 	if made.Ok {
 		t.Fatal("the laptop made a group nobody approved")
 	}
@@ -787,7 +793,7 @@ func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
 	}
 	self.statements = append(self.statements, "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop")
 	_, domain, _ := strings.Cut(self.Address, "@")
-	address := "household@" + domain
+	address = "household@" + domain
 	self.awaitTaken(ctx, t, address)
 	// the phone reads of the address a moment after the laptop made it, and names a message's kind by it
 	phone, err := self.Handset.app.Core().Mail()
@@ -800,6 +806,15 @@ func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
 			return alias.Address == address && alias.MailboxRepoId == made.RepoId
 		}), err
 	})
+	return made, address
+}
+
+// The tools run on a group's mail too. The same newsletter at the household's address takes Sam's verdict both ways and
+// a report. Unsubscribe is his own addresses' alone (DESIGN 15.9.2, gate 6): one reader of a group does not leave a list
+// for the others.
+func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
+	t.Helper()
+	made, address := self.openGroup(ctx, t)
 	const newest = "The household's reading list"
 	self.sendNewsletter(ctx, t, address, newest)
 

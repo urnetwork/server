@@ -43,7 +43,7 @@ func TestE2eUserDec14(t *testing.T) {
 	// the seller says one machine is idle and every other full. It answers first too, so it wins the pairs it is in.
 	var closing *caseClose
 	const marker = "the operator's staging-only name"
-	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, GpuModel: "h100", Evidence: userTeeGpuEvidence(t), FirstTokenP95: time.Millisecond, FirstTokenWaits: true, Close: func(made *caseClose) {
+	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, GpuModel: "b200", Evidence: userTeeGpuEvidence(t), FirstTokenP95: time.Millisecond, FirstTokenWaits: true, PendingAudits: true, Close: func(made *caseClose) {
 		closing = made
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.settings.Privacy.UnshownKindReasons[marker] = "no output may show it, and each refusal is held to naming its line alone"
@@ -82,13 +82,14 @@ func TestE2eUserDec14(t *testing.T) {
 		world.reached("the draws")
 
 		// 2. and 3. The policy the next sitting would sign, held to the operator's registry and to its readers. The seller's
-		// machines have a GPU each by then, as the pipeline asks of what it signs, and its text says what no check shows of them.
+		// machines have GPUs by then, as the pipeline asks of what it signs, and its text says what is true of them and, as
+		// those of the direct provider and the enclaves do, that its external audit is pending.
 		world.listSoundGpuMachines("sitting")
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			provider := policy.Provider(world.seller.service.Slug())
 			provider.Profiles = slices.DeleteFunc(provider.Profiles, func(profile *sidecar.ComputePolicyProfile) bool { return profile.GpuCount == 0 })
 			text := policy.Disclosure(userTeeDisclosure).English()
-			text.Exposed = append(text.Exposed, userTeeGpuPlacementLine)
+			text.Exposed = append(text.Exposed, userTeeGpuDriverLine, userTeeGpuSharedLine, sidecar.ComputePolicyExternalAuditLine)
 		})
 		operator := newUserDec14Operator(world)
 		closing.Plant(closing.currentCapture(), marker, operator.marker)
@@ -235,7 +236,10 @@ func newUserDec14Operator(world *userTeeWorld) *userDec14Operator {
 		_, slug, _ := strings.Cut(disclosure.Id, ":")
 		names = append(names, slug)
 	}
-	self.release = &sidecar.ComputePolicyProductionRelease{DenyIdentifiers: self.registry, ApprovedIdentities: names, ExternalAuditPassed: true}
+	self.release = &sidecar.ComputePolicyProductionRelease{
+		DenyIdentifiers: self.registry, ApprovedIdentities: names,
+		ExternalAuditPassed: sidecar.ComputePolicyExternalAuditPassed, EnclaveAuditPassed: sidecar.ComputePolicyEnclaveAuditPassed,
+	}
 	return self
 }
 
@@ -243,10 +247,7 @@ func newUserDec14Operator(world *userTeeWorld) *userDec14Operator {
 // setting is on in each and the transport's alone differs.
 func (self *userDec14Operator) builder(transport bool) *sidecar.ComputePolicyBuilder {
 	settings := sidecar.DefaultComputePolicyBuildSettings()
-	settings.SellerPolicySignable = true
-	if transport {
-		settings.TeeTransportSignable = true
-	}
+	settings.SellerPolicySignable, settings.TeeTransportSignable = true, transport
 	return sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ProductionRelease: self.release, Clock: self.world.fakePolicy.Clock()})
 }
 
@@ -360,14 +361,14 @@ func (self *userDec14Operator) checkMarker() {
 	self.requireNamed("a registry with the marker twice", err, "registry line 4 repeats line 2 once folded")
 }
 
-// 3. A policy whose seller carries a transport descriptor is neither built nor signed until the sitting says every
-// release reads it. The policy that is then signed is the answer.
+// 3. A sitting signs a policy whose seller carries a transport descriptor, since every release reads one (lead's decision
+// 1248), and with the setting off it is neither built nor signed. The policy that is signed is the answer.
 func (self *userDec14Operator) checkTransport() *computetest.FakeSignedPolicy {
 	t := self.world.t
 	t.Helper()
 	guarded, enabled := self.builder(false), self.builder(true)
-	if sidecar.DefaultComputePolicyBuildSettings().TeeTransportSignable {
-		t.Fatal("a sitting signs a transport descriptor by default")
+	if !sidecar.DefaultComputePolicyBuildSettings().TeeTransportSignable {
+		t.Fatal("a sitting signs no transport descriptor by default")
 	}
 	slug := self.world.seller.service.Slug()
 	transport := self.policy.Provider(slug).Transport

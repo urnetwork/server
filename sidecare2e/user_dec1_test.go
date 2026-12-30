@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // DEC-1 (QD-1764): a phone with two networks loses the keychain of one and starts it over as a new device. The old
-// device's sealed files leave the live network at the person's confirmation and stay until the new device's
-// enrollment commits, through a stop on each side of it. The app opens each network under an instance of its own,
+// device's sealed files leave the live network at the person's confirmation and stay until another device
+// admits the new one (decision 1175), through a stop at each step before. The app opens each network under an instance of its own,
 // from the phone's one key store.
 
 package sidecare2e
@@ -153,6 +153,23 @@ func (self *userDecPhone) startOver(ctx context.Context, t testing.TB) *sdk.Side
 		t.Fatalf("the start over did not answer: %v", ctx.Err())
 		return nil
 	}
+}
+
+// A confirmed start over that ends at its first write in directory, which takes nothing meanwhile, and the app's stop there.
+func (self *userDecPhone) interruptStartOver(ctx context.Context, t testing.TB, directory string) {
+	t.Helper()
+	if err := os.Chmod(directory, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chmod(directory, 0o700); err != nil {
+			t.Errorf("give the phone its state directory back: %v", err)
+		}
+	}()
+	if result := self.startOver(ctx, t); result.Ok || result.Code != sdk.SidecarCodeStartOverStoreFailed {
+		t.Fatalf("the interrupted start over answered %+v", result)
+	}
+	self.stop(ctx, t)
 }
 
 // Every file under directory by its path there, none where the directory is not there.
@@ -410,27 +427,18 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal("an attempt that was refused changed the lost network's files")
 		}
 
-		// 2. The app stops once the old files have moved and before the phone has written that they did: the state
-		// directory takes no new file, so the start over ends between the two.
-		temporary := filepath.Join(home.settings.StateDir, "tmp")
-		if err := os.Chmod(temporary, 0o500); err != nil {
+		// 2. The app stops twice in one start over (decision 1175): once it has written whose start over it is and before the
+		// old files have moved, and once they have moved and before the phone has written that they did.
+		retained := filepath.Join(home.settings.StateDir, "retained-net")
+		if err := os.Mkdir(retained, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		restored := false
-		restore := func() {
-			if !restored {
-				restored = true
-				if err := os.Chmod(temporary, 0o700); err != nil {
-					t.Errorf("give the phone its state directory back: %v", err)
-				}
-			}
+		home.interruptStartOver(ctx, t, retained)
+		if !userDecSameFiles(sealed, userDecFiles(t, home.networkDirectory())) || len(userDecFiles(t, retained)) != 0 {
+			t.Fatal("a start over that stopped before the move changed the old device's sealed files")
 		}
-		defer restore()
-		if result := home.startOver(ctx, t); result.Ok || result.Code != sdk.SidecarCodeStartOverStoreFailed {
-			t.Fatalf("the interrupted start over answered %+v", result)
-		}
-		home.stop(ctx, t)
-		restore()
+		home.open(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
+		home.interruptStartOver(ctx, t, filepath.Join(home.settings.StateDir, "tmp"))
 		home.requireRetained(t, sealed)
 		if left := userDecFiles(t, home.networkDirectory()); len(left) != 0 {
 			t.Fatalf("the start over left %d files in the live network", len(left))
@@ -452,7 +460,8 @@ func TestE2eUserDec1(t *testing.T) {
 		home.requireRetained(t, sealed)
 		work.reopen(ctx, t)
 
-		// 3. The new device's enrollment is what removes the old one's files, and it removes nothing of the network.
+		// 3. The new device's admission is what removes the old one's files (decision 1175), and it removes nothing of the
+		// network. Its enrollment leaves them, for until then Dana may take the start over back.
 		if qualification.falls() {
 			// api bound the new device and the phone hears nothing of it: it still waits, with the old device's files
 			over := qualification.put(t, world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/sidecar/bind", Count: 1})
@@ -470,9 +479,7 @@ func TestE2eUserDec1(t *testing.T) {
 		if replacement.SidecarId == home.sidecarId {
 			t.Fatal("the phone enrolled as the device whose keys it lost")
 		}
-		if left := userDecFiles(t, filepath.Join(home.settings.StateDir, "retained-net")); len(left) != 0 {
-			t.Fatalf("the phone still keeps %d of the old device's files", len(left))
-		}
+		home.requireRetained(t, sealed)
 		dana := newCasePerson(closing, "dana", nil)
 		oldId, newId, secondId := home.sidecarId.String(), replacement.SidecarId.String(), second.sidecarId.String()
 		dana.sees(ctx, t, "second phone", "devices before the revocation", casePersonDevices(second.app),
@@ -493,6 +500,9 @@ func TestE2eUserDec1(t *testing.T) {
 		if _, err := home.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the approved phone did not verify its network: %v", err)
 		}
+		userRecoveryWait(ctx, t, "the old device's files to go with the new one's admission", func() (bool, error) {
+			return len(userDecFiles(t, retained)) == 0, nil
+		})
 		position := uint64(0)
 		if qualification.falls() {
 			// the revocation is in the network's log, and the phone that signed it hears nothing: Dana is told that it goes

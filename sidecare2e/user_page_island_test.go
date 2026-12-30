@@ -104,10 +104,10 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 		t.Fatal(err)
 	}
 	self.page = newSitePage(ctx, t, self.world, pageSettings)
+	self.page.SignIn(ctx, t, self.world.mailbox.address, self.world.mailbox.password)
 	if hello := self.page.Open(ctx, t, "first"); !hello.MemberDevice || !hello.Persisted {
 		t.Fatalf("ur.io opens as %+v", hello)
 	}
-	self.page.SignIn(ctx, t, self.world.mailbox.address, self.world.mailbox.password)
 	self.asked, self.said = self.privacy.Capture.CanaryText("what Sam asked ur.io"), self.privacy.Capture.CanaryText("what ur.io's bot answered")
 	return self, ctx
 }

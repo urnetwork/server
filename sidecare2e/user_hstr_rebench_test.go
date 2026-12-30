@@ -69,7 +69,7 @@ func (self *hstr19Result) change(measuredOn string) *sidecar.ComputePolicyModelC
 		return nil
 	}
 	return &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: self.pins.Model, Family: hstr19Family(self.pins.Model), ProviderModelId: self.pins.ModelVersion,
-		HarnessStrength: sidecar.HarnessStrength(self.arm.strength), Measured: true, MeasuredOn: measuredOn, HarnessSettings: self.arm.settings(measuredOn)}
+		GpuCount: userTeeModelGpuCount, HarnessStrength: sidecar.HarnessStrength(self.arm.strength), Measured: true, MeasuredOn: measuredOn, HarnessSettings: self.arm.settings(measuredOn)}
 }
 
 // The maker's line a model belongs to: a successor shares its predecessor's.
@@ -388,7 +388,7 @@ func runHstr19Releases(t *testing.T, stock *parDeskStock, closing *caseClose, ve
 	birch := hstr19Arm{strength: harnessbench.StrengthStrong, reminders: true}
 	row := func(model, version string, arm hstr19Arm) *sidecar.ComputePolicyModelChange {
 		return &sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: model, Family: hstr19Family(model), ProviderModelId: version,
-			HarnessStrength: sidecar.HarnessStrength(arm.strength), Measured: true, MeasuredOn: hstr19Before, HarnessSettings: arm.settings(hstr19Before)}
+			GpuCount: userTeeModelGpuCount, HarnessStrength: sidecar.HarnessStrength(arm.strength), Measured: true, MeasuredOn: hstr19Before, HarnessSettings: arm.settings(hstr19Before)}
 	}
 	runHstr19Laptop(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -437,7 +437,8 @@ func runHstr19Releases(t *testing.T, stock *parDeskStock, closing *caseClose, ve
 			t.Fatalf("an undecided measurement proposes %+v", change)
 		}
 		signed, _ = dana.release(ctx, t, signed, measured.prompted.change(hstr19Second), measured.undecided.change(hstr19Second),
-			&sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: hstr19Successor, Family: hstr19Family(hstr19Successor), ProviderModelId: successorVersion})
+			&sidecar.ComputePolicyModelChange{Provider: userTeeProvider, Model: hstr19Successor, Family: hstr19Family(hstr19Successor), ProviderModelId: successorVersion,
+				GpuCount: userTeeModelGpuCount})
 		parPublishTeeModels(t, ctx, world, map[string]int64{hstr19Successor: 1_000_000_000})
 		world.awaitCaller(ctx, dana.caller.device)
 		userRecoveryWait(ctx, t, "the successor in Dana's catalog", func() (bool, error) { return dana.listed(t)[hstr19Successor] != nil, nil })

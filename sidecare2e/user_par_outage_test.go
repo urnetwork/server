@@ -173,6 +173,7 @@ func par15GoogleDefinition(t testing.TB, google *computetest.FakeOauthIssuer) js
 		"rotation":   map[string]any{"kind": "none"},
 		"revocation": map[string]any{"kind": "rfc7009", "endpoint": google.RevocationEndpoint()},
 		"model_rule": "limited_use",
+		"confirm":    "session",
 		"egress":     "auto",
 		"gate":       "G-CONN-google",
 		"disclosure": par15Google,
@@ -381,7 +382,8 @@ func newPar15Laptop(t testing.TB, ctx context.Context, world *directComputeWorld
 	}); err != nil {
 		t.Fatal(err)
 	}
-	world.acceptSearchClause(t, ctx, caller.device)
+	// the stand-in broker above takes every search
+	world.acceptSearchClause(t, ctx, caller.device, func() bool { return true })
 	if err := core.InstallServiceEgressForTest(par15ServiceRoute{outside: outside}, outside.roots); err != nil {
 		t.Fatal(err)
 	}

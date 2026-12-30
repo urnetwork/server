@@ -4,6 +4,7 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -112,6 +113,59 @@ func TestEphemeralChildOfAForwardingClient(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		if result.Error == nil || result.Error.Message != clientEphemeralNewMessage || result.ClientId != nil {
 			t.Fatalf("%+v", result)
+		}
+	})
+}
+
+// WASM-16's last sentence: an app that is killed under its fifty Go apps says goodbye for none of them. None is reaped
+// while it could still come back, each is gone 36 minutes after it was last heard of, and neither the killed app's own
+// client nor the Go app of another computer, which goes on polling, goes with them.
+func TestGoAppsOfAKilledAppAreReapedWithinThirtySixMinutes(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newClientOwnerFixture(t)
+		self.pushPreview(t)
+		settings := testReapSettings()
+		device := &AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true}
+		killed, other := self.mint(t, self.root, device), self.mint(t, self.root, device)
+		going := self.mint(t, self.sessionOf(t, other), goAppChildArgs(other.ClientId))
+
+		killedSession := self.sessionOf(t, killed)
+		runClientIds := []server.Id{}
+		for range 50 {
+			run := self.mint(t, killedSession, goAppChildArgs(killed.ClientId))
+			runClientIds = append(runClientIds, *run.ClientId)
+		}
+		// each run said last that it was there at another time within its ten minutes
+		last := server.NowUtc().Truncate(time.Second).Add(time.Hour)
+		for i, clientId := range runClientIds {
+			if err := touchClientLeaseAt(self.ctx, clientId, last.Add(-time.Duration(i)*12*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		activeCount := func() (count int) {
+			for _, clientId := range runClientIds {
+				if testClientActive(t, self.ctx, clientId) {
+					count += 1
+				}
+			}
+			return
+		}
+
+		first := last.Add(-time.Duration(len(runClientIds)-1) * 12 * time.Second)
+		if err := touchClientLeaseAt(self.ctx, *going.ClientId, last.Add(30*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, testReapAll(t, self.ctx, first.Add(settings.ReapAfter-time.Second), settings), 0)
+		connect.AssertEqual(t, activeCount(), len(runClientIds))
+		testReapAll(t, self.ctx, last.Add(36*time.Minute), settings)
+		connect.AssertEqual(t, activeCount(), 0)
+		for _, clientId := range runClientIds {
+			if _, found := testLeaseSeenTime(t, self.ctx, clientId); found {
+				t.Fatalf("the lease of %s is left", clientId)
+			}
+		}
+		for _, clientId := range []*server.Id{killed.ClientId, other.ClientId, going.ClientId} {
+			connect.AssertEqual(t, testClientActive(t, self.ctx, *clientId), true)
 		}
 	})
 }

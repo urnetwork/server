@@ -927,8 +927,10 @@ func userBot4Rebuild(ctx context.Context, t testing.TB, record *sidecar.SidecarR
 			t.Fatalf("call %d has no verified local model receipt from its device", i+1)
 		}
 		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: view, Call: call,
+			// as ur harness show reads it: a conversation may go on from the last checked entry of one that nobody
+			// checked to its end
 			OtherRun: func(ctx context.Context, parentId sidecar.Id) (*sidecar.SessionRunView, error) {
-				return reader.Open(ctx, vaultId, parentId)
+				return reader.OpenChecked(ctx, vaultId, parentId)
 			}})
 		if err != nil {
 			t.Fatalf("rebuild call %d: %v", i+1, err)

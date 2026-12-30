@@ -774,6 +774,89 @@ func TestWhichDevicesServeTheirPersonsPages(t *testing.T) {
 	})
 }
 
+// An old approval of the person's own, which their device hands in again at every start, gives no consent back that a pairing
+// or a removal ended since, though an Admin has let the device in again or confirmed it. A new one does, whichever comes here
+// first.
+func TestAnOldApprovalServesNoPagesAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		admin, adminSignIn := self.person(NetworkMemberRoleAdmin)
+		laptop, office, stolen := self.device(ownerSignIn), self.device(adminSignIn), self.device(ownerSignIn)
+		paired, early, parked := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			Testing_SetNetworkLogMovedInTx(self.ctx, tx, self.networkId, self.now)
+		})
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, office, admin, 0)})
+		serve := map[*testRemoveSignedDevice]*NetworkMember{laptop: owner}
+		self.wantServe("the Owner's first, and an Admin's that the Owner's let in", serve)
+
+		pairing := uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_PAIRED)
+		admits := func(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, capabilities uint32, at uint64) *SidecarLetInArgs {
+			return &SidecarLetInArgs{Signed: self.admissionAt(signer, device, owner, capabilities, at)}
+		}
+		confirms := func(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, at uint64) *SidecarLetInArgs {
+			return &SidecarLetInArgs{Signed: self.confirm(signer, device, at)}
+		}
+		for _, said := range []struct {
+			name   string
+			signer *testRemoveSignedDevice
+			letIn  *SidecarLetInArgs
+			device *testRemoveSignedDevice
+			serves bool
+		}{
+			{name: "let in whole", signer: laptop, letIn: admits(laptop, paired, 0, 4), device: paired, serves: true},
+			{name: "only paired since", signer: laptop, letIn: admits(laptop, paired, pairing, 6), device: paired},
+			{name: "let in whole by an Admin", signer: office, letIn: admits(office, paired, 0, 8), device: paired},
+			{name: "the old approval once more", signer: laptop, letIn: admits(laptop, paired, 0, 4), device: paired},
+			{name: "the old pairing once more", signer: laptop, letIn: admits(laptop, paired, pairing, 6), device: paired},
+			{name: "a confirmation from before the Admin's word", signer: laptop, letIn: confirms(laptop, paired, 7), device: paired},
+			{name: "the person's new yes", signer: laptop, letIn: confirms(laptop, paired, 9), device: paired, serves: true},
+			{name: "the old pairing after the new yes", signer: laptop, letIn: admits(laptop, paired, pairing, 6), device: paired, serves: true},
+
+			// the Admin's word is the first that comes here, and the person's own were signed before it
+			{name: "an Admin's alone", signer: office, letIn: admits(office, early, 0, 8), device: early},
+			{name: "the person's own, from before it", signer: laptop, letIn: admits(laptop, early, 0, 4), device: early, serves: true},
+			{name: "the pairing between the two", signer: laptop, letIn: admits(laptop, early, pairing, 6), device: early},
+			{name: "the person's own once more", signer: laptop, letIn: admits(laptop, early, 0, 4), device: early},
+
+			{name: "let in whole, not parked yet", signer: laptop, letIn: admits(laptop, parked, 0, 4), device: parked, serves: true},
+			{name: "parked with the stolen one", signer: laptop, letIn: &SidecarLetInArgs{
+				Signed: self.compromise(laptop, stolen, 5), Cascade: testCascade([]*testRemoveSignedDevice{parked}),
+			}, device: parked},
+			{name: "confirmed by an Admin", signer: office, letIn: confirms(office, parked, 6), device: parked},
+			{name: "the approval from before the removal", signer: laptop, letIn: admits(laptop, parked, 0, 4), device: parked},
+			{name: "confirmed by the person's own too", signer: laptop, letIn: confirms(laptop, parked, 7), device: parked, serves: true},
+		} {
+			self.mustPost(said.signer, said.letIn)
+			delete(serve, said.device)
+			if said.serves {
+				serve[said.device] = owner
+			}
+			self.wantServe(said.name, serve)
+		}
+		self.wantLetIn("each counts all the while", true, paired, early, parked)
+
+		// the log's own word as it moves home is behind what was signed before
+		seeds := []*sidecarLetInSeed{}
+		for _, device := range []*testRemoveSignedDevice{laptop, office, paired, early, parked} {
+			seeds = append(seeds, &sidecarLetInSeed{sidecarId: device.sidecarId, consented: device == laptop})
+		}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			seedSidecarLetInsInTx(self.ctx, tx, self.networkId, seeds, 12, self.now)
+		})
+		serve = map[*testRemoveSignedDevice]*NetworkMember{laptop: owner}
+		self.wantServe("the log knows of no yes to any of them", serve)
+		self.mustPost(laptop, admits(laptop, early, 0, 4))
+		self.wantServe("an approval from before the log came home", serve)
+		self.mustPost(laptop, confirms(laptop, early, 12))
+		serve[early] = owner
+		self.wantServe("a yes at home", serve)
+	})
+}
+
 // An agents' enclave serves its person's pages from the word of a device of theirs until its end, stands for nothing else,
 // and goes with the device that let it in once that is removed as compromised.
 func TestAPersonsEnclaveServesTheirPages(t *testing.T) {

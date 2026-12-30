@@ -48,7 +48,7 @@ func runUserTeep7(t *testing.T) {
 	runUserTeeCaseOf(t, "TEEP-7", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
-		pending := userTeePublishedText(t, userTeeDisclosure)
+		pending := userTeepPublishedText(t)
 		if !slices.Contains(pending.Exposed, sidecar.ComputePolicyExternalAuditLine) {
 			t.Fatal("the published text does not say that the external audit is pending")
 		}

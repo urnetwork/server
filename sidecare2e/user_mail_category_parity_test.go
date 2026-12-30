@@ -84,7 +84,7 @@ func TestE2eMailCategoryLooksLikeOrdinaryMail(t *testing.T) {
 		senderSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		senderSettings.Receive.Enabled = false
 		senderSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(senderSettings); err != nil {
 			t.Fatal(err)

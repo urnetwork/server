@@ -209,6 +209,10 @@ func (self *World) EnableMail(ctx context.Context, device *sidecart3.T3Device, c
 // and meets a rule that asks for it: a network whose mail is off is offered no mail indexer.
 func turnWorldMailOn(ctx context.Context, t testing.TB, networkId sidecar.Id) {
 	t.Helper()
+	// a deployment's dns block adds the root's row at its start, before any network has mail; this world runs none
+	if err := model.EnsureDnsRoot(ctx, model.DnsUserRoot()); err != nil {
+		t.Fatalf("make the root of the network's names: %v", err)
+	}
 	if _, err := model.EnableMail(ctx, server.Id(networkId), model.DnsUserRoot()); err != nil {
 		t.Fatalf("turn the network's mail on: %v", err)
 	}

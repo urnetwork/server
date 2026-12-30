@@ -148,7 +148,7 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 				sidecarcontroller.ComputeNoticeCardDetached:           {"removed"},
 				sidecarcontroller.ComputeNoticeMonthlyFailed:          {"$20.00"},
 				sidecarcontroller.ComputeNoticePaygoFailed:            {"cannot add new blocks", "Stripe will retry the payment if the invoice is still open.", "Sign in on the web"},
-				sidecarcontroller.ComputeNoticeLow:                    {"$4.12", "2 enclave(s)", "3 days"},
+				sidecarcontroller.ComputeNoticeLow:                    {"$4.12", "under a day of its recent use or under $1.", "2 enclave(s)", "3 days"},
 				sidecarcontroller.ComputeNoticeGrace:                  {"$4.12", "2 enclave(s)"},
 				sidecarcontroller.ComputeNoticeSuspended:              {"$4.12", "Local inference keeps working"},
 				sidecarcontroller.ComputeNoticeClosed:                 {"$37.50", "$2.01"},

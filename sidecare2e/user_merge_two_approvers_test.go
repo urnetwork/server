@@ -143,7 +143,11 @@ func newMerge8PairDesk(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 		if _, err := worldKeysAwaitGeneration(ctx, device, logId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("%s reads its log: %v", device.Name, err)
 		}
-		sidecar.AttachRecordForTest(t, device.Follower(), record)
+		evs, err := device.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.AttachRecordForTest(t, device.Follower(), record, evs)
 		return record
 	}
 	approver := func(name string, device *sidecart3.T3Device, logId sidecar.Id) *merge8Approver {

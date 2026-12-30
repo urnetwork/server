@@ -206,7 +206,7 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 			stores = append(stores, parsed.Host+" "+link.Text)
 		}
 	}
-	if want := []string{"apps.apple.com App Store", "play.google.com Google Play"}; !slices.Equal(stores, want) || phone.SignIn != 0 {
+	if want := []string{"apps.apple.com Get it on the App Store", "play.google.com Get it on Google Play"}; !slices.Equal(stores, want) || phone.SignIn != 0 {
 		t.Errorf("a phone is sent to %q with %d sign-in screens, want %q and none", stores, phone.SignIn, want)
 	}
 
@@ -343,10 +343,10 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 	defer cancel()
 
 	page := newSitePage(ctx, t, sam, pageSettings)
+	page.SignIn(ctx, t, sam.mailbox.address, sam.mailbox.password)
 	if hello := page.Open(ctx, t, "first"); hello.State == "relay" {
 		t.Errorf("a new browser's first tab opens %+v", hello)
 	}
-	page.SignIn(ctx, t, sam.mailbox.address, sam.mailbox.password)
 	// the browser's log is refused once, or its answer lost, while it waits for Sam's yes
 	undisturb := run.DisturbDevice(t, sam, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs"})
 	page.Enroll(ctx, t, "first")

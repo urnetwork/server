@@ -226,8 +226,6 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			}
 			// a whole household's statements, made in seconds
 			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-			// what the purge has yet to delete at the end is nothing a desk's test reads
-			worldSettings.EvsPurgeDrainTimeout = time.Second
 			if closing != nil {
 				closing.join(worldSettings)
 			}
@@ -1119,18 +1117,21 @@ func (self *safeDeskAgent) tookTurns(t testing.TB) {
 	}
 }
 
-// Another agent of Dana's, on her spare computer, writes body to this idle one, named name: the Harness hands it the
-// message as its next prompt (DESIGN-COMPUTE §20.7), and it works on that with turns until it settles.
+// Another agent of Dana's, on her spare computer, writes body to this idle one, named name, which starts nothing by itself
+// (owner decision 1477): the Harness holds the message for the run's next turn (DESIGN-COMPUTE §20.7). Dana's next line
+// starts that turn, and the agent works on the message with turns until it settles.
 func (self *safeDeskAgent) told(ctx context.Context, t testing.TB, name string, body string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
 	t.Helper()
 	self.idle(ctx, t)
-	if err := self.desk.model.Script(safeDeskPlanned(turns)...); err != nil {
-		t.Fatal(err)
-	}
 	self.desk.sendFromSpare(ctx, t, name, body)
-	results := self.settled(ctx, t)
-	self.tookTurns(t)
-	return results
+	awaitPassiveVaultT3(t, ctx, "the scout's message to be held for "+name+"'s next turn", func(context.Context) (bool, error) {
+		held, err := sidecar.HarnessHeldMessageCountForTest(self.desk.laptop.Sidecar())
+		return held == 1, err
+	})
+	if self.harness.Running() {
+		t.Fatalf("the scout's message started a turn of %s", name)
+	}
+	return self.work(ctx, t, "Do it now.", turns...)
 }
 
 // The call Dana is asked about, which has not run.

@@ -143,7 +143,13 @@ func requireUserTeeServedBy(t testing.TB, turn *userTeeTurn, instanceId string) 
 }
 
 // See INTEGRATION.md, TEE-1.
-func TestE2eUserTee1(t *testing.T) {
+func TestE2eUserTee1(t *testing.T) { runUserTee1(t, false) }
+
+// The same on streamed answers, as a release's seller gives them (userTeeWorldArgs.Streams).
+func TestE2eUserTee1Stream(t *testing.T) { runUserTee1(t, true) }
+
+func runUserTee1(t *testing.T, streams bool) {
+	t.Helper()
 	const slowFirstToken = 300 * time.Millisecond
 	machines := userTeeMachines(10)
 	for index, machine := range machines {
@@ -155,7 +161,7 @@ func TestE2eUserTee1(t *testing.T) {
 	// the seller says this one is idle and every other full
 	favored := machines[5]
 	favored.LoadHintMilli = 1
-	runUserTeeCase(t, 1, &userTeeWorldArgs{Instances: machines, CacheLifetime: 24 * time.Hour, FirstTokenP95: time.Millisecond, Close: func(closing *caseClose) {
+	runUserTeeCase(t, 1, &userTeeWorldArgs{Instances: machines, CacheLifetime: 24 * time.Hour, FirstTokenP95: time.Millisecond, Streams: streams, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: line 01 stands.", "Maple canary: line 15 stands.", "The second answers.",
 			"The second takes it.", "A third machine takes it.", "The lines are right.", "The next machine takes it.")
@@ -402,11 +408,14 @@ func TestE2eUserTee1(t *testing.T) {
 			replaced.First.InstanceId: true}); !maps.Equal(runInstances, kept) {
 			world.t.Fatalf("the record names machines %v for the run, which kept %v", runInstances, kept)
 		}
-		// the broker's recovery comes round to the refused calls, and the hedge's loser answers: she pays for that copy too
-		world.clock.Advance(time.Hour)
+		// the hour of the hedge's loser passes at the seller, by whose clock it waits, and it answers: she pays for that
+		// copy too
+		world.seller.clock.Advance(time.Hour)
 		awaitPassiveVaultT3(world.t, ctx, "the end of the hedge's loser", func(context.Context) (bool, error) {
 			return service.Calls()[loser].Usage != nil, nil
 		})
+		// the broker's recovery comes round to the refused calls
+		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})
 		world.reached("the record, the ledger and the captures")

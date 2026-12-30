@@ -37,11 +37,7 @@ func TestE2eUserThr16EnclaveScan(t *testing.T) {
 	qualification := readUserToolQualification(t, "THR-16")
 	closing := newCaseClose(t, "THR-16", nil)
 	settings := defaultUserImportRoomWorldSettings()
-	settings.ConfigureWorld = func(world *WorldSettings) {
-		// what evs has yet to purge as it stops, over a minute's wait, is nothing this case reads
-		world.EvsPurgeDrainTimeout = time.Second
-		closing.join(world)
-	}
+	settings.ConfigureWorld = closing.join
 	settings.Name, settings.Measured, settings.Timeout = "dana-thr16", newUserTeeEnclaves(t), 8*time.Minute
 	settings.Egress, settings.Workers = string(sidecar.EnclaveEgressNone), true
 	sidecar.UseEnclaveGitToolForTest(t)
@@ -168,12 +164,21 @@ func (self *thr16Enclave) path(name string) string {
 	return self.room.path(strings.TrimPrefix(name, "/"))
 }
 
-// Runs the runner's own git over the agents' repository.
+// Runs the runner's own git over the agents' repository. That one borrows its history from the container's store
+// (DESIGN-COMPUTE §52.2) by its path in there, so git is told where the store is on this runner, and what it says of the
+// other path is kept out of the answer.
 func (self *thr16Enclave) git(t testing.TB, args ...string) string {
 	t.Helper()
-	output, err := exec.Command("git", append([]string{"-C", self.path(thr16Garden)}, args...)...).CombinedOutput()
+	stores, err := filepath.Glob(filepath.Join(self.path("/var/lib/ur/git"), "*.git", "objects"))
+	if err != nil || len(stores) == 0 {
+		t.Fatalf("the enclave keeps no store of a repository: %v", err)
+	}
+	said := &strings.Builder{}
+	command := exec.Command("git", append([]string{"-C", self.path(thr16Garden)}, args...)...)
+	command.Env, command.Stderr = append(os.Environ(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(stores, string(os.PathListSeparator))), said
+	output, err := command.Output()
 	if err != nil {
-		t.Fatalf("git %s in the enclave: %v\n%s", strings.Join(args, " "), err, output)
+		t.Fatalf("git %s in the enclave: %v\n%s%s", strings.Join(args, " "), err, output, said)
 	}
 	return strings.TrimSpace(string(output))
 }
@@ -312,8 +317,9 @@ func (self *thr16Enclave) dropAndRestore(ctx context.Context, t testing.TB) {
 	if err != nil || sheet.Loss == nil || sheet.Digest == "" {
 		t.Fatalf("the sheet to drop the loose file: %+v, %v\nthe enclave logged:\n%s", sheet, err, userTeeHarnessLog(self.world, self.room))
 	}
-	if want := []sidecar.ThreadDropFile{{Name: thr16GardenKeys, Size: int64(len(before)), State: "Untracked"}}; !slices.Equal(sheet.Loss.Files, want) {
-		t.Errorf("the sheet to drop the loose file lists %+v", sheet.Loss.Files)
+	// its state has a name beside its words, which an app writes in its own language
+	if want := []sidecar.ThreadDropFile{{Name: thr16GardenKeys, Size: int64(len(before)), State: "Untracked", Change: "untracked"}}; !slices.Equal(sheet.Loss.Files, want) {
+		t.Errorf("the sheet to drop the loose file lists %+v, not %+v", sheet.Loss.Files, want)
 	}
 	if err := app.Threads().Drop(choice, sheet.Digest); err != nil {
 		t.Fatalf("drop the loose file: %v\nthe enclave logged:\n%s", err, userTeeHarnessLog(self.world, self.room))
@@ -370,7 +376,7 @@ func (self *thr16Enclave) finish(ctx context.Context, t testing.TB) {
 		t.Errorf("before Dana's yes EVS holds\n%s", held)
 	}
 	(&thrDesk{userToolWorld: world.userToolWorld, t: t}).approveFinish(ctx, sheet.Plan.Items)
-	review := awaitThrLeft(ctx, t, app, "the enclave's branch finished", func(review *sidecar.ThreadReview) bool {
+	review := awaitThrFinish(ctx, t, app, "the enclave's branch finished", func(review *sidecar.ThreadReview) bool {
 		_, finished := thrFinished(review, self.branchId)
 		return finished
 	})

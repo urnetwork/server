@@ -136,6 +136,8 @@ func TestE2eUserDay4(t *testing.T) {
 		worldSettings.Hosts.CaseTimeout = 16 * time.Minute
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.GkmReconciler = settings.Gkm
+		// evs stops before the last look, which holds the stored count to the objects in the stores
+		worldSettings.EvsPurgeDrainTimeout = 0
 		configureComputeLedgerWorld(worldSettings, "")
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)

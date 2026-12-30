@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -14,6 +15,16 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
+
+// A network whose log our servers hold, as api's routes ask before they take
+// base 1: these tests' networks are free, and a free network's log is on its
+// own devices.
+func holdTestNetworkLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // A network whose log our servers hold and that is empty can distinguish its
 // first bootstrap from an unavailable sequencer. Closing the host withdraws the log again.

@@ -397,6 +397,8 @@ func TestE2eUserTier6(t *testing.T) {
 		laptop := world.openLaptop(ctx, ivo.Owner())
 		note := world.closing.tierNote(ctx, t, ivo)
 		world.leaveFixturePlan(ctx, sam, ivo)
+		// ur reads the plans before it sells credits (owner decision 1184), and their prices come from the catalog in force.
+		world.publishCatalog(ctx, 1)
 
 		// Every coin is offered, on the chain its wallet pays on.
 		status, body, err := world.t3.Api().Call(ctx, http.MethodGet, "/pay/crypto/assets", tierDeskBearer(sam.NetworkId, sam.OwnerUserId, sam.Name), nil)
@@ -555,8 +557,9 @@ func TestE2eUserTier6(t *testing.T) {
 		// His first day takes $100 more, which a card's new-account limit of $100 a
 		// day would not: the same $105 by card is refused.
 		buy(sam, tierRailZcash, 20)
-		if word, err = android.BuyCredits(105, "card"); word != "" || err == nil || err.Error() != "compute refused: daily_limit" {
-			t.Fatalf("$105 by card on the first day answered %q, %v", word, err)
+		word, err = android.BuyCredits(105, "card")
+		if code := tierRailRefusal(t, "$105 by card on the first day", word, err); code != "daily_limit" {
+			t.Fatalf("$105 by card on the first day was refused as %q", code)
 		}
 		if held := balance(sam); held.BalanceNanoUsd != 125*computeLedgerCredit {
 			t.Fatalf("Sam's first day: %+v", held)

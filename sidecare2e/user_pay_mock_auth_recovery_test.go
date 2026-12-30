@@ -104,7 +104,7 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 		attempts := world.stripe.RequestCount(attemptsRoute)
 		captures := world.stripe.RequestCount(captureRoute)
 		for range 2 {
-			retry, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil)
+			retry, err := world.billingPass(ctx, nil)
 			if err != nil || retry == nil || retry.NetworkCount != 0 ||
 				world.stripe.RequestCount(attemptsRoute) != attempts || world.stripe.RequestCount(captureRoute) != captures ||
 				len(world.stripe.Events().All()) != events {
@@ -233,7 +233,7 @@ func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 			if err != nil || balance == nil || balance.BalanceNanoUsd != want || balance.HeldNanoUsd != 0 || balance.State != state {
 				t.Fatalf("%s: wallet %+v, %v, want %d and %s", kind, balance, err, want, state)
 			}
-			if _, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil); err != nil {
+			if _, err := world.billingPass(ctx, nil); err != nil {
 				t.Fatalf("sweep suspended meter: %v", err)
 			}
 			requirePay3Meter(ctx, world, client, "suspended", 1)

@@ -296,15 +296,14 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		for _, core := range []*sidecar.Sidecar{phone.Core(), desk.laptop.Sidecar(), desk.spare.Sidecar()} {
 			desk.awaitHint(ctx, t, core.Identity().ClientId, samEntry, uint32(answered.Seq))
 		}
-		if err := desk.model.Script(safeUserTurn("support item "+buildEntry+": ", "s-read", "support_read", map[string]any{"entry": buildEntry}),
-			safeDeskSay("s-read", "It is repaired.")); err != nil {
-			t.Fatal(err)
-		}
+		calls := len(desk.model.Calls())
 		if _, err := desk.human.MarkFixed(ctx, buildEntry, fixedIn, fixedText); err != nil {
 			t.Fatalf("mark #%s fixed: %v", buildEntry, err)
 		}
-		results = builder.settled(ctx, t)
-		builder.tookTurns(t)
+		// his agent is told at its next turn, which Sam begins
+		desk.holdsNotices(ctx, t, 1, calls)
+		results = builder.work(ctx, t, "Read what support says of the build.",
+			safeUserTurn("support item "+buildEntry+": ", "s-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("s-read", "It is repaired."))
 		if read := builder.ran(t, results, "s-read").Text; !strings.Contains(read, fixedText) || !strings.Contains(read, fixedIn) || strings.Contains(read, userHelpReply) {
 			t.Fatalf("the agent read its item as %q", read)
 		}

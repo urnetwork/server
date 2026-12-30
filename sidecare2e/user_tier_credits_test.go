@@ -199,8 +199,9 @@ func runUserTierCredits(t *testing.T) {
 		if sheet := openUserTierSheet(t, cleoApp, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "request" {
 			t.Fatalf("Cleo's sheet is %+v, want Ask your admin", sheet)
 		}
-		if text, err := cleoApp.Compute().BuyCredits(5, "card"); err == nil || !strings.Contains(err.Error(), "may_not_buy") {
-			t.Fatalf("Cleo's purchase answered %q, %v", text, err)
+		text, err := cleoApp.Compute().BuyCredits(5, "card")
+		if code := tierRailRefusal(t, "Cleo's purchase", text, err); code != "may_not_buy" {
+			t.Fatalf("Cleo's purchase was refused as %q", code)
 		}
 		if _, err := world.client(cleoDevice).Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: 5}); err == nil {
 			t.Fatal("the checkout route sold Cleo credits")
@@ -276,6 +277,16 @@ func runUserTierCredits(t *testing.T) {
 		dayOf := func(day int) { world.clock.AdvanceTo(firstDay.AddDate(0, 0, day).Add(time.Hour)) }
 		buy(60)
 		buy(30)
+		// ur kept the page it opened for Sam's $10. The next purchase there first tells him that this payment is in, and buys
+		// nothing, so that nobody who has just paid buys a second time unasked (owner decision 1184); it tells it once.
+		sessions = world.stripe.RequestCount(userTierCheckoutRoute)
+		if told, err := ur("compute", "buy", "5"); err == nil || !strings.Contains(told, "10 compute credits: the payment is in") ||
+			!strings.Contains(told, "nothing more was bought") {
+			t.Fatalf("the first ur compute buy after Sam's $10 answered %q, %v", told, err)
+		}
+		if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 0 {
+			t.Fatalf("ur opened %d checkouts as it told of Sam's $10", opened)
+		}
 		refuse(5, "daily_limit")
 		refuseCard(5)
 		dayOf(1)
