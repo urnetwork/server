@@ -97,8 +97,9 @@ func runUserScrub10BotAtUrIo(t testing.TB, run *userVariantRun, closing *caseClo
 	door.checkMasked(t, "the later result the bot read", userHumanLastMessage(t, calls[len(calls)-1]))
 	door.checkMasked(t, "the later run at ur.io", thread.snapshot(ctx, t))
 
-	// 3. the key at the gate, which Sam redacts in the run at ur.io
-	asked := userTool4Call(t, &computetest.ScriptedMatch{UserText: siteRedactAskGate}, "gate", siteDialogConnection, http.MethodGet,
+	// 3. the key at the gate, which Sam redacts in the run at ur.io. The bot has worked five turns without a plan by now, so
+	// the Harness's reminder to file one follows what he asks (DESIGN-UI.md Q-UI-101)
+	asked := userTool4Call(t, &computetest.ScriptedMatch{AfterUserText: siteRedactAskGate}, "gate", siteDialogConnection, http.MethodGet,
 		userTool4MicrosoftOrigin+"/v1/notes/"+gateId, nil)
 	if err := self.browser.Script(asked, siteReadTurn("gate", siteRedactGateSaid+siteRedactGate)); err != nil {
 		t.Fatal(err)
