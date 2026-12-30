@@ -94,7 +94,7 @@ candidates="$(find "$search_directory" \
     \) -prune -o \
     "${third_party_prune[@]}" \
     -iname '*_test.go' -print | \
-    while IFS= read -r test_file; do dirname "$test_file" || exit $?; done | sort -u)" || exit $?
+    while IFS= read -r test_file; do dirname "$test_file" || exit $?; done | LC_ALL=C sort -u)" || exit $?
 
 # A literal package from its own directory retains nested modules, vendor
 # resolution and file-specific flags. Omit only a build-excluded package with
