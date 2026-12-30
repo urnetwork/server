@@ -641,6 +641,12 @@ func TestE2eUserMerge6Interrupted(t *testing.T) {
 				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION merge6_refuse_commit()
 			`))
 		})
+		// the one end that this deletion made: no Stripe or Google Play plan renews for her Team. Her second try closes
+		// nothing again and finishes, so it adds no such line, nor does Bea's Team
+		if err := world.closing.Surprises().Expect("Ana's first deletion had closed her compute balance as its commit failed, which api logs for support", sidecartest.CaseSurpriseError,
+			`\[network\]remove `+ana.NetworkId.String()+`: account deletion stopped after ending a renewal \(1 ended\)$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		if status, result := world.deleteTeam(ctx, t, ana); status == http.StatusOK || model.IsNetworkDeleted(ctx, ana.NetworkId) {
 			t.Fatalf("a deletion whose commit failed answered %d %+v", status, result)
 		}
