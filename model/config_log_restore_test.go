@@ -338,13 +338,14 @@ func TestPostConfigReseedAdoptsWhatTwoMembersDevicesUpload(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(held.Uploads), 0)
 
-		// on Community the route takes no log. In a grace the copy ends at api's last tip, so the written run alone
-		// ends re-seed mode
+		// on Community the route takes no log, once the person has moved the one api held home. In a grace the copy ends
+		// at api's last tip, so the written run alone ends re-seed mode
 		server.Redis(owner.ctx, func(r server.RedisClient) {
 			server.Raise(r.Del(owner.ctx, configReseedKey(owner.networkId)).Err())
 		})
 		SetConfigLogSequencer(NewConfigLogSequencer(testReseedFakeCluster(t), sequencerSettings, nil))
 		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
+		testingLogMoved(t, owner.ctx, owner.networkId)
 		_, err = postConfigReseed(args(self.kept(self.ownerSidecarId), nil), ownerDevice, uploads, settings)
 		connect.AssertEqual(t, refusal(err), ConfigLogCodeLocalStore)
 		advanced, err := AdvanceNetworkAclHead(owner.ctx, owner.networkId, self.tip.GetVersion(), self.tip.GetChain(), false)
