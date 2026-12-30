@@ -217,6 +217,7 @@ func TestE2eUserHome12(t *testing.T) {
 	closing := newCaseClose(t, "HOME-12", nil)
 	closing.leaveOut("a page through a volunteer's exit is a few bytes, and nothing is bought", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the PC is no device of a network's storage here: nothing is signed", sidecartest.CaseCheckRecord)
+	closing.leaveOut("Dana only reads, a page and the list of her keys, as often as she likes", sidecartest.CaseCheckOnce)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		public := newUserPublicNet(t, nil)
 		world, unused := newUserSdkWorld(t, public.configureWorld, closing.join)
@@ -234,6 +235,8 @@ func TestE2eUserHome12(t *testing.T) {
 		})
 		public.start(ctx, world)
 		defer public.close()
+		// what she reads through the VPN is no business of any service
+		closing.Plant(closing.currentCapture(), "the page she reads", userHome12Words)
 		public.expectWindowEnds(closing, 3)
 
 		home := t.TempDir()
