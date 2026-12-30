@@ -557,6 +557,14 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 		defer cleo.stateLock.Unlock()
 		cleo.removed = true
 	}()
+	// Her devices' own clients, held from before: a device that has read of its removal names none any more, and what the
+	// store then answers its keys is what counts here.
+	held := map[string]*sidecar.EvsClient{"laptop": laptop.Sidecar().EvsClient(), "phone": phone.app.Core().EvsClient()}
+	for name, evs := range held {
+		if evs == nil {
+			t.Fatalf("Cleo's %s has no client before her removal", name)
+		}
+	}
 	team.Retire(laptop)
 	var removed struct {
 		Ok         bool `json:"ok"`
@@ -572,11 +580,11 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 	closing.signed("member_revoke by " + userScope1Admin)
 
 	// The network's copy is out of her devices' reach, and nobody else's device has one to act on.
-	for name, core := range map[string]*sidecar.Sidecar{"laptop": laptop.Sidecar(), "phone": phone.app.Core()} {
+	for name, evs := range held {
 		for _, repoId := range repoIds {
 			awaitPassiveVaultT3(t, ctx, "Cleo's "+name+" to be cut off from her sign-ins", func(step context.Context) (bool, error) {
 				var body bytes.Buffer
-				_, err := core.EvsClient().Repo(repoId).ReadHead(step, &sidecar.EvsReadArgs{Path: "connection.json", Fresh: true, MaxByteCount: 1024 * 1024}, &body)
+				_, err := evs.Repo(repoId).ReadHead(step, &sidecar.EvsReadArgs{Path: "connection.json", Fresh: true, MaxByteCount: 1024 * 1024}, &body)
 				return err != nil && body.Len() == 0, nil
 			})
 		}
