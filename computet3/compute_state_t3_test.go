@@ -147,8 +147,8 @@ func (self *computeT3Renewing) holdCall(amount int64) *controller.ComputeHoldAns
 	return answer
 }
 
-// An open hold of nearly the whole balance moves no state; spending below T moves it to low, into the projection,
-// emailed once and hinted; a pass of compute_suspend over an unmoved account changes nothing more.
+// An open hold of nearly the whole balance moves no state; spending below a day of burn moves it to low, into the
+// projection, emailed once and hinted; a pass of compute_suspend over an unmoved account changes nothing more.
 func TestStatesFollowTheBalanceNotHolds(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -163,7 +163,7 @@ func TestStatesFollowTheBalanceNotHolds(t *testing.T) {
 		states.spend(computeT3Usd(6))
 		states.suspendPass()
 		if stored, projected := states.states(); stored != model.ComputeAccountStateLow || projected != model.ComputeAccountStateLow {
-			t.Fatalf("below T: stored %s, projected %s", stored, projected)
+			t.Fatalf("$4 after $6 in a day: stored %s, projected %s", stored, projected)
 		}
 		if kinds := computeT3Notifier.kinds(states.networkId); !slices.Equal(kinds, []controller.ComputeNoticeKind{controller.ComputeNoticeLow}) {
 			t.Fatalf("the notices: %v", kinds)
@@ -175,6 +175,42 @@ func TestStatesFollowTheBalanceNotHolds(t *testing.T) {
 		if len(computeT3Notifier.kinds(states.networkId)) != 1 || computeT3Notifier.hintCount(states.networkId) != 1 {
 			t.Fatal("an unmoved account notified again")
 		}
+	})
+}
+
+// The smallest purchase, $5, is no low balance (owner decision 1715): after its first cent the account is still active,
+// with no email owed and no device hinted. With no burn it is active down to $1 and low under it.
+func TestLowUnderADollarNotUnderTheSmallestPurchase(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		states := newComputeT3States(t3)
+		states.networkId = server.NewId()
+		states.purchase(states.networkId, states.settings.CreditMinNanoUsd, nil)
+		states.rebuild()
+		requireState := func(balance int64, want model.ComputeAccountState, notices ...controller.ComputeNoticeKind) {
+			t.Helper()
+			if change := states.review(); change.To != want || change.BalanceNanoUsd != balance {
+				t.Fatalf("at %d nano-USD: %+v, want %s", balance, change, want)
+			}
+			if stored, projected := states.states(); stored != want || projected != want {
+				t.Fatalf("at %d nano-USD: stored %s, projected %s, want %s", balance, stored, projected, want)
+			}
+			if kinds := computeT3Notifier.kinds(states.networkId); !slices.Equal(kinds, notices) {
+				t.Fatalf("at %d nano-USD the notices are %v, want %v", balance, kinds, notices)
+			}
+			if hints := computeT3Notifier.hintCount(states.networkId); hints != len(notices) {
+				t.Fatalf("at %d nano-USD the devices were hinted %d times, want %d", balance, hints, len(notices))
+			}
+		}
+		requireState(computeT3Usd(5), model.ComputeAccountStateActive)
+		states.spend(computeT3Usd(0.01))
+		requireState(computeT3Usd(4.99), model.ComputeAccountStateActive)
+		// a day later none of what was spent counts as burn
+		states.spend(computeT3Usd(3.99))
+		states.clock.Advance(states.settings.BurnWindow + time.Minute)
+		requireState(computeT3Usd(1), model.ComputeAccountStateActive)
+		states.spend(computeT3Usd(0.01))
+		requireState(computeT3Usd(0.99), model.ComputeAccountStateLow, controller.ComputeNoticeLow)
 	})
 }
 
