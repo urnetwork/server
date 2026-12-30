@@ -341,6 +341,17 @@ class UserQualificationTest(unittest.TestCase):
         self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | check 1 failed | check 2 failed | "
                          "the charge stayed open | the case ended", problems[0])
 
+    def test_a_row_whose_tests_script_a_models_router_asks_for_the_test_hooks(self):
+        """Without them the scripted model has no router, and its test fails at that line whatever the product does."""
+        suite, bare = SuiteSource(), []
+        for line in SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines():
+            words = line.split()
+            # a user row's build always has the hooks
+            if not words or words[0] not in ("nightly", "full") or words[3] != "sidecare2e" or words[-1].startswith("tags=") and "sidecar_testhooks" in words[-1]:
+                continue
+            bare += [name for name in words[4:] if name.startswith("Test") and re.search(r"\.Router\(", re.sub(r"//.*", "", suite.reach(name)))]
+        self.assertEqual([], bare, "their row in scheduled-tests.txt needs tags=sidecar_testhooks")
+
     def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
         launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"
         units = {"m": 1, "h": 60}
