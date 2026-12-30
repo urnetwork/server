@@ -1279,7 +1279,11 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if err := gate.Inbox().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if said, err := askUserBot5Management(ctx, t, ur, device); err != nil && !strings.Contains(said, "the network is taking it in") {
+		// the network takes the approval in at once or in a moment, so this command opens the desktop or the next one does first
+		openedCount := 1
+		if said, err := askUserBot5Management(ctx, t, ur, device); err == nil {
+			openedCount += 1
+		} else if !strings.Contains(said, "the network is taking it in") {
 			t.Fatalf("spend Dana's approval: %v\n%s", err, said)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
@@ -1289,8 +1293,9 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			!strings.Contains(said, "agent "+agent.Id().String()) || strings.Contains(said, userBot5AgentName) {
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
 		}
-		if linked := atBens.linked(); len(linked) != 1 {
-			t.Fatalf("Ben was asked for his computer's unlock for the devices %q, not for Dana's desktop once", linked)
+		// one unlock lets one connection to his daemon in, and each command is one: never none, and never a second in one
+		if linked := atBens.linked(); len(linked) != openedCount || slices.ContainsFunc(linked, func(at string) bool { return at != link.desktopId.String() }) {
+			t.Fatalf("Ben was asked for his computer's unlock for the devices %q, not for Dana's desktop once in each of %d commands", linked, openedCount)
 		}
 		closeApp := ben.UseMemberReplicaForTest(t)
 		defer closeApp()
