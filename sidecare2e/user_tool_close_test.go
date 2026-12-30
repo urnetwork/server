@@ -222,6 +222,18 @@ func userRepoMade(repo *protocol.AclRepo) *protocol.AclRepoAdminRow {
 // The person is a member of a team that others set up (settings.Person): names is the devices of its other members, and
 // statements what its log held before the person's phone joined it. Called before the case's first step.
 func (self *userToolClose) inTeam(names map[sidecar.Id]string, statements ...string) {
+	// begin named every computer but the first by its number, in what it stated of a vault that gave way too
+	for id, name := range names {
+		numbered := self.deviceNames[id]
+		if !strings.HasPrefix(numbered, userToolLaptop+" ") {
+			continue
+		}
+		for i, statement := range self.statements {
+			if signed, ok := strings.CutSuffix(statement, " by "+numbered); ok {
+				self.statements[i] = signed + " by " + name
+			}
+		}
+	}
 	maps.Copy(self.deviceNames, names)
 	// begin took each computer but the first for one the person let in on a network of their own
 	computerCount := len(self.world.network.Devices())
