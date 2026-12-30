@@ -1951,8 +1951,9 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 			t.Fatalf("storage came to %d nano-USD with %d drawn from the reserve and %d absorbed", amount, reserve.DrawnNanoUsd, absorbed)
 		}
 
-		// 7. acme adds credit. The next hour sets aside what the settings that stayed need, and gives the rest back.
-		const topUp = computeLedgerCredit
+		// 7. acme adds credit, well past the $5 under which an account counts as low (DESIGN-COMPUTE §9.9). The next hour sets
+		// aside what the settings that stayed need, and gives the rest back.
+		const topUp = 20 * computeLedgerCredit
 		world.tierTopUp(ctx, networkId, "tier-25-after", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		world.passHour(ctx, networkId)
