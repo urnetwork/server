@@ -249,8 +249,9 @@ func TestAComputePlanInAPlanChangeStopsNoLog(t *testing.T) {
 }
 
 // A network whose own store took its log over keeps its zone on its verification when its Pro lapses, beside the head
-// row of api's stopped copy: the hourly pass asks nobody what that copy published. A lapse whose log no store took goes
-// on by its grants, as does one a compute plan hosts.
+// row of api's stopped copy: the hourly pass asks nobody what that copy published. So does one that a compute plan pays
+// for since, until its log is back and its grants are followed again (owner decision 1647). A lapse whose log no store
+// took goes on by its grants.
 func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -283,7 +284,7 @@ func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 		}
 		home := network(true, false)
 		lapsed := network(false, false)
-		hosted := network(true, true)
+		waits := network(true, true)
 		// read without NetworkTierOfFresh's refresh of network_verified, which writes a Community zone itself
 		_, tier := loadNetworkTierInConn(nil, ctx, home)
 		connect.AssertEqual(t, tier.tier, NetworkTierFree)
@@ -295,14 +296,28 @@ func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 			return &DnsEdgePublished{Names: []*sidecar.AclPublishedName{{Host: "web", Port: 443}, {Host: "@", Port: 443}}}, nil
 		})()
 		result, err := ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
-		if err != nil || result.NetworkCount != 3 || result.WriteCount != 1 || result.FailedCount != 0 {
-			t.Errorf("the pass did %+v, %v, want one write of three networks", result, err)
+		if err != nil || result.NetworkCount != 3 || result.WriteCount != 2 || result.FailedCount != 0 {
+			t.Errorf("the pass did %+v, %v, want two writes of three networks", result, err)
 		}
-		if slices.Contains(asked, home) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, hosted) || len(asked) != 2 {
-			t.Errorf("the source was asked for %v, want all but %s", asked, home)
+		if !slices.Equal(asked, []server.Id{lapsed}) {
+			t.Errorf("the source was asked for %v, want %s alone, whose log is here", asked, lapsed)
 		}
 		testDnsCommunityRequireFlags(t, ctx, root, home, false, false)
 		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
-		testDnsCommunityRequireFlags(t, ctx, root, hosted, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, waits, false, false)
+
+		// the log is back with the plan: its grants again, and nothing changes for the others
+		testingLogNotMoved(ctx, waits)
+		asked = nil
+		result, err = ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
+		if err != nil || result.NetworkCount != 3 || result.WriteCount != 1 || result.FailedCount != 0 {
+			t.Errorf("the pass after the log is back did %+v, %v, want one write of three networks", result, err)
+		}
+		if slices.Contains(asked, home) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, waits) || len(asked) != 2 {
+			t.Errorf("the source was asked for %v after the log is back, want all but %s", asked, home)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, home, false, false)
+		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, waits, true, true)
 	})
 }

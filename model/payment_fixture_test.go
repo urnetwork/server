@@ -30,7 +30,9 @@ func testingCreatePaymentClient(ctx context.Context, networkId, clientId server.
 	Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "synthetic-payment-client", "synthetic")
 }
 
-// testingRedeemPaymentBalanceCode requires a successful synthetic redemption.
+// testingRedeemPaymentBalanceCode requires a successful synthetic redemption, and returns once its grant can fund a
+// contract. The grant starts at the host's time, and a contract's publication reads the database's
+// (redisGrantSelectedCurrent), which can be behind it where the two are not one machine's.
 func testingRedeemPaymentBalanceCode(
 	t testing.TB,
 	ctx context.Context,
@@ -53,6 +55,28 @@ func testingRedeemPaymentBalanceCode(
 	}
 	if result.TransferBalance == nil {
 		t.Fatal("redeem synthetic balance code returned no transfer balance")
+	}
+	testingAwaitGrantCurrent(t, ctx, result.TransferBalance.TransferBalanceId)
+}
+
+// Waits until the grant's start has come on the database's clock.
+func testingAwaitGrantCurrent(t testing.TB, ctx context.Context, balanceId server.Id) {
+	t.Helper()
+	current := false
+	server.Db(ctx, func(conn server.PgConn) {
+		server.RaisePgResult(conn.Exec(ctx, `
+			SELECT pg_sleep(LEAST(30, GREATEST(0, EXTRACT(EPOCH FROM start_time - clock_timestamp() AT TIME ZONE 'UTC'))))
+			FROM transfer_balance
+			WHERE balance_id = $1
+		`, balanceId))
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT start_time <= clock_timestamp() AT TIME ZONE 'UTC'
+			FROM transfer_balance
+			WHERE balance_id = $1
+		`, balanceId).Scan(&current))
+	})
+	if !current {
+		t.Fatal("the database's clock is more than 30 seconds behind this host's")
 	}
 }
 
