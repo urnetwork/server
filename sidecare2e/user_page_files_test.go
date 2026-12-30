@@ -225,21 +225,8 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	pageSettings.Roots = roots
 	ctx, cancel := self.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
-	core := self.Phone.app.Core()
-	// the phone files her vault by itself, since it decides her requests
-	userRecoveryWait(ctx, t, "the vault the phone made", func() (bool, error) {
-		config, err := core.MemberHarnessConfig()
-		if err != nil {
-			return false, err
-		}
-		read, err := config.Read(ctx)
-		if err != nil || read.VaultId == (sidecar.Id{}) {
-			return false, err
-		}
-		self.vaultId = read.VaultId
-		return true, nil
-	})
-	self.reader = userBot4Record(t, core)
+	self.awaitVault(ctx, t)
+	self.reader = userBot4Record(t, self.Phone.app.Core())
 	self.openPage(ctx, t, pageSettings)
 
 	var chart bytes.Buffer

@@ -131,7 +131,7 @@ full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRe
 
 # What the planned cases leave to a test of its own, once a campaign: the site's page and its local model, imports, disclosures,
 # approvals, a TEE model's calls and the hosted bridge.
-full stack - sidecare2e TestE2eSitePageBecomesADevice TestE2eSitePageFiles tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSitePageBecomesADevice TestE2eSitePageFiles TestE2eSitePageLetsAnEnclaveUseKeys tags=sidecar_testhooks
 full stack - sidecare2e TestE2eSite2EnginePolicy TestE2eSite2SharesEngineAcrossTabs TestE2eSite2ModelEvictionKeepsPageWorkerState TestE2eSite2RestartsEngineAfterGpuLoss tags=sidecar_testhooks
 full stack - sidecare2e TestE2eImportRoomWorld TestE2eImp1Featured TestE2eImp1Get TestE2eImp3Reference TestE2eImp3Share TestE2eImp4Phases TestE2eImp5Wake TestE2eImp5Limits TestE2eImp5RunWakes tags=sidecar_testhooks
 full stack - sidecare2e TestE2eSafe1ExplicitApproval TestE2eSafe1FetchWithRecordedVerdict TestE2eSafe2NoticeReadback TestE2eSafe2DisclosureChangedIndicator TestE2eSafe2SettingsDisclosureInventory tags=sidecar_testhooks

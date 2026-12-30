@@ -636,6 +636,28 @@ func (self *sitePage) PressRequest(ctx context.Context, t testing.TB, tab string
 	return self.reply(t, operation, self.mustAsk(ctx, t, operation, map[string]any{"tab": tab, "op": operation, "fields": fields, "presses": presses}))
 }
 
+// The person presses on the key origin's sheet that something they did on a screen brings: an act of a view is answered before
+// its sheet comes, so no request waits for one as PressRequest's does. The answer is what they read there.
+func (self *sitePage) PressSheet(ctx context.Context, t testing.TB, tab string, press string) *sitePageSheet {
+	t.Helper()
+	return self.sheet(ctx, t, tab, map[string]any{"press": press})
+}
+
+// What stands on the key origin's sheet over tab, with no words where none lies there.
+func (self *sitePage) Sheet(ctx context.Context, t testing.TB, tab string) *sitePageSheet {
+	t.Helper()
+	return self.sheet(ctx, t, tab, map[string]any{})
+}
+
+func (self *sitePage) sheet(ctx context.Context, t testing.TB, tab string, act map[string]any) *sitePageSheet {
+	t.Helper()
+	reply := self.reply(t, "the sheet", self.mustAsk(ctx, t, "the sheet", map[string]any{"tab": tab, "sheet": act}))
+	if len(reply.Shown) != 1 || reply.Shown[0] == nil {
+		t.Fatalf("%s shows no sheet to press on: %s\n%s", tab, reply.raw, self.diagnosis())
+	}
+	return reply.Shown[0]
+}
+
 // The person says that the store of number is the one that the device which holds it shows. They say so in the key origin's
 // sheet, which has the number and the device from the Worker. A yes of the page's own is refused.
 func (self *sitePage) MatchStore(ctx context.Context, t testing.TB, tab string, number string, holder sidecar.Id) {
