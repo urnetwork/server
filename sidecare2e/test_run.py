@@ -12,6 +12,7 @@ from unittest.mock import patch
 from run import SCHEDULED_TESTS, SEED_LIMIT, SUITE_GROUP_TESTS, USER_TESTS, WALL_MINUTES, WITHOUT_FAULTS, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
 from run import source_revisions, source_tips
 from run import test_selection as select_tests
+from run import test_worlds as suite_worlds
 from run import planned_test, user_inventory, user_plan, verify_events
 from suite_source import SuiteSource
 
@@ -86,6 +87,14 @@ class UserQualificationTest(unittest.TestCase):
         self.assertEqual([60, 60, 10, 10, 10], [phase["minutes"] for phase in phases])
         self.assertEqual(len(phases), len({phase["log_prefix"] for phase in phases}))
         self.assertTrue(all(phase["minutes"] <= min(WALL_MINUTES["nightly"], WALL_MINUTES["full"]) for phase in phases))
+
+    def test_no_process_shares_the_ur_that_asks_a_cases_own_dns(self):
+        internet = [name for name, world in suite_worlds().items() if world[2]]
+        inside = ["TestE2eTerminalInviteLetsAPersonIn", "TestE2eTerminalMailInsideTheNetworkOnPro"]
+        self.assertLess(1, len(internet))
+        tests = [inside[0], *internet, inside[1]]
+        phases = package_plan("go", "example.test", {("sidecare2e", True): tests}, 42)
+        self.assertEqual([inside, internet], [phase["required"] for phase in phases])
 
     def test_a_replay_names_cases_and_package_tests_and_nothing_it_lacks(self):
         users = user_inventory(USER_TESTS)
