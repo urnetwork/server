@@ -24,7 +24,8 @@ func TestNetworkNameFormCountsASideAlone(t *testing.T) {
 		limit := &networkNameFormLimit{target: "synthetic", limit: 1, lookback: time.Hour}
 		stranger := func(i int) *session.ClientSession {
 			clientSession := session.Testing_CreateClientSession(ctx, nil)
-			clientSession.ClientAddress = fmt.Sprintf("198.51.100.%d:4000", i)
+			// a /56 of its own: all addresses of one count as one stranger (server.ClientIpHashForAddr)
+			clientSession.ClientAddress = fmt.Sprintf("[2001:db8:0:%x00::1]:4000", i)
 			return clientSession
 		}
 		for i := 1; i <= 100; i += 1 {
