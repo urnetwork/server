@@ -140,6 +140,10 @@ func (self *World) AwaitSockets(ctx context.Context, device *sidecart3.T3Device,
 // its inbox polled until the world closes.
 func (self *World) InstallApprovalGate(ctx context.Context, device *sidecart3.T3Device) (*sidecar.ApprovalGate, error) {
 	follower := device.Follower()
+	if follower == nil {
+		// a device whose app opened its copy of the network follows the log by that copy's follower, never a second one
+		follower = device.Sidecar().ConfigFollower()
+	}
 	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
 		return nil, fmt.Errorf("%s gates its actions by a follower that stands", device.Name)
 	}

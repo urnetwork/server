@@ -85,7 +85,8 @@ func TestE2eUserPhoneMailsTheInternet(t *testing.T) {
 				settings.UnboundCheckInterval = mailSettings.UnboundCheckInterval
 				settings.Receive.Enabled = false
 				settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-					return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+					// DialAuthority: a phone asks the zone's own name servers for its signing key before it signs with it
+					return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 				}
 				return settings
 			})
