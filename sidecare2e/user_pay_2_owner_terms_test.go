@@ -31,7 +31,7 @@ func checkUserPay2OwnersTerms(ctx context.Context, t testing.TB, world *userVari
 	defer handler.InstallComputeTermsPublicationForTest(nil, clause)()
 	const path = "/compute/terms"
 	if words, err := world.Laptop.run(ctx, "compute", "terms"); err != nil || !strings.Contains(words, "clause version 4 not accepted") ||
-		!strings.Contains(words, "accept      with your own sign-in, as this network's owner: ur compute terms accept") {
+		!strings.Contains(words, "accept      open to this network's owner, with their own sign-in") {
 		t.Fatalf("ur compute terms before the clause is accepted says %q, %v", words, err)
 	}
 
