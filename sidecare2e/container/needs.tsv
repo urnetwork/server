@@ -63,6 +63,8 @@ TestE2eUserWeb1Unverified	host-table	store5
 TestE2eUserWeb1Chromium	host-table	store5
 TestE2eUserWasm1	host-table	store5
 TestE2eUserWasm1	go-ur	store5
+TestE2eUserWasm15	host-table	store5
+TestE2eUserWasm15	go-ur	store5
 TestE2eUserWeb2	host-table	store5
 TestE2eUserWeb2Visitors	host-table	store5
 TestE2eUserWeb2LiveChange	host-table	store5
