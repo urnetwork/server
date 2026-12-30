@@ -404,6 +404,17 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE provider_egress_country_site DROP COLUMN trial_version`},
 		{name: "country site trial taken for a current one", version: server.ProviderEgressCountryTrialMigrationVersion(),
 			sql: `ALTER TABLE provider_egress_country_site ALTER COLUMN trial_version SET DEFAULT 1`},
+		// Without the table every call of the list fails, without the key a
+		// network could stand in the line twice, and without the check a row could
+		// be neither waiting nor in.
+		{name: "early access list missing", version: server.EarlyAccessMigrationVersion(),
+			sql: `DROP TABLE network_early_access`},
+		{name: "early access list unkeyed", version: server.EarlyAccessMigrationVersion(),
+			sql: `ALTER TABLE network_early_access DROP CONSTRAINT network_early_access_pkey`},
+		{name: "early access states unchecked", version: server.EarlyAccessMigrationVersion(),
+			sql: `ALTER TABLE network_early_access DROP CONSTRAINT network_early_access_state_check`},
+		{name: "early access line unindexed", version: server.EarlyAccessMigrationVersion(),
+			sql: `DROP INDEX network_early_access_program_state_request`},
 		// A zero-carry verdict excludes only until its expiry, one row per
 		// provider: without the expiry every reader fails, and without the
 		// key a provider could hold two verdicts.
