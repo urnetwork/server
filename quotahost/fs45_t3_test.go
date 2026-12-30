@@ -7,7 +7,8 @@ package quotahost
 // transfer_balance and service_debit_journal after every step. A network near empty with N relayed pairs
 // gets grants that shrink and stop at the balance, and spending stops there; the refusal marks the network
 // spent and the next contract is refused; a pair bound to a stream is granted its request with nothing
-// reserved; a contract's close journals one debit under its contract id, however its reports and its deadline
+// reserved, and its network pays what our relay carried of it, once, and nothing of what went direct
+// (owner decision 10); a contract's close journals one debit under its contract id, however its reports and its deadline
 // are replayed; and with Redis lost the grants then outstanding are forgotten, which bounds what the next
 // grants over-admit, each contract still debiting once.
 
@@ -104,6 +105,31 @@ func (self *fs45T3Network) closeBoth(t *testing.T, contractId server.Id, used mo
 	self.check(t)
 }
 
+// Both sides report used of a contract bound to a stream, of which our relay carried the part that the
+// oracle is told of, and the contract closes; its network pays that part in one debit.
+func (self *fs45T3Network) closeBothOnStream(t *testing.T, contractId server.Id, used model.ByteCount, carried model.ByteCount) {
+	t.Helper()
+	if 0 < carried {
+		if open, err := model.AddRelayCarried(self.ctx, self.sourceId, self.destinationId, carried); err != nil || !open {
+			t.Fatalf("what the relay carried of an open contract isn't counted: %v, %v", open, err)
+		}
+	}
+	self.oracle.Meter(connect.Id(self.networkId), sidecar.QuotaMeterRelay, int64(carried))
+	for _, clientId := range []server.Id{self.sourceId, self.destinationId} {
+		if err := model.CloseContract(self.ctx, contractId, clientId, used, false); err != nil {
+			t.Fatal(err)
+		}
+		self.check(t)
+	}
+	if err := model.CloseContract(self.ctx, contractId, self.sourceId, used, false); err == nil {
+		t.Fatal("a close replayed on a settled contract was taken")
+	}
+	self.check(t)
+	if rowCount, byteCount := self.journaled(contractId); rowCount != 1 || byteCount != int64(carried) {
+		t.Fatalf("a contract on a stream with %d of %d bytes over the relay: %d rows, %d bytes", carried, used, rowCount, byteCount)
+	}
+}
+
 func (self *fs45T3Network) check(t *testing.T) {
 	t.Helper()
 	if err := self.oracle.Check(self.ctx); err != nil {
@@ -175,7 +201,8 @@ func fs45T3GrantsShrinkAndStopAtTheBalance(t *testing.T, ctx context.Context) {
 		t.Fatal("a spent network was granted a contract")
 	}
 
-	// a P2P-bound pair is unaffected, on the spent network: its request granted, nothing reserved, no payer
+	// a P2P-bound pair is unaffected, on the spent network: its request granted, nothing reserved. The network
+	// is its payer, as of every relayed contract, for what our relay carries of it
 	bound := model.WithPairStreamBinding(ctx, network.sourceId, network.destinationId, true)
 	boundContractId, grant, err := network.reserve(bound)
 	if err != nil || grant != fs45T3Request {
@@ -188,10 +215,15 @@ func fs45T3GrantsShrinkAndStopAtTheBalance(t *testing.T, ctx context.Context) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT payer_network_id FROM transfer_contract WHERE contract_id = $1`, boundContractId).Scan(&payerNetworkId))
 	})
-	if payerNetworkId != nil {
-		t.Fatalf("the stream-bound pair has a payer: %s", payerNetworkId)
+	if payerNetworkId == nil || *payerNetworkId != network.networkId {
+		t.Fatalf("the stream-bound pair's payer: %v, not its network %s", payerNetworkId, network.networkId)
 	}
 	network.check(t)
+	// all of its bytes went direct: nothing is debited, whatever the two report
+	network.closeBothOnStream(t, boundContractId, grant, 0)
+	if got := network.balance().ReservedByteCount; got != int64(total) {
+		t.Fatalf("the stream-bound pair's end changed what is held: %d", got)
+	}
 
 	// every pair spends its whole grant: spending stops at the balance
 	for index, contractId := range contractIds {
@@ -248,11 +280,18 @@ func fs45T3OneDebitPerContract(t *testing.T, ctx context.Context) {
 	if rowCount, byteCount := network.journaled(deadlineContractId); rowCount != 1 || byteCount != 3000 {
 		t.Fatalf("the deadline contract's journal: %d rows, %d bytes", rowCount, byteCount)
 	}
+
+	// on a stream, begun over the relay and gone direct after: what the relay carried
+	boundContractId, _, err := network.reserve(model.WithPairStreamBinding(ctx, network.sourceId, network.destinationId, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	network.closeBothOnStream(t, boundContractId, 5000, 2000)
 	network.checkSettled(t)
 	// a second flush finds nothing more to take
 	network.checkSettled(t)
-	if balance := network.balance(); balance.ByteCount != int64(room)-3800 || balance.ReservedByteCount != 0 {
-		t.Fatalf("after both contracts: %+v", balance)
+	if balance := network.balance(); balance.ByteCount != int64(room)-5800 || balance.ReservedByteCount != 0 {
+		t.Fatalf("after the three contracts: %+v", balance)
 	}
 }
 
