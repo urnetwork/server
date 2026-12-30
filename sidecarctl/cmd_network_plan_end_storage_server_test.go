@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// The count finds the networks whose plan ended and leaves every one of them as it was.
 func TestNetworkPlanEndStorageCountsAndChangesNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()

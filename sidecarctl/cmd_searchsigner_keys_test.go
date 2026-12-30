@@ -73,6 +73,7 @@ type searchSignerCertTestFile struct {
 	Ca          string   `yaml:"ca"`
 }
 
+// The file at path as the signer's service reads it: its yaml, its certificate with the key, and its authority.
 func readSearchSignerCertTestFile(t *testing.T, path string) (*searchSignerCertTestFile, tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	data, err := os.ReadFile(path)

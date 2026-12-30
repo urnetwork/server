@@ -14,6 +14,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 )
 
+// The networks that the review finds are listed, and an argument that names no env opens none.
 func TestComputeSearchReviewNamesTheNetworks(t *testing.T) {
 	opened := 0
 	found := []*computeservice.ComputeSearchVolumeFlag{}

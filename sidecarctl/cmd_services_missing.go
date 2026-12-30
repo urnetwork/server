@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/warp/services"
 )
 
+// Registers services missing.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "services missing",
@@ -40,6 +41,7 @@ func init() {
 	})
 }
 
+// Reads the env and the fragments named, and says on out what is missing. It changes nothing and prints no secret.
 func runServicesMissing(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("services missing", flag.ContinueOnError)
 	positionals, err := parseSidecarctlArgs(flags, args)

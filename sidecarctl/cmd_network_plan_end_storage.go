@@ -45,16 +45,19 @@ type networkPlanEndStorageSettings struct {
 	env func() (string, error)
 }
 
+// Ten minutes for the whole count, 500 networks a page, and the process's clock and env.
 func defaultNetworkPlanEndStorageSettings() *networkPlanEndStorageSettings {
 	return &networkPlanEndStorageSettings{timeout: 10 * time.Minute, pageSize: 500, now: server.NowUtc, env: sidecarctlProcessEnv}
 }
 
+// Counts until it is done or interrupted.
 func runNetworkPlanEndStorage(args []string, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return runNetworkPlanEndStorageWithSettings(ctx, args, defaultNetworkPlanEndStorageSettings(), out)
 }
 
+// runNetworkPlanEndStorage under settings, which a test gives with a clock and an env of its own.
 func runNetworkPlanEndStorageWithSettings(ctx context.Context, args []string, settings *networkPlanEndStorageSettings, out io.Writer) error {
 	flags := flag.NewFlagSet("network plan-end-storage", flag.ContinueOnError)
 	listFlag := flags.Bool("list", false, "")

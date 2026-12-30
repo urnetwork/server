@@ -27,6 +27,7 @@ func sidecarBlockFragments(t *testing.T) []string {
 	return paths
 }
 
+// No secret file of a fragment is left without the way in which it is made.
 func TestEverySecretFileOfTheFragmentsSaysHowItIsMade(t *testing.T) {
 	for _, path := range sidecarBlockFragments(t) {
 		fragment, err := readServicesMissingFragment(path)

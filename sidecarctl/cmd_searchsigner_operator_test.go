@@ -24,10 +24,12 @@ type searchSignerOperatorTestStore struct {
 	moved bool
 }
 
+// The state as it stands, the store's own and no copy.
 func (self *searchSignerOperatorTestStore) State(ctx context.Context) (*searchsigner.SearchSignerOperatorState, error) {
 	return self.state, nil
 }
 
+// Clears the stop only where it is still the one named, as the database does.
 func (self *searchSignerOperatorTestStore) ClearWatcherStop(ctx context.Context, stop string, block uint64) (bool, error) {
 	if self.moved || self.state.WatcherStop != stop || self.state.StopBlock != block {
 		return false, nil
@@ -37,12 +39,14 @@ func (self *searchSignerOperatorTestStore) ClearWatcherStop(ctx context.Context,
 	return true, nil
 }
 
+// Adds the address, and counts a change.
 func (self *searchSignerOperatorTestStore) AddFacilitator(ctx context.Context, address sidecar.WebSearchAddress) error {
 	self.changes += 1
 	self.state.Facilitators = append(self.state.Facilitators, address)
 	return nil
 }
 
+// Takes the address out, false where it is not there.
 func (self *searchSignerOperatorTestStore) RemoveFacilitator(ctx context.Context, address sidecar.WebSearchAddress) (bool, error) {
 	index := slices.Index(self.state.Facilitators, address)
 	if index < 0 {

@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/server/releasegates"
 )
 
+// Registers release gates.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "release gates",

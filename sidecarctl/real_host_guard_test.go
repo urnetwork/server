@@ -1,3 +1,5 @@
+// The guard that keeps this package's tests off the network.
+
 package main
 
 import (

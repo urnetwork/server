@@ -1,3 +1,5 @@
+// Tests of --cloud-endorsement (cmd_compute_policy_endorsement.go).
+
 package main
 
 import (

@@ -67,10 +67,12 @@ const searchSignerCertLife = 2 * 365 * 24 * time.Hour
 // A flag that may stand more than once.
 type sidecarctlListFlag []string
 
+// flag.Value: the values given so far.
 func (self *sidecarctlListFlag) String() string {
 	return strings.Join(*self, ",")
 }
 
+// flag.Value: one more value.
 func (self *sidecarctlListFlag) Set(value string) error {
 	*self = append(*self, value)
 	return nil

@@ -1,3 +1,6 @@
+// --cloud-endorsement: the launch endorsements of a cloud's machines, read from files for the commands that check what is
+// to be signed.
+
 package main
 
 import (
@@ -17,15 +20,18 @@ const computePolicyCloudEndorsementMaxByteCount = 256 * 1024
 // and published only on an endorsement that a device's reader reads (sidecar's attest_policy_build_endorsement.go).
 type computePolicyCloudEndorsements []string
 
+// flag.Value: the files given so far.
 func (self *computePolicyCloudEndorsements) String() string {
 	return strings.Join(*self, ",")
 }
 
+// flag.Value: one more file.
 func (self *computePolicyCloudEndorsements) Set(path string) error {
 	*self = append(*self, path)
 	return nil
 }
 
+// Registers the flag with flags. The files are in what it answers once flags are parsed.
 func computePolicyCloudEndorsementFlag(flags *flag.FlagSet) *computePolicyCloudEndorsements {
 	paths := &computePolicyCloudEndorsements{}
 	flags.Var(paths, "cloud-endorsement", "a cloud's launch endorsement as it was published; once for each file")

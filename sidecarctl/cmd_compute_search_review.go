@@ -27,6 +27,7 @@ type computeSearchReviewDeps struct {
 	review  func(ctx context.Context, env operator.Env) ([]*computeservice.ComputeSearchVolumeFlag, error)
 }
 
+// The command's own: the ledger of the env named, and computeservice's review of it.
 func defaultComputeSearchReviewDeps() *computeSearchReviewDeps {
 	return &computeSearchReviewDeps{
 		timeout: 2 * time.Minute,
@@ -41,6 +42,7 @@ func defaultComputeSearchReviewDeps() *computeSearchReviewDeps {
 	}
 }
 
+// Registers compute search-review.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute search-review",
@@ -52,6 +54,7 @@ func init() {
 	})
 }
 
+// Reads the env named and lists on out what the review found. It writes nothing to the env.
 func runComputeSearchReview(ctx context.Context, args []string, deps *computeSearchReviewDeps, out io.Writer) error {
 	positionals, err := parseSidecarctlArgs(flag.NewFlagSet("compute search-review", flag.ContinueOnError), args)
 	if err != nil {
