@@ -472,7 +472,7 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 // Skips where the worker can make no tun, which `ur tun` needs.
 func requireNet1Tun(t *testing.T) {
 	t.Helper()
-	const missing = "NET-1's `ur tun` leg needs container/entry.sh to make /dev/net/tun and to leave the worker CAP_NET_ADMIN: "
+	const missing = "a case that runs `ur tun` needs /dev/net/tun and CAP_NET_ADMIN of its worker (container/needs.tsv's tun): "
 	device, err := os.OpenFile("/dev/net/tun", os.O_RDWR, 0)
 	if err != nil {
 		t.Skip(missing + err.Error())

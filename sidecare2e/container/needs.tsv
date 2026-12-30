@@ -289,6 +289,7 @@ TestE2eUserNet1Tun	tun	/dev/net/tun
 TestE2eUserNet2	host-table	store5
 TestE2eUserNet3	host-table	store5
 TestE2eUserNet3Access	host-table	store5
+TestE2eUserNet3Access	tun	/dev/net/tun
 TestE2eUserNet4	host-table	store5
 TestE2eUserFind4	host-table	store5
 TestE2eUserMail5	host-table	store5
