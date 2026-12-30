@@ -26,8 +26,12 @@ func e2eTestEnv() *server.TestEnv {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.LastWordsTimeout = time.Minute
+	env.AroundTemplateMigrations = aroundTemplateMigrations
 	return env
 }
+
+// See server.TestEnv.AroundTemplateMigrations: nil in a build without the cases' close, which has their clock.
+var aroundTemplateMigrations func(migrate func())
 
 // evs latches ready over its fake clusters with its receipt keys and the harness's svc- verifier.
 func TestE2eEvsHostAnswersItsStatusOnAnOsPort(t *testing.T) {

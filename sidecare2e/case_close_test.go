@@ -260,6 +260,18 @@ type caseClose struct {
 // metrics are one too.
 var caseCloseRunning atomic.Pointer[caseClose]
 
+// The migrations of the template that a whole process's databases are copies of are off the clock of the case that needs
+// one first, which is every case where each runs in a process of its own. Its receipt says how long they took.
+func init() {
+	aroundTemplateMigrations = func(migrate func()) {
+		if closing := caseCloseRunning.Load(); closing != nil {
+			closing.Untimed("the migrations of the process's database template", migrate)
+			return
+		}
+		migrate()
+	}
+}
+
 // The metrics whose name says alarm, by name and labels, with their values.
 func caseAlarmMetrics() (map[string]float64, int, error) {
 	families, err := prometheus.DefaultGatherer.Gather()

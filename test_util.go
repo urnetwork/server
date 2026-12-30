@@ -967,6 +967,11 @@ type TestEnv struct {
 	// Testing_LeaseRedisDb to hand out. They are leased together with its own.
 	RedisInstanceDbs int
 
+	// Runs the migrations of the template that this process's test databases are copies of (testPgDatabases), which the
+	// first test to need a database makes for all of them: about 20 seconds on a loaded machine. A suite that times its
+	// tests keeps them off that one's clock. It calls migrate once; nil runs them as they are.
+	AroundTemplateMigrations func(migrate func())
+
 	// Runs once the Postgres database is ready and no Redis database is leased.
 	beforeRedisLeaseForTest func(context.Context, string)
 	// Force an external sweep between lease release and the end of this
@@ -1721,6 +1726,23 @@ func (self *retryTB) Skipped() bool {
 	return self.skipped
 }
 
+// Runs migrate as AroundTemplateMigrations has it. Panics where that ran it not once: every test database of the process
+// would be a copy of a template that is empty or was written to twice.
+func (self *TestEnv) migrateTemplate(migrate func()) {
+	if self.AroundTemplateMigrations == nil {
+		migrate()
+		return
+	}
+	count := 0
+	self.AroundTemplateMigrations(func() {
+		count += 1
+		migrate()
+	})
+	if count != 1 {
+		panic(fmt.Errorf("the template's migrations ran %d times, not once", count))
+	}
+}
+
 func (self *TestEnv) setup() func() {
 	Raise(testEnvironmentPoisoned())
 	Reset()
@@ -1786,7 +1808,7 @@ func (self *TestEnv) setup() func() {
 		processTestPgDatabases.createMigrated(ctx, pgAdminConfiguration, pgServer, testPgDbName, func(datname string) {
 			popTemplateResources := pushTestPgResourcePairWithReset(pg, maintenancePg, datname, datname, fixture.resetPgPools)
 			defer popTemplateResources()
-			migrateTestPgDb(ctx)
+			self.migrateTemplate(func() { migrateTestPgDb(ctx) })
 		})
 	}
 	defer func() {

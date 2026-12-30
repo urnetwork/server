@@ -410,3 +410,37 @@ func TestCopiedTestPgDbEqualsMigrated(t *testing.T) {
 		return
 	}
 }
+
+// A suite's hook has the template's migrations to itself, and one that leaves them out, or runs them twice, ends the
+// process before a test runs on such a database.
+func TestTestEnvGivesItsTemplatesMigrationsToTheHook(t *testing.T) {
+	for name, check := range map[string]struct {
+		around func(migrate func())
+		steps  []string
+		fails  bool
+	}{
+		"none":  {steps: []string{"migrate"}},
+		"once":  {steps: []string{"before", "migrate", "after"}},
+		"never": {around: func(func()) {}, fails: true},
+		"twice": {around: func(migrate func()) { migrate(); migrate() }, steps: []string{"migrate", "migrate"}, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var steps []string
+			if name == "once" {
+				check.around = func(migrate func()) {
+					steps = append(steps, "before")
+					migrate()
+					steps = append(steps, "after")
+				}
+			}
+			failure := func() (failure any) {
+				defer func() { failure = recover() }()
+				(&TestEnv{AroundTemplateMigrations: check.around}).migrateTemplate(func() { steps = append(steps, "migrate") })
+				return nil
+			}()
+			if !slices.Equal(steps, check.steps) || (failure != nil) != check.fails {
+				t.Errorf("the hook's steps were %v and it ended with %v, not %v", steps, failure, check.steps)
+			}
+		})
+	}
+}
