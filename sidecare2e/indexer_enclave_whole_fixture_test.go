@@ -755,9 +755,16 @@ const (
 	indexerWholeNamed
 )
 
+// Whether repoId is the Owner's own: the Owner's laptop let both computers in.
+func (self *indexerWhole) sponsorOwns(acl *sidecar.AclState, repoId sidecar.Id) bool {
+	return bytes.Equal(acl.Repo(repoId).GetOwnerMemberId(), self.team.Owner.MemberId.Bytes())
+}
+
 // What the Team's log gives the computer, exactly, in every repo of the network. The named one may listen for the network's
 // mail, reads its mail settings and deposits into each mailbox and vault; elsewhere it holds what the unnamed one holds. The
-// unnamed one holds what every device holds that was let in, and administers nothing. One that ended holds nothing.
+// unnamed one holds what every device holds that was let in, and administers nothing: of the mailboxes and vaults it
+// deposits into those of the member who let it in alone, as each tagged computer of that member does (DESIGN 8.6), and
+// reads none. One that ended holds nothing.
 func (self *indexerWhole) checkLog(what string, sidecarId sidecar.Id, standing indexerWholeStanding) {
 	t := self.t
 	t.Helper()
@@ -785,7 +792,7 @@ func (self *indexerWhole) checkLog(what string, sidecarId sidecar.Id, standing i
 					want = sidecar.AclEvsRead
 				}
 			case kind == protocol.RepoKind_REPO_KIND_MAILBOX, kind == protocol.RepoKind_REPO_KIND_VAULT:
-				if named {
+				if named || self.sponsorOwns(acl, repoId) {
 					want = sidecar.AclEvsDeposit
 				}
 			case kind == protocol.RepoKind_REPO_KIND_CONFIG:
@@ -820,6 +827,15 @@ func (self *indexerWhole) checkExchange(ctx context.Context, what string, device
 	want[controlPlaneRepoScope(repos.mailcfg, "r")] = named
 	for _, repoId := range slices.Concat(repos.mailboxes, repos.vaults) {
 		want[controlPlaneRepoScope(repoId, "deposit")] = named
+	}
+	if device.Sidecar().Identity().SidecarId == self.unnamedId {
+		acl, err := self.laptop.Follower().VerifiedState().Acl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, repoId := range slices.Concat(repos.mailboxes, repos.vaults) {
+			want[controlPlaneRepoScope(repoId, "deposit")] = self.sponsorOwns(acl, repoId)
+		}
 	}
 	want[controlPlaneRepoScope(ownConfigId, "r")] = true
 	asked := []string{}

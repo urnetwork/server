@@ -52,7 +52,7 @@ func TestNetworkDnsNamesTheMailZoneItAnswers(t *testing.T) {
 		}
 		zone := zoneOf()
 		if zone == nil || zone.Name != "ur._domainkey."+testSmtpCustomDomain || zone.Set ||
-			!slices.Equal(zone.NameServers, []string{"ns1." + world.root, "ns2." + world.root}) {
+			!slices.Equal(zone.NameServers, []string{"ns1." + strings.TrimSuffix(world.root, "."), "ns2." + strings.TrimSuffix(world.root, ".")}) {
 			t.Fatalf("the zone: %+v", zone)
 		}
 
