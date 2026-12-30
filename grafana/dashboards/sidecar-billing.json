@@ -59,12 +59,22 @@
     {
       "id": 7, "type": "timeseries", "title": "Unbilled usage",
       "description": "Usage batches without an in-window balance and lease spending without a surviving reservation. Inspect the meter and the lost reservation path separately.",
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 18},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "Bps", "min": 0}},
       "targets": [
         {"refId": "A", "expr": "sum by (meter) (rate(urnetwork_quota_unbilled_bytes_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "batch · {{meter}}"},
         {"refId": "B", "expr": "sum by (meter) (rate(urnetwork_quota_lease_unbilled_bytes_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "lease · {{meter}}"}
+      ]
+    },
+    {
+      "id": 24, "type": "timeseries", "title": "Contracts bound to a stream",
+      "description": "Settled bytes of the relayed contracts of two devices that reach for a direct way. relay counts toward the network's usage: the relay carried those. uncounted went direct, or the relay's count of them was lost.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "Bps", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (way) (rate(urnetwork_relayed_stream_contract_bytes_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{way}}"}
       ]
     },
     {
