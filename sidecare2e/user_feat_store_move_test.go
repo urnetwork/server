@@ -1493,7 +1493,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			clone.commit(ctx, t, "notes.txt", text, line)
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
-		// each device starts again and hears which storage the plan gives, mode; the store it uses stays the one it was
+		// each device starts again and hears where the storage is, mode, which a plan's start or end alone doesn't change
 		restart := func(mode sidecar.StorageMode) {
 			t.Helper()
 			for _, native := range []*userVariantNative{nas, laptop} {
@@ -1587,9 +1587,10 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			freeFeatMovedRepo(ctx, t, world.World, repoId)
 		}
 
-		// the plan comes back: api appends nothing until the NAS hands the log over
+		// the plan comes back: api appends nothing until the NAS hands the log over, and goes on telling both devices until
+		// then that the storage is their own (owner decision 1647)
 		resumeFeatPlan(ctx, t, networkId, settings.PlanDuration)
-		restart(sidecar.StorageModeHosted)
+		restart(sidecar.StorageModeNetwork)
 		write("Go on before the store moves up again")
 		if tip := world.HostedTip(ctx, t); tip != stopped {
 			t.Fatalf("api's log went on from %d to %d before the store came back", stopped, tip)
