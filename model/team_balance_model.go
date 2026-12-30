@@ -423,11 +423,8 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 			}
 			// the base revenue of the paid period before, pro-rated to this one, for provider
 			// subsidy accounting as Pro's monthly grant carries its renewal's
-			subsidyNetRevenue := NanoCents(0)
-			if paidDuration := renewal.endTime.Sub(renewal.startTime); 0 < paidDuration {
-				subsidyNetRevenue = NanoCents(float64(periodEnd.Sub(periodStart)) / float64(paidDuration) * float64(renewal.revenue))
-			}
-			grant, err := AddTeamGrantInTx(ctx, tx, renewal.networkId, periodStart, periodEnd, max(0, subsidyNetRevenue))
+			subsidyNetRevenue := prorateNetRevenue(renewal.revenue, periodEnd.Sub(periodStart), renewal.endTime.Sub(renewal.startTime))
+			grant, err := AddTeamGrantInTx(ctx, tx, renewal.networkId, periodStart, periodEnd, subsidyNetRevenue)
 			if err != nil {
 				glog.Errorf("[quota][team]%s period from %s not written: %s\n", renewal.networkId, periodStart.Format(time.RFC3339), err)
 				continue

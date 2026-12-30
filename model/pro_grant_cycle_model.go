@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -198,19 +199,34 @@ func NextProCycle(periods []ProPaidPeriod, head time.Time, now time.Time) (cycle
 // its revenue once between them. A network paying in two markets at once
 // carries both.
 func proCycleSubsidyNetRevenue(periods []ProPaidPeriod, cycle ProCycle) NanoCents {
-	subsidyNetRevenue := 0.0
+	subsidyNetRevenue := NanoCents(0)
 	for _, period := range periods {
-		duration := period.EndTime.Sub(period.StartTime)
-		if period.NetRevenue <= 0 || duration <= 0 {
-			continue
+		start, end := server.MaxTime(period.StartTime, cycle.StartTime), server.MinTime(period.EndTime, cycle.EndTime)
+		if start.Before(end) {
+			subsidyNetRevenue += paidPeriodRevenue(period.NetRevenue, period.StartTime, period.EndTime, start, end)
 		}
-		overlap := server.MinTime(period.EndTime, cycle.EndTime).Sub(server.MaxTime(period.StartTime, cycle.StartTime))
-		if overlap <= 0 {
-			continue
-		}
-		subsidyNetRevenue += float64(period.NetRevenue) * float64(overlap) / float64(duration)
 	}
-	return NanoCents(subsidyNetRevenue)
+	return subsidyNetRevenue
+}
+
+// The part of a paid period's revenue that [start, end), inside the period,
+// carries: the revenue up to end less the revenue up to start, each rounded
+// down. So the whole period carries its revenue to the last nano cent, and
+// parts that follow one another add up to it, whatever the amount.
+func paidPeriodRevenue(netRevenue NanoCents, periodStart time.Time, periodEnd time.Time, start time.Time, end time.Time) NanoCents {
+	period := periodEnd.Sub(periodStart)
+	return prorateNetRevenue(netRevenue, end.Sub(periodStart), period) - prorateNetRevenue(netRevenue, start.Sub(periodStart), period)
+}
+
+// netRevenue times part over whole, rounded down, and nothing where nothing was
+// paid. In whole numbers: the product has more digits than a float64 holds, and
+// a period divided by itself there came out a nano cent short of its revenue.
+func prorateNetRevenue(netRevenue NanoCents, part time.Duration, whole time.Duration) NanoCents {
+	if netRevenue <= 0 || part <= 0 || whole <= 0 {
+		return 0
+	}
+	product := new(big.Int).Mul(big.NewInt(netRevenue), big.NewInt(int64(part)))
+	return product.Quo(product, big.NewInt(int64(whole))).Int64()
 }
 
 // A supporter renewal row as the cycles read it.
