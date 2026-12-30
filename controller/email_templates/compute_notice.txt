@@ -44,7 +44,7 @@ Stripe will retry the payment if the invoice is still open.
 Sign in on the web to review pay as you go.
 {{- else if .IsLow}}
 {{.Network}} has {{.BalanceText}} of compute credit left, under a day of
-its recent use or its threshold.
+its recent use or under $1.
 {{- else if .IsGrace}}
 {{.Network}} has run out of compute credit ({{.BalanceText}}). New remote
 inference and web searches are refused until credit is added; running

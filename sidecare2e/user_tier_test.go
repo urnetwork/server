@@ -226,11 +226,11 @@ func TestE2eUserTier16(t *testing.T) {
 			runPayMockTopupWorker(ctx, world.computeLedgerStripeFixture, outcome)
 		}
 		// All of it is spent within a day, so a balance below what is spent holds
-		// less than a day of it and reads low, as one below $5 does.
+		// less than a day of it and reads low, as one below $1 does.
 		requireSpent := func(blocks int64) {
 			t.Helper()
 			balance, state := tierMiniGrant+blocks*tierBlock-spent, sidecar.ComputeAccountStateActive
-			if balance < spent || balance < tierBlock {
+			if balance < spent || balance < computeLedgerCredit {
 				state = sidecar.ComputeAccountStateLow
 			}
 			runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
@@ -248,6 +248,11 @@ func TestE2eUserTier16(t *testing.T) {
 				amount = tierCent
 			}
 			spend(amount)
+			if block == 1 {
+				// A cent under $5 the account is still active. The block comes all the
+				// same, since pay as you go doesn't wait for the account to read low.
+				requireSpent(0)
+			}
 			if block == 1 && world.qualification.chaos {
 				// The processor drops the block's meter event after the block is
 				// committed. The next pass sends that same event, not a second block.
@@ -1951,8 +1956,8 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 			t.Fatalf("storage came to %d nano-USD with %d drawn from the reserve and %d absorbed", amount, reserve.DrawnNanoUsd, absorbed)
 		}
 
-		// 7. acme adds credit, well past the $5 under which an account counts as low (DESIGN-COMPUTE §9.9). The next hour sets
-		// aside what the settings that stayed need, and gives the rest back.
+		// 7. acme adds credit, well past the $1 under which an account counts as low (DESIGN-COMPUTE §9.9), also after
+		// what is set aside. The next hour sets aside what the settings that stayed need, and gives the rest back.
 		const topUp = 20 * computeLedgerCredit
 		world.tierTopUp(ctx, networkId, "tier-25-after", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
