@@ -31,6 +31,8 @@ const (
 	userBot3AskNext   = "Go on with the release date."
 	userBot3AskAgain  = "Write to the tester once more."
 	userBot3TalkWakes = 2
+	// how the Harness opens a message that the agent's person wrote to its inbox
+	userBot3PersonWrote = "Your person wrote to your inbox by hand"
 	// what an agent's status says once its messages wait
 	userBot3LimitedActivity = "Messages wait for you: too many messages from one sender this hour"
 )
@@ -109,8 +111,9 @@ func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) e
 	defer self.stateLock.Unlock()
 	self.heard = append(self.heard, fresh...)
 	for _, text := range fresh {
-		if strings.Contains(text, userBot3AskNext) || strings.Contains(text, userBot3AskAgain) {
-			// each prompt of the person's plans before its first write
+		if strings.Contains(text, userBot3AskNext) || strings.Contains(text, userBot3AskAgain) || strings.Contains(text, userBot3PersonWrote) {
+			// each prompt of the person's plans before its first write, and so does the turn that their message to its inbox
+			// starts, which has a prompt's plan (owner decision 1477, DESIGN-COMPUTE 20.7, 33.6)
 			self.planned = false
 		}
 		if self.peer != "" && strings.Contains(text, userBot3Ask) {
@@ -164,7 +167,7 @@ func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) e
 }
 
 // A child's answer that comes between a talker's plan and its send, or beside the next message, costs no message its
-// reply: each gets one, wherever the same words came in before.
+// reply: each gets one, wherever the same words came in before. A message of the person's own is planned for anew.
 func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 	const childAnswer = `Child answer {"name":"tour-timekeeper","message":"Asked."}`
 	message := func(thread string) string {
@@ -210,7 +213,14 @@ func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 	hears(sidecar.InferRoleTool, "talk-2", "Sent, message 4 of thread aa02")
 	hears(sidecar.InferRoleUser, "", childAnswer)
 	expect("", "Nothing new.")
-	if talker.sentCount() != 2 || talker.Remaining() != 0 {
+	// the turn that the person's own message starts has a plan of its own
+	hears(sidecar.InferRoleUser, "", userBot3PersonWrote+", from a device of theirs.\n\nthread aa03, message 1, from me (person), to tour-planner")
+	expect("talk-plan-3", "Agree the release date")
+	hears(sidecar.InferRoleTool, "talk-plan-3", "Work plan updated.")
+	expect("talk-3", "aa03")
+	hears(sidecar.InferRoleTool, "talk-3", "Sent, message 2 of thread aa03")
+	expect("", "Asked.")
+	if talker.sentCount() != 3 || talker.Remaining() != 0 {
 		t.Fatalf("the talker sent %d and left %d turns", talker.sentCount(), talker.Remaining())
 	}
 }

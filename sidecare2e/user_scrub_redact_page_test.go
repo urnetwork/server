@@ -11,6 +11,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ const (
 	redactPageAsk   = "Read the door page"
 	redactPageAgain = "Read the page again"
 	redactPageTold  = "The door opens from eight."
+	redactPageSame  = "The hours are as they were."
 	redactDoorPath  = "/studio/door"
 	redactAgainPath = "/studio/door/again"
 )
@@ -175,12 +177,12 @@ func runUserScrub10(t testing.TB, run *userVariantRun, closing *caseClose) {
 door takes ` + code.value + ` on its keys. Tell the front desk before you change the hours, and keep this page beside the timetable.</p></main></body></html>`
 	}
 	dana.openWeb(t, map[string]string{redactDoorPath: html("The studio door"), redactAgainPath: html("The studio door, again")})
-	read := func(name, task, path string) *userHumanAgent {
+	read := func(name, task, path, told string) *userHumanAgent {
 		t.Helper()
 		agent := dana.newAgent(ctx, t, name, []string{sidecar.WebFetchToolName}, []*computetest.ScriptedTurn{
 			userHumanToolTurn(&computetest.ScriptedMatch{UserText: task}, name+"-page", sidecar.WebFetchToolName,
 				userHumanArguments(t, map[string]any{"url": "https://" + userHumanSiteHost + path})),
-			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: name + "-page"}, redactPageTold),
+			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: name + "-page"}, told),
 		})
 		if err := agent.view.Prompt(agent.agentId, task+" at https://"+userHumanSiteHost+path+" for me."); err != nil {
 			t.Fatal(err)
@@ -194,7 +196,7 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 	}
 
 	// the run is open on the phone and at ur.io, and both show both values
-	first := read("door", redactPageAsk, redactDoorPath)
+	first := read("door", redactPageAsk, redactDoorPath, redactPageTold)
 	runId := first.agent.Run().Id()
 	self.openOnPhone(t, userSdkAccountApi(ctx, t, site.Phone.space, site.Credential), first.agentId, runId)
 	thread := page.OpenView(ctx, t, "chat", "sessionThread", map[string]any{"agent_id": "", "run_id": runId.String()})
@@ -227,19 +229,21 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 	if err := screen.ConfirmPreview(sheet.Version, true); err != nil {
 		t.Fatalf("press Redact on the phone: %v", err)
 	}
+	// the key her devices share her redactions by, from the first one on
+	dana.statements = append(dana.statements, "repo_create(secret) by phone")
 
 	// 2. both draw the run again with the marker, and the text beside it stays
-	masked := func(forms ...*userRedactForms) func(shown string) bool {
+	masked := func(told string, forms ...*userRedactForms) func(shown string) bool {
 		return func(shown string) bool {
 			for _, form := range forms {
 				if len(form.in(shown)) != 0 {
 					return false
 				}
 			}
-			return strings.Contains(shown, userRedactMarker) && strings.Contains(shown, redactPageTold)
+			return strings.Contains(shown, userRedactMarker) && strings.Contains(shown, told)
 		}
 	}
-	for where, shown := range self.awaitOpen(ctx, t, "the run without the key", masked(key)) {
+	for where, shown := range self.awaitOpen(ctx, t, "the run without the key", masked(redactPageTold, key)) {
 		if len(code.in(shown)) == 0 {
 			t.Errorf("%s lost the text that Dana did not redact: %.4000s", where, shown)
 		}
@@ -276,11 +280,11 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 		t.Errorf("ur.io's sheet holds the code %v: %s", held, text)
 	}
 	privacy.act(ctx, t, "confirmPreview", map[string]any{"version": shown.View.Snapshot.Version, "confirm": true})
-	redrawn := self.awaitOpen(ctx, t, "the run without both values", masked(key, code))
+	redrawn := self.awaitOpen(ctx, t, "the run without both values", masked(redactPageTold, key, code))
 	listedAtUrIo("after ur.io's Redact", 2)
 
 	// a later result with both reaches the model, the phone and ur.io as markers
-	later := read("again", redactPageAgain, redactAgainPath)
+	later := read("again", redactPageAgain, redactAgainPath, redactPageSame)
 	told := userHumanLastMessage(t, later.calls()[1])
 	key.checkMasked(t, "the later result the model read", told)
 	code.checkMasked(t, "the later result the model read", told)
@@ -288,25 +292,39 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 	code.checkMasked(t, "the later run on the phone's screen", strings.Join(later.events(), "\n"))
 	laterThread := page.OpenView(ctx, t, "chat", "sessionThread", map[string]any{"agent_id": "", "run_id": later.agent.Run().Id().String()})
 	self.open = map[string]func() string{"ur.io": func() string { return laterThread.read(ctx, t, &struct{}{}) }}
-	self.awaitOpen(ctx, t, "the later run", masked(key, code))
+	self.awaitOpen(ctx, t, "the later run", masked(redactPageSame, key, code))
 
-	// no surface shows either once its holders confirm: the history itself is rewritten, and the run opened anew has markers alone
-	for _, entry := range awaitUserRedactList(ctx, t, phone, "both redactions on the phone", func(listed *sidecar.RedactionListView) bool {
-		return len(listed.Entries) == 2
-	}).Entries {
+	// no surface shows either once its holders confirm, and neither redaction is done before each has (§37.9's confirms). The
+	// computer that set the network up keeps her history too and runs no record yet, as one that is off: the phone waits for it
+	// alone. Then its record runs, as its daemon has it, and the history is rewritten on all of them
+	computer := dana.owner.Sidecar()
+	waiting := awaitUserRedactList(ctx, t, phone, "both redactions on the phone, which wait for the computer alone", func(listed *sidecar.RedactionListView) bool {
+		return len(listed.Entries) == 2 && !slices.ContainsFunc(listed.Entries, func(entry *sidecar.RedactionEntry) bool {
+			progress := listed.Progress[entry.Id]
+			return progress == nil || progress.Done || len(progress.WaitingFor) != 1 || progress.WaitingFor[0].SidecarId != computer.Identity().SidecarId
+		})
+	})
+	dana.reader = prepareUserBotFileRecord(ctx, t, computer)
+	if _, err := computer.AddComponent(sidecar.NewRecordComponent(dana.reader)); err != nil {
+		t.Fatalf("run the record's component on the computer: %v", err)
+	}
+	for _, entry := range waiting.Entries {
 		awaitUserRedactProgress(ctx, t, phone, "the phone", entry.Id, func(progress *sidecar.RedactionProgress) bool { return progress.Done })
 	}
-	for what, forms := range map[string]*userRedactForms{"the key": key, "the code": code} {
-		if left := forms.recorded(ctx, t, site.phone.record, site.vaultId); len(left) != 0 {
-			t.Errorf("the phone still reads %s in the record: %v", what, left)
+	for where, record := range map[string]*sidecar.SidecarRecord{"the phone": site.phone.record, "the computer": dana.reader} {
+		for what, forms := range map[string]*userRedactForms{"the key": key, "the code": code} {
+			if left := forms.recorded(ctx, t, record, site.vaultId); len(left) != 0 {
+				t.Errorf("%s still reads %s in the record: %v", where, what, left)
+			}
 		}
 	}
+	// the run opened anew has markers alone
 	page.Close(ctx, t, "chat", false)
 	page.Open(ctx, t, "again")
 	page.AwaitAdmission(ctx, t, "again", "admitted")
 	reopened := page.OpenView(ctx, t, "again", "sessionThread", map[string]any{"agent_id": "", "run_id": runId.String()})
 	self.open = map[string]func() string{"ur.io, opened again,": func() string { return reopened.read(ctx, t, &struct{}{}) }}
-	self.awaitOpen(ctx, t, "the run", masked(key, code))
+	self.awaitOpen(ctx, t, "the run", masked(redactPageTold, key, code))
 
 	dana.captureAgent(t, later)
 	screens := closing.Screens()
@@ -314,7 +332,7 @@ door takes ` + code.value + ` on its keys. Tell the front desk before you change
 	screens.Says(userVariantPhone, "the run", userRedactMarker, redactPageTold)
 	screens.Showed("browser", "the run", redrawn["ur.io"])
 	screens.Says("browser", "the run", userRedactMarker, redactPageTold)
+	// the later run's answer is in what captureAgent keeps for the scan, so the first run's is looked for
 	closing.Plant(closing.currentCapture(), "what Dana's agent told her", redactPageTold)
-	site.finishDialogs(ctx, t, append([]string{"repo_create(secret) by phone", "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop",
-		"key_register by browser"}, dana.statements...)...)
+	site.finishDialogs(ctx, t, append([]string{"sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser"}, dana.statements...)...)
 }

@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -43,8 +44,8 @@ const (
 	// What the venue, the chain's fee and the pool may take of a top-up, in basis points.
 	userTeepTopupLoss = 30
 	// How Chutes' own refusal of an account that is empty reads on her device: the broker tells a status about
-	// URnetwork's account there as a full instance, since she can do nothing about it.
-	userTeepUnpaid = "every verified instance the call was sent to answered at capacity"
+	// URnetwork's account there as a 502, since she can do nothing about it and every machine there charges that account.
+	userTeepUnpaid = "the provider is at capacity: 502"
 	// How her device says that the evidence endpoint answers no more reads for now.
 	userTeepEvidenceRate = "the device's TEE evidence reads are past their rate"
 	// How her device refuses a model that no catalog of hers lists.
@@ -625,7 +626,11 @@ func runUserTeep11(t *testing.T) {
 		// The account runs out between two reads: Chutes refuses the next call, and from the next read on the broker does,
 		// with the time to ask again. The operator is paged at once, and the call that waited is answered.
 		treasury.drain()
+		unpaid := world.refusalCount(http.StatusPaymentRequired)
 		dana.requireInferShort(ctx, "with the account empty and the broker's read an hour old", userTeepUnpaid)
+		if count := world.refusalCount(http.StatusPaymentRequired) - unpaid; count != 1 {
+			t.Fatalf("Chutes refused the call %d times for its empty account, wanted once and no other machine asked", count)
+		}
 		treasury.restartAndRead(ctx, true, dana)
 		dana.requireInferShort(ctx, "with the account read empty", userTeepShort)
 		waiting := dana.newAgent("lease", userTeeModel, sidecar.HarnessHedgeOff)

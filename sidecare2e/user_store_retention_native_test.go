@@ -712,8 +712,9 @@ func dropUserStore4OnNas(ctx context.Context, t testing.TB, world *userVariantWo
 		}
 	}
 
-	// the terminal, the app and an agent preview the same, and none of them drops anything
-	target, line := repoId.String()+":archive", fmt.Sprintf("%s: %d older version(s) dropped, its head stays", userStore4PlanPath, len(plans))
+	// the terminal, the app and an agent preview the same, and none of them drops anything; to the terminal the one that
+	// stands is no older version
+	target, line := repoId.String()+":archive", fmt.Sprintf("%s: %d older version(s) dropped, its head stays", userStore4PlanPath, len(plans)-1)
 	back := func() { world.awaitStoreAgain(ctx, t, repoId, laptop) }
 	userRecoveryWait(ctx, t, "the laptop's preview of the folder", func() (bool, error) {
 		world.Nas.ReopenAfterClockStep(ctx, t, back)

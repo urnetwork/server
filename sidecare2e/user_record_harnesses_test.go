@@ -197,6 +197,8 @@ type rec6Window struct {
 	calls     []string
 	// What it told once it was open.
 	opened *rec6Reply
+	// Whether its run was open before its device could know a vault, nil where the device had one before the session.
+	beforeVault func(run *inst1Run) bool
 
 	command    *exec.Cmd
 	input      io.WriteCloser
@@ -415,12 +417,16 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 			}
 			return nil
 		}
-		if !slices.Equal(found.Covered, []string{window.harness.name}) || !slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks) ||
-			!slices.Equal(slices.Sorted(slices.Values(found.Gaps)), gaps) {
-			return fmt.Errorf("the phone reads the coverage of %+v, not the gaps %v", found, gaps)
+		expected := gaps
+		if window.beforeVault != nil && (window.beforeVault(found) || slices.Contains(found.Gaps, sidecar.RecordCoverageGapNoVault)) {
+			expected = slices.Sorted(slices.Values(append(slices.Clone(gaps), sidecar.RecordCoverageGapNoVault)))
 		}
-		if taints && !tainted || !taints && len(gaps) == 0 && tainted {
-			return fmt.Errorf("the run is tainted %t with the gaps %v and the context %q", tainted, gaps, window.opened.Printed)
+		if !slices.Equal(found.Covered, []string{window.harness.name}) || !slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks) ||
+			!slices.Equal(slices.Sorted(slices.Values(found.Gaps)), expected) {
+			return fmt.Errorf("the phone reads the coverage of %+v, not the gaps %v", found, expected)
+		}
+		if taints && !tainted || !taints && len(expected) == 0 && tainted {
+			return fmt.Errorf("the run is tainted %t with the gaps %v and the context %q", tainted, expected, window.opened.Printed)
 		}
 		return nil
 	}); err != nil {

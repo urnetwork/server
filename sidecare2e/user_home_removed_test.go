@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,19 +39,65 @@ func awaitHome13SignedOut(ctx context.Context, t testing.TB, native *userVariant
 	})
 }
 
-// Exports the storage on the device to disk, where all of it is by now if again is set.
-func exportHome13(ctx context.Context, t testing.TB, native *userVariantNative, disk string, again bool) {
+// The exports of the storage on native, a device that is out of the network, onto one disk.
+type home13Exports struct {
+	world  *userVariantWorld
+	native *userVariantNative
+	disk   string
+	// the notes, and their newest version on the device
+	notesId     sidecar.Id
+	headVersion uint64
+}
+
+// Reads the notes' version in app, while the device still serves them. Nobody can write there once it is out.
+func newHome13Exports(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative, app *sdk.Sidecar, notes *home3Store, disk string) *home13Exports {
 	t.Helper()
-	words, err := native.run(ctx, "storage", "export", disk)
-	if err != nil || strings.Contains(words, "already there") != again {
-		t.Fatalf("the %s's export, made before: %t: %v\n%s", native.Name, again, err, words)
+	notesId := sidecar.Id(notes.repoId.Bytes())
+	history, err := app.Core().EvsClient().Repo(notesId).History(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true})
+	if err != nil {
+		t.Fatalf("read the notes' version at the %s: %v", native.Name, err)
+	}
+	return &home13Exports{world: world, native: native, disk: disk, notesId: notesId, headVersion: history.HeadVersion}
+}
+
+// Exports the storage once more, and requires that all of it is still there. Only an export that stopped is gone on with: after a
+// finished one the next is a whole one in a directory of its own, and what was on the disk stays as it is (DESIGN 11.13.1).
+func (self *home13Exports) add(ctx context.Context, t testing.TB) {
+	t.Helper()
+	before := userDecFiles(t, self.disk)
+	words, err := self.native.run(ctx, "storage", "export", self.disk)
+	if err != nil || !strings.Contains(words, "exported ") || strings.Contains(words, "didn't give") {
+		t.Fatalf("the %s's export: %v\n%s", self.native.Name, err, words)
+	}
+	after, added := userDecFiles(t, self.disk), map[string]map[string][]byte{}
+	for name, content := range before {
+		if kept, ok := after[name]; !ok || !bytes.Equal(kept, content) {
+			t.Fatalf("the %s's next export changed or removed %s of an earlier one\n%s", self.native.Name, name, words)
+		}
+	}
+	for name, content := range after {
+		if _, ok := before[name]; ok {
+			continue
+		}
+		directory, _, _ := strings.Cut(name, "/")
+		if added[directory] == nil {
+			added[directory] = map[string][]byte{}
+		}
+		added[directory][name] = content
+	}
+	if len(added) != 1 {
+		t.Fatalf("the %s's export wrote into %d directories, not one of its own\n%s", self.native.Name, len(added), words)
+	}
+	for directory, files := range added {
+		requireUserHome6Whole(t, self.disk, directory, self.world.NetworkId(), self.notesId, self.headVersion, files)
 	}
 }
 
 // Signs the device out at its terminal. The question says whose word the removal is, by says, what goes, who else used it and how
-// to save it first, and a no leaves all of it: the export is made again from what is there.
-func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, native *userVariantNative, disk string, says ...string) {
+// to save it first, and a no leaves all of it: one more export has everything.
+func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, exports *home13Exports, says ...string) {
 	t.Helper()
+	native := exports.native
 	const question = "delete the storage on this device for good? [y/N] "
 	leaving := native.Terminal(ctx, t, "logout")
 	asked := leaving.Await(question)
@@ -62,7 +109,7 @@ func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, nativ
 		t.Fatalf("a no to the sign-out of the %s says %q", native.Name, words)
 	}
 	awaitHome13SignedOut(ctx, t, native)
-	exportHome13(ctx, t, native, disk, true)
+	exports.add(ctx, t)
 
 	leaving = native.Terminal(ctx, t, "logout")
 	leaving.Await(question)
@@ -75,8 +122,9 @@ func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, nativ
 }
 
 // Signs the device in once more, which is a new device with a storage of its own by then, and joins it to the storage that holder
-// has. Answers its app.
-func returnsHome13(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative, holder *userSdkPhone) *sdk.Sidecar {
+// has. Its desktop app finds the new device; what is in the storage its person reads there with ur, since the app over a daemon has
+// no files of its own (sdk's GetEvs is nil there).
+func returnsHome13(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative, holder *userSdkPhone) {
 	t.Helper()
 	before := native.Binding.SidecarId
 	native.Binding = enrollUserStartSelectionNetwork(ctx, t, native.s5NativeUr, world.World, &WorldNetwork{T3Network: world.Network}, "Bearer "+world.Credential)
@@ -108,7 +156,7 @@ func returnsHome13(ctx context.Context, t testing.TB, world *userVariantWorld, n
 	joining.Answer("yes")
 	joining.Finish()
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-	return openHomeDesktop(ctx, t, native)
+	openHomeDesktop(ctx, t, native)
 }
 
 // HOME-13. Sam removes her NAS on her phone's list of devices, and it is the one device with the network's storage. Then the phone
@@ -145,6 +193,8 @@ func TestE2eUserHome13(t *testing.T) {
 			t.Fatalf("the phone keeps its notes in %+v, not at the NAS", held)
 		}
 		desktop := openHomeDesktop(ctx, t, nas)
+		disk := t.TempDir()
+		exports := newHome13Exports(ctx, t, world, nas, phone.app, notes, disk)
 		expectHome4Away(t, closing, "NAS", nas.Binding.ClientId)
 		expectHome4Away(t, closing, "phone", phoneIdentity.ClientId)
 		removeUserHomeDevice(ctx, t, phone.app, oldId)
@@ -156,7 +206,6 @@ func TestE2eUserHome13(t *testing.T) {
 		// 2. Storage in the NAS's app, for her sign-in: the export, and nothing else of the network.
 		account, signOut := openUserSdkAccountApi(ctx, t, world.Space, world.Credential)
 		defer signOut()
-		disk := t.TempDir()
 		var page *sdk.SidecarStorageViewController
 		var shown *sdk.SidecarStorageSnapshot
 		defer func() {
@@ -205,9 +254,9 @@ func TestE2eUserHome13(t *testing.T) {
 		saveFeatNote(ctx, t, laptop.app, notes, third)
 
 		// 4. The NAS goes on having its storage until her yes, and comes in as a new device.
-		signsHome13Out(ctx, t, closing, nas, disk, "This device was removed from your network and still has the storage it kept", phoneIdentity.SidecarId.String())
-		again := returnsHome13(ctx, t, world, nas, laptop)
-		notes.awaitOpen(ctx, t, again, "note.txt", third)
+		signsHome13Out(ctx, t, closing, exports, "This device was removed from your network and still has the storage it kept", phoneIdentity.SidecarId.String())
+		returnsHome13(ctx, t, world, nas, laptop)
+		notes.awaitRead(ctx, t, nas, "note.txt", third)
 
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
@@ -216,10 +265,10 @@ func TestE2eUserHome13(t *testing.T) {
 		core := laptop.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "sidecar_revoke by phone",
-				"authority_proposal by a recovery code",
+			statements: slices.Concat([]string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "sidecar_revoke by phone",
+				"authority_proposal by a recovery code"},
 				// the phone, at the restore's end: the NAS was out already
-				"sidecar_revoke by new laptop", "sidecar_admit by new laptop"},
+				exportRestoreRemovals(t, laptop, "new laptop", phoneIdentity.SidecarId), []string{"sidecar_admit by new laptop"}),
 			deviceNames: map[sidecar.Id]string{oldId: "nas", phoneIdentity.SidecarId: "phone", core.Identity().SidecarId: "new laptop", nas.Binding.SidecarId: "nas again"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "new laptop", byteCount: len(third)},
@@ -399,6 +448,8 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 		await("the full copy on the computer", func() bool { return row != nil && row.StateId == sidecar.StorageCopyCurrent })
 
 		// 2. The NAS dies, and the copy takes its place.
+		disk := t.TempDir()
+		exports := newHome13Exports(ctx, t, world, nas, phone.app, notes, disk)
 		expectHome4Away(t, closing, "NAS", nas.Binding.ClientId)
 		nas.Stop()
 		await("the copy to be offered in the NAS's place", func() bool { return row != nil && row.ActionId == sdk.SidecarStorageCopyActionTakeOver })
@@ -427,8 +478,7 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 		// 3. The NAS runs again: refused, and everything still there.
 		nas.Start(ctx, t)
 		awaitHome13SignedOut(ctx, t, nas)
-		disk := t.TempDir()
-		exportHome13(ctx, t, nas, disk, false)
+		exports.add(ctx, t)
 		refusedHome13(ctx, t, world, nas)
 		if run.Chaos {
 			// what our servers said is asked for again after a restart
@@ -439,7 +489,7 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 			run.AddFaults(1)
 		}
 		awaitHome13SignedOut(ctx, t, nas)
-		exportHome13(ctx, t, nas, disk, true)
+		exports.add(ctx, t)
 
 		// 4. The computer is off, and she takes it for lost. The export restores nothing before her word on that computer, which she
 		// still has: it and the phone are signed in as before, and the storage goes on there.
@@ -455,10 +505,10 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 		notes.awaitOpen(ctx, t, computer.app, "note.txt", third)
 
 		// 5. Her yes, and a new device.
-		signsHome13Out(ctx, t, closing, nas, disk, "URnetwork says that this device was removed from your network. Its own records don't say so.",
+		signsHome13Out(ctx, t, closing, exports, "URnetwork says that this device was removed from your network. Its own records don't say so.",
 			phone.app.Core().Identity().SidecarId.String(), computerId.String())
-		again := returnsHome13(ctx, t, world, nas, computer)
-		notes.awaitOpen(ctx, t, again, "note.txt", third)
+		returnsHome13(ctx, t, world, nas, computer)
+		notes.awaitRead(ctx, t, nas, "note.txt", third)
 
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)

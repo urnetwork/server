@@ -323,6 +323,9 @@ var (
 	// A config head the daemon keeps for a restart, <version>-<chain> (evs_config_head_kept.go). The next base's takes the
 	// oldest one's place, which only a daemon may remove and only for that (userOffHeadReplaced).
 	userOffKeptHead = regexp.MustCompile(`/net/[0-9a-f-]+/evs/config-heads/[0-9]{20}-[0-9a-f]{16}$`)
+	// Where a daemon's own crash would be told, which stands empty while it runs (DESIGN.md 5.9's log/; userOffNoCrash). The
+	// crashes of the daemons before it, ur-crash.txt.1 and on, stay.
+	userOffCrashFile = regexp.MustCompile(`/log/ur-crash\.txt$`)
 )
 
 // A look at <state>, and what tells afterwards which program changed it.
@@ -370,14 +373,14 @@ func (self *userOffStateLook) appended(on *userOffComputer, name string) bool {
 // network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
 // bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
 // a file a daemon removed, but for userOffDaemonDrops, a kept config head that newer ones replaced in after, the files
-// of <state> now, and what after holds in another file.
+// of <state> now, what after holds in another file, and the crash file of a daemon that had no crash.
 func (self *userOffStateLook) daemonsWrote(t testing.TB, on *userOffComputer, after map[string]string) *regexp.Regexp {
 	t.Helper()
 	written, dropped, logged := []string{}, []string{}, userOffLogged(t, on)
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
 			written = append(written, regexp.QuoteMeta(name))
-			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after, logged)) {
+			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after, logged) || userOffNoCrash(write.Path, self.files)) {
 				dropped = append(dropped, regexp.QuoteMeta(name))
 			}
 		}
@@ -399,6 +402,14 @@ func userOffHeadReplaced(name string, files map[string]string) bool {
 		}
 	}
 	return sidecar.DefaultEvsConfigHeadSettings().KeptHeadCount <= newer
+}
+
+// Whether name, a path in a computer's <state>, is a daemon's crash file with nothing in it in files, which it takes away as
+// it ends in order. One that tells of a crash stays for Dana, so its removal is a fault.
+func userOffNoCrash(name string, files map[string]string) bool {
+	// the mode, the size and the digest (computer.Files)
+	fields := strings.Fields(files[name])
+	return userOffCrashFile.MatchString(name) && len(fields) == 3 && fields[1] == "0"
 }
 
 // Whether name, a path in a computer's <state>, is a file whose content a daemon has moved into another one of after: a

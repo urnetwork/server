@@ -120,7 +120,7 @@ func TestE2eUserWasm1(t *testing.T) {
 	settings.TerminalTimeout = settings.CaseTimeout
 	runUserWebWorld(t, newUserVariantRun(t, "WASM-1", userVariantHosted), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		note := world.privacy.Canary("visitor-note")
-		folder := world.pushUserGoApp(ctx, t, git, userWasm1Name, userWasm1Source)
+		_, folder := world.pushUserGoApp(ctx, t, git, userWasm1Name, userWasm1Source)
 
 		terminal := world.Laptop.Terminal(ctx, t, "go", "run", folder)
 		site := world.runUserWasm1(ctx, t, terminal)
@@ -184,8 +184,8 @@ func requireUserGoCompiler(t *testing.T) string {
 }
 
 // Dana makes a repository on her laptop, writes the Go app name into a folder of its clone and pushes it. Answers the
-// folder.
-func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git string, name string, source string) string {
+// repository, for clones on her other computers, and the folder.
+func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git string, name string, source string) (*userStore1Journey, string) {
 	t.Helper()
 	made := &sidecar.GitRepositoryView{}
 	output, err := self.Laptop.run(ctx, "repo", "create", "Go apps", "--json")
@@ -216,7 +216,7 @@ func (self *userWeb1World) pushUserGoApp(ctx context.Context, t testing.TB, git 
 	clone.run(ctx, t, "add", "--", name)
 	clone.run(ctx, t, "commit", "--quiet", "-m", "A note for whoever comes")
 	clone.run(ctx, t, "push", "--quiet", "origin", "HEAD:refs/heads/main")
-	return folder
+	return journey, folder
 }
 
 // Dana answers what `ur go run` asks: that the file may run, that it may use its folder, and who may open its address,
@@ -316,6 +316,15 @@ func (self *userWeb1World) keepUserWasm1On(ctx context.Context, t testing.TB, si
 // it, let it into its repo, and it joined by that key. The close knows it by its computer's name from here on.
 func (self *userWeb1World) userGoAppJoined(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
+	self.userGoAppJoinedAs(ctx, t, native, userGoAppOn(native))
+	joined := len(self.closing.statements) - 1
+	self.closing.statements = slices.Insert(self.closing.statements, joined, "delegation by "+native.Name, "repo_grant by "+native.Name)
+}
+
+// The same for a Go app that native starts once more, by the key and with the repo that it has already: a new sidecar, which
+// the close knows as name.
+func (self *userWeb1World) userGoAppJoinedAs(ctx context.Context, t testing.TB, native *userVariantNative, name string) {
+	t.Helper()
 	phone := self.Phone.app.Core()
 	client := phone.ConfigFollower().Client()
 	if err := client.CatchUp(ctx); err != nil {
@@ -331,15 +340,21 @@ func (self *userWeb1World) userGoAppJoined(ctx context.Context, t testing.TB, na
 	if len(joined) != 1 {
 		t.Fatalf("the Go app on the %s joined as %v", native.Name, joined)
 	}
-	self.closing.deviceNames[joined[0]] = userGoAppOn(native)
-	self.closing.statements = append(self.closing.statements, "delegation by "+native.Name, "repo_grant by "+native.Name, "sidecar_admit by "+caseDelegationSigner)
+	self.closing.deviceNames[joined[0]] = name
+	self.closing.statements = append(self.closing.statements, "sidecar_admit by "+caseDelegationSigner)
 }
 
 // The end of the Go app on native ends its sidecar too, which says so itself. A device that had begun to talk to it hears
 // no more of it.
 func (self *userWeb1World) userGoAppLeft(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
-	client, name := self.Phone.app.Core().ConfigFollower().Client(), userGoAppOn(native)
+	self.userGoAppLeftAs(ctx, t, native, userGoAppOn(native))
+}
+
+// The same for the Go app that the close knows as name.
+func (self *userWeb1World) userGoAppLeftAs(ctx context.Context, t testing.TB, native *userVariantNative, name string) {
+	t.Helper()
+	client := self.Phone.app.Core().ConfigFollower().Client()
 	sidecarId := sidecar.Id{}
 	if err := s5Wait(ctx, func() error {
 		if err := client.CatchUp(ctx); err != nil {

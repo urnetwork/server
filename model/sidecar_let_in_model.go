@@ -6,16 +6,22 @@ package model
 // (network_member_act_model.go) and a signed removal (network_client_remove_signed.go). What is here is what the network's
 // own devices signed (sidecar's identity_let_in_api.go and let_in_verify.go), through POST /sidecar/let-in:
 //
-//	first    the first Owner's device to say that it began the network, before any other stood here. Nobody after it
+//	first    the first Owner's device to say that it began the network, before any other stood here. Nobody after it. Whoever has
+//	         an auth key can say so too, so api's own rows must show it of a device that came by one: no other device signed up
+//	         before it, not even one that is gone, and its key was for one use within minutes, as `ur login` makes it
+//	         (sidecarBeganByLoginKeyInTx). Any other that came by an auth key only comes to stand here as device or log
 //	device   one that a device which stands here let in by a signed statement: a device of the same person, or of an Owner,
 //	         Admin or IT admin, and for an Owner's or Admin's device only one of theirs, as in the log
 //	waited   one that no device here let in, for a person who lost all of theirs or came back by recovery words: it signed up
-//	         SidecarLetInSettings.WaitAge ago, and the person has had no other that stands here for as long. Whoever has a
-//	         stolen sign-in could wait for it too, but only after ending the person's own devices, which the person sees
+//	         SidecarLetInSettings.WaitAge ago, and the person has had no other that stands here for as long. One that came by
+//	         an auth key, a server, never stops that wait (owner decision 1634). Whoever has a stolen sign-in could wait for it
+//	         too, but only after ending the devices of the person's own sign-ins, which the person sees
 //	log      api held the log, and it moved home: each device that stood in it at its end (seedSidecarLetInsInTx)
 //	parked   what a compromise parks in the log counts no more, though its identity goes on: the signer's removal names it,
 //	         here or in remove-client {signed}, and so does what the removed device or a parked one let in that the
-//	         signer's log doesn't hold as standing on (parkSidecarsInTx). A device that nobody handed in stands here as
+//	         signer's log doesn't hold as standing on (parkSidecarsInTx). The removed device is parked with them: the log
+//	         doesn't hold it any more, and its identity ends only with a remove-client that is taken, which may come later or
+//	         be refused, as every one of a computer's that came by an auth key. A device that nobody handed in stands here as
 //	         parked, so that it never counts by waiting. A later AdmissionConfirm or OwnerConfirm lifts it. A removal and a
 //	         confirmation say at which position of the log they were signed, and the later one stands whichever comes first.
 //	         The removed device itself counts no more by that word either, also while its removal at api is refused or still
@@ -61,11 +67,17 @@ import (
 type SidecarLetInSettings struct {
 	// How long a person's last device is gone, and a new one is signed up, before the new one counts by itself.
 	WaitAge time.Duration
+	// The most uses and the longest life of the auth key of a device that is taken as the one that began the network: what
+	// `ur login` asks for (sidecar's cli/urcli_login.go), so that no key handed out for servers is one.
+	LoginKeyMaxUses     int
+	LoginKeyMaxLifetime time.Duration
 }
 
 func DefaultSidecarLetInSettings() *SidecarLetInSettings {
 	return &SidecarLetInSettings{
-		WaitAge: 7 * 24 * time.Hour,
+		WaitAge:             7 * 24 * time.Hour,
+		LoginKeyMaxUses:     1,
+		LoginKeyMaxLifetime: 5 * time.Minute,
 	}
 }
 
@@ -240,15 +252,18 @@ func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId ser
 	if stands {
 		return ""
 	}
-	if known || caller.authKey {
-		// a parked one waits for another's word however long, and whoever has an auth key has such a client before anybody let
-		// its device in
+	if known {
+		// a parked one waits for another's word however long
 		return SidecarLetInNotLetIn
 	}
+	settings := DefaultSidecarLetInSettings()
 	way := sidecarLetInWaited
-	if !begun && letIn.Began && role == NetworkMemberRoleOwner {
+	if !begun && letIn.Began && role == NetworkMemberRoleOwner && (!caller.authKey || sidecarBeganByLoginKeyInTx(ctx, tx, networkId, caller, settings)) {
 		way = sidecarLetInFirst
-	} else if !sidecarWaitedInTx(ctx, tx, networkId, caller, now.Add(-DefaultSidecarLetInSettings().WaitAge)) {
+	} else if caller.authKey {
+		// whoever has an auth key has such a client before anybody let its device in, so waiting gives it nothing
+		return SidecarLetInNotLetIn
+	} else if !sidecarWaitedInTx(ctx, tx, networkId, caller, now.Add(-settings.WaitAge)) {
 		return SidecarLetInWait
 	}
 	var limited *bool
@@ -260,7 +275,50 @@ func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId ser
 	return ""
 }
 
-// Whether the caller's sidecar signed up by since, and its person has had no other device that stands here from then on.
+// Whether api's rows show that the caller, which came by an auth key, began the network: no other sidecar signed up by the time
+// that it did, a removed one's row included, and its key was one that `ur login` makes. The key's row goes within the hour after
+// its end (RemoveExpiredNetworkAuthKeys), and without it nothing shows what the key was, so the caller is refused.
+func sidecarBeganByLoginKeyInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, settings *SidecarLetInSettings) (began bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT
+				NOT EXISTS (
+					SELECT 1
+					FROM sidecar_identity
+					INNER JOIN sidecar_identity earlier ON earlier.network_id = sidecar_identity.network_id
+					WHERE
+						sidecar_identity.sidecar_id = $1 AND
+						earlier.sidecar_id <> sidecar_identity.sidecar_id AND
+						earlier.create_time <= sidecar_identity.create_time
+				) AND
+				EXISTS (
+					SELECT 1
+					FROM sidecar_identity_binding
+					INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
+					INNER JOIN network_auth_key ON network_auth_key.auth_key_id = network_client_owner.auth_key_id
+					WHERE
+						sidecar_identity_binding.sidecar_id = $1 AND
+						sidecar_identity_binding.generation = (
+							SELECT MAX(current_binding.generation)
+							FROM sidecar_identity_binding current_binding
+							WHERE current_binding.sidecar_id = $1
+						) AND
+						network_auth_key.network_id = $2 AND
+						network_auth_key.max_uses <= $3 AND
+						network_auth_key.expire_time <= network_auth_key.create_time + make_interval(secs => $4)
+				)
+		`,
+		caller.sidecarId,
+		networkId,
+		settings.LoginKeyMaxUses,
+		settings.LoginKeyMaxLifetime.Seconds(),
+	).Scan(&began))
+	return
+}
+
+// Whether the caller's sidecar signed up by since, and its person has had no other device that stands here from then on, one
+// that came by an auth key aside (owner decision 1634).
 func sidecarWaitedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, since time.Time) (waited bool) {
 	server.Raise(tx.QueryRow(
 		ctx,
@@ -282,9 +340,11 @@ func sidecarWaitedInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 						LIMIT 1
 					) current_binding ON true
 					LEFT JOIN network_client ON network_client.client_id = current_binding.client_id
+					LEFT JOIN network_client_owner ON network_client_owner.client_id = current_binding.client_id
 					WHERE
 						sidecar_let_in.network_id = $2 AND
 						sidecar_let_in.user_id = $3 AND
+						network_client_owner.auth_key_id IS NULL AND
 						(
 							sidecar_identity.status = $5 AND network_client.active AND `+sidecarLetInStandsSql+` OR
 							sidecar_let_in.park_time > $4 OR
@@ -638,14 +698,49 @@ func parkSidecarsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 			}
 		}
 	}
-	// an enclave that one of these let in ends for the program pages. One that comes back is a new incarnation, let in anew
-	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND signer_sidecar_id = ANY($2)`, networkId, ended))
+	endEnclavesInTx(ctx, tx, networkId, caller, role, compromisedId, ended)
+	// the removed one among them, while its identity is active still
 	for _, subject := range readSidecarLetInSubjectsInTx(ctx, tx, networkId, ended) {
 		if sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, subject) != "" {
 			continue
 		}
 		parkSidecarInTx(ctx, tx, networkId, subject, browsers[subject.sidecarId], at, ended, now)
 	}
+}
+
+// Ends for the program pages each agents' enclave that one of signerIds let in, and enclaveId where that is one, but for those
+// of a person that the caller's has no say over. One that comes back is a new incarnation, let in anew.
+func endEnclavesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, role NetworkMemberRole, enclaveId server.Id, signerIds []server.Id) {
+	enclaves := []*sidecarLetInSubject{}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT sidecar_enclave_let_in.sidecar_id, sidecar_enclave_let_in.member_id, sidecar_let_in.user_id
+			FROM sidecar_enclave_let_in
+			INNER JOIN sidecar_let_in ON sidecar_let_in.sidecar_id = sidecar_enclave_let_in.signer_sidecar_id
+			WHERE
+				sidecar_enclave_let_in.network_id = $1 AND
+				(sidecar_enclave_let_in.signer_sidecar_id = ANY($2) OR sidecar_enclave_let_in.sidecar_id = $3)
+			ORDER BY sidecar_enclave_let_in.sidecar_id
+		`,
+		networkId,
+		signerIds,
+		enclaveId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			enclave := &sidecarLetInSubject{}
+			server.Raise(result.Scan(&enclave.sidecarId, &enclave.memberId, &enclave.userId))
+			enclaves = append(enclaves, enclave)
+		}
+	})
+	endedIds := []server.Id{}
+	for _, enclave := range enclaves {
+		if sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, enclave) == "" {
+			endedIds = append(endedIds, enclave.sidecarId)
+		}
+	}
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND sidecar_id = ANY($2)`, networkId, endedIds))
 }
 
 // Parks one device at position at. A confirmation by one of voidSignerIds counts for nothing. One that came by an auth key

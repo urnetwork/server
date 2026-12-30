@@ -10,6 +10,7 @@ package server
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,6 +41,19 @@ func testingLogTokens(kind connect.LogIdKind, value []byte, before time.Time, af
 	return []string{
 		string(hasher.Token(kind, value, before)),
 		string(hasher.Token(kind, value, after)),
+	}
+}
+
+// Writes all of text to the raw descriptor, as the runtime and glog do. A signal, as the scheduler sends itself, ends a
+// write into a full pipe after what the pipe took, and the rest would never be written.
+func testingWriteStderr(t *testing.T, text string) {
+	t.Helper()
+	for rest := []byte(text); 0 < len(rest); {
+		n, err := syscall.Write(2, rest)
+		if err != nil && !errors.Is(err, syscall.EINTR) {
+			t.Fatal(err)
+		}
+		rest = rest[max(n, 0):]
 	}
 }
 
@@ -271,9 +285,7 @@ func TestScrubProcessLogsHashesIdentifiersInACrashDump(t *testing.T) {
 			"goroutine 1 [running]:\n" +
 			"main.handle(0xc000123456, 203.0.113.9)\n"
 		// the runtime writes a crash to the raw descriptor
-		if _, err := syscall.Write(2, []byte(dump)); err != nil {
-			t.Fatal(err)
-		}
+		testingWriteStderr(t, dump)
 	})
 	after := time.Now()
 	if strings.Contains(output, networkId.String()) {
@@ -302,9 +314,7 @@ func TestScrubProcessLogsHashesAnIdAcrossABoundedFlush(t *testing.T) {
 		raw := strings.Repeat("x", maxLineSize-offset) + " " + id.String() + " tail\n"
 		before := time.Now()
 		output := captureScrubbedProcessOutput(t, testingLogVaultYaml(), func() {
-			if _, err := syscall.Write(2, []byte(raw)); err != nil {
-				t.Fatal(err)
-			}
+			testingWriteStderr(t, raw)
 		})
 		after := time.Now()
 		tokens := testingLogTokens(connect.LogIdKindId, id[:], before, after)
@@ -333,9 +343,7 @@ func TestScrubProcessLogsHashesALongTokenAcrossABoundedFlush(t *testing.T) {
 		raw := strings.Repeat("x", maxLineSize-before) + " " + token + " tail\n"
 		start := time.Now()
 		output := captureScrubbedProcessOutput(t, testingLogVaultYaml(), func() {
-			if _, err := syscall.Write(2, []byte(raw)); err != nil {
-				t.Fatal(err)
-			}
+			testingWriteStderr(t, raw)
 		})
 		end := time.Now()
 		tokens := testingLogTokens(connect.LogIdKindToken, []byte(token), start, end)

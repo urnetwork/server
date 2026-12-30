@@ -330,13 +330,18 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	t.Helper()
 	inner, cloud := *self.inst1World, *self.rec6World
 	inner.Laptop, cloud.inst1World = vm.inst1Laptop, &inner
-	// the hook's own event follows its enrollment at once, before the device has admitted itself, so it waits there for a
-	// vault, and the run says so
-	claude := *self.named(t, "claude")
-	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
 	// a program the agent runs may have signed the machine in, so its person is told where that goes
-	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true, Notice: fmt.Sprintf("URnetwork: this machine was signed in to the network %q (%s). "+
+	vm.window = cloud.Open(ctx, t, self.named(t, "claude"), rec6Start{Trusted: true, Notice: fmt.Sprintf("URnetwork: this machine was signed in to the network %q (%s). "+
 		"What the agent stores with ur goes there. If you don't know that network, end this session.", self.Network.Name, self.Network.NetworkId)})
+	// The hook's own event follows its enrollment at once, while the device admits itself. One written before the device
+	// has asked evs for the network's log, which names Dana's vault, waits for a vault, and the run says so (RECORD.md
+	// 4.2's no author). On a slow machine the hook may come after the log, and then nothing waited; between the two
+	// either is right.
+	vm.window.beforeVault = func(run *inst1Run) bool {
+		return !slices.ContainsFunc(self.Ingress.Calls(vm.Name, "evs", ""), func(call userVariantCall) bool {
+			return call.At.UnixMilli() <= run.FirstEventMillis
+		})
+	}
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}

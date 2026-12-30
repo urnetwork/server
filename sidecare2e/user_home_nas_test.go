@@ -141,9 +141,13 @@ func (self *home3Store) repo(core *sidecar.Sidecar) *sidecar.EvsRepo {
 	return core.EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
 }
 
-// What app shows of path now. A refusal is an answer.
+// What app shows of path now. A refusal is an answer. app has the files itself: a computer's app over its daemon has none, and there
+// read asks the computer's agent.
 func (self *home3Store) open(ctx context.Context, t testing.TB, app *sdk.Sidecar, path string) *sdk.SidecarBytes {
 	t.Helper()
+	if app.GetEvs() == nil {
+		t.Fatalf("open %s in an app over a daemon, which has no files of its own: read it with awaitRead", path)
+	}
 	file := homeAnswer(ctx, t, "open "+path+" in the app", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
 		app.GetEvs().ReadHead(self.repoId, path, callback)
 	})

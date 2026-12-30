@@ -41,8 +41,10 @@ const (
 	// how many drives' writes the evs block is allotted
 	userMail7LargeDriveCount = 100
 	// what a relay may carry for each message where a home store has no direct path: its entry, record and key slot on
-	// the way there, and the same with their proofs on the way back
-	userMail7LargeRelayByteCount = 16 * 1024
+	// the way there, the search index's files that each push reads, merges and writes again, since a device's own store is
+	// of storage format 2 from its first write (owner decision 1583), and all of it with proofs on the way back to the
+	// laptop. That is some 21 KB. A mailbox that came down twice would be 7 KB a message more, and past this
+	userMail7LargeRelayByteCount = 24 * 1024
 )
 
 // The numbered old message, oldest first from 1.

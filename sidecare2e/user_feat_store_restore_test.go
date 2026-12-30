@@ -339,10 +339,12 @@ func movesFeatNames(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	if places := exportedHead(midway).GetPathEpoch(); len(places.GetSources()) == 0 {
 		t.Errorf("the export was not made while the names move: %v", places)
 	}
+	// before the export is read: the page opens a copy of it in this process, whose own job the hold would stop too, and the copy
+	// can't close until that ends
+	release()
 	if words, whole := checkUserHome6InApp(ctx, t, world, device, midway); !whole {
 		t.Errorf("the export while the names move does not check whole: %s", words)
 	}
-	release()
 	// the store's own answer, by an export made since: a device's status may show for minutes what evs's head cache held of
 	// this version before the last names went over
 	settling, settled := context.WithTimeout(ctx, featRestoreStep)

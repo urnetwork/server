@@ -183,30 +183,52 @@ type userEnrollmentCount struct {
 
 // The backing store includes every binding and child, including any left by
 // a partial enrollment that does not appear in the client's device view. A
-// device's own forwarding client, which its app has minted at its own time once
-// the network stands (DESIGN.md 18.6), is no child of want: each identity has
-// one at most.
+// device's own forwarding clients are no children of want: its app has one made
+// at its own time after each new generation of the device's client, and the one
+// before ends with the client that made it (DESIGN.md 18.6), whose row stays as
+// that client's own does. So each generation has one at most, its keys turning
+// over only after 90 days, and an active one is the current generation's.
 func requireUserEnrollmentCount(ctx context.Context, t testing.TB, networkId server.Id, want userEnrollmentCount) {
 	t.Helper()
 	var got userEnrollmentCount
-	var forwarding int
+	var forwarding struct {
+		clients int
+		// beside another of the same generation
+		doubled int
+		// active though the device has a newer client than the one that made it
+		leftover int
+	}
 	var err error
 	server.Db(ctx, func(conn server.PgConn) {
 		err = conn.QueryRow(ctx, `
+			WITH forwarding AS (
+				SELECT client.source_client_id, client.active
+				FROM network_client client
+				INNER JOIN network_client_owner owner ON owner.client_id = client.client_id
+				WHERE client.network_id = $1 AND client.source_client_id IS NOT NULL AND owner.forward_only
+			), newest AS (
+				SELECT binding.client_id
+				FROM sidecar_identity_binding binding
+				INNER JOIN sidecar_identity identity ON identity.sidecar_id = binding.sidecar_id
+				WHERE identity.network_id = $1 AND binding.generation = (
+					SELECT max(other.generation) FROM sidecar_identity_binding other WHERE other.sidecar_id = binding.sidecar_id
+				)
+			)
 			SELECT
 				(SELECT count(*) FROM sidecar_identity WHERE network_id = $1),
 				(SELECT count(*) FROM sidecar_identity_binding
 					JOIN sidecar_identity USING (sidecar_id) WHERE network_id = $1),
 				(SELECT count(*) FROM network_client WHERE network_id = $1 AND source_client_id IS NOT NULL),
-				(SELECT count(*) FROM network_client JOIN network_client_owner USING (client_id)
-					WHERE network_client.network_id = $1 AND source_client_id IS NOT NULL AND network_client_owner.forward_only)
-		`, networkId).Scan(&got.identities, &got.bindings, &got.children, &forwarding)
-		got.children -= forwarding
+				(SELECT count(*) FROM forwarding),
+				(SELECT count(*) - count(DISTINCT source_client_id) FROM forwarding),
+				(SELECT count(*) FROM forwarding WHERE active AND source_client_id NOT IN (SELECT client_id FROM newest))
+		`, networkId).Scan(&got.identities, &got.bindings, &got.children, &forwarding.clients, &forwarding.doubled, &forwarding.leftover)
+		got.children -= forwarding.clients
 	})
 	if err != nil {
 		t.Fatalf("read the network's enrollment counts: %v", err)
 	}
-	if got != want || got.identities < forwarding {
-		t.Fatalf("network enrollment counts were %+v and %d forwarding clients, want %+v", got, forwarding, want)
+	if got != want || forwarding.doubled != 0 || forwarding.leftover != 0 {
+		t.Fatalf("network enrollment counts were %+v and of forwarding clients %+v, want %+v and none doubled or left over", got, forwarding, want)
 	}
 }

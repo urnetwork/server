@@ -203,9 +203,19 @@ func TestScimDeactivationEndsAPersonWhoJoinsAfterTheQueue(t *testing.T) {
 	})
 }
 
-// Signs the person in through the team's IdP for the first time, with the email it asserts verified or not. The address is in
-// a domain that the team holds verified, without which no identity that is nobody's yet signs in.
+// Signs the person in through the team's IdP for the first time, which leaves them pending.
 func (self *scimFixture) signInThroughIdp(t testing.TB, person *scimPerson, emailVerified bool) *model.NetworkSsoLogin {
+	t.Helper()
+	login := self.idpSignIn(t, person, emailVerified)
+	if !login.Pending {
+		t.Fatalf("the first IdP sign-in: %+v", login)
+	}
+	return login
+}
+
+// A sign-in of the person through the team's IdP, with the email it asserts verified or not. The address is in a domain that
+// the team holds verified, without which no identity that is nobody's yet signs in.
+func (self *scimFixture) idpSignIn(t testing.TB, person *scimPerson, emailVerified bool) *model.NetworkSsoLogin {
 	t.Helper()
 	idp := &model.NetworkIdp{
 		IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: model.NetworkIdpClientAuthPrivateKeyJwt,
@@ -224,8 +234,8 @@ func (self *scimFixture) signInThroughIdp(t testing.TB, person *scimPerson, emai
 		login, err = model.ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &model.NetworkOidcIdentity{Sub: "employee-7", Email: person.email, EmailVerified: emailVerified},
 			&person.userId, self.clock(), model.DefaultNetworkIdpSettings())
 	})
-	if err != nil || !login.Pending {
-		t.Fatalf("the first IdP sign-in: %v %+v", err, login)
+	if err != nil {
+		t.Fatalf("the IdP sign-in: %v", err)
 	}
 	return login
 }
@@ -447,5 +457,93 @@ func TestScimDeactivationEndsAMemberUnderAnotherId(t *testing.T) {
 		bystander := self.addMember(t, "bystander@example.com", model.NetworkMemberRoleMember)
 		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
 		connect.AssertEqual(t, model.GetNetworkMember(context.Background(), bystander.MemberId) != nil, true)
+	})
+}
+
+// The person under another address, a work address that their company's directory lists. Where signsIn is set they sign in
+// with it too, beside the address of their own.
+func (self *scimFixture) workAddress(t testing.TB, person *scimPerson, signsIn bool) *scimPerson {
+	t.Helper()
+	work := &scimPerson{userId: person.userId, email: "work-" + strings.ToLower(server.NewId().String()) + "@example.com", session: person.session}
+	if signsIn {
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_user_auth_sso (user_id, auth_type, auth_jwt, user_auth) VALUES ($1, 'google', 'synthetic', $2)`,
+				work.userId, work.email))
+		})
+	}
+	return work
+}
+
+// The IdP provisions a person under their work address, and they are a member by an invitation to an address of their own,
+// which it doesn't list. Where the server can tell that the two are one person, the id the IdP holds ends the membership,
+// within the queue's 7 days and after them: they sign in with the work address too, provisioned before they joined or after,
+// or they signed in through the IdP, which vouches for it.
+func TestScimDeactivationEndsAPersonWhoJoinedByAnotherAddress(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for i, tie := range []string{"signs in with it", "signs in with it, provisioned later", "the IdP vouches"} {
+			for _, late := range []bool{false, true} {
+				self := newScimFixture(t, "scim-other")
+				person := self.newPerson(t, fmt.Sprintf("scim-other-%d-%t", i, late))
+				work := self.workAddress(t, person, i < 2)
+				var member *model.NetworkMember
+				if i == 1 {
+					member = self.accept(t, person, self.invite(t, person, 30))
+				}
+				scimUserId := self.provision(t, work)
+				if i != 1 {
+					member = self.accept(t, person, self.invite(t, person, 30))
+				}
+				connect.AssertEqual(t, member.MemberId == scimUserId, i == 0)
+				if i == 2 {
+					login := self.idpSignIn(t, work, true)
+					connect.AssertEqual(t, login.MemberId, member.MemberId)
+					connect.AssertEqual(t, login.Pending, false)
+				}
+				if late {
+					self.forgetTheQueue()
+				}
+				clientId := self.addClient(t, member)
+				t.Logf("%s, late %t", tie, late)
+				self.deactivate(t, person, scimUserId, member.MemberId, clientId)
+			}
+		}
+	})
+}
+
+// A person who signs in with the work address that the IdP provisioned and holds an open invitation to an address of their
+// own: the IdP that ends them before they join ends that invitation too, and one made after it stands.
+func TestScimDeactivationEndsAnInvitationToAnotherAddress(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-other-open")
+		person := self.newPerson(t, "scim-other-open-person")
+		bystander := self.newPerson(t, "scim-other-open-bystander")
+		bystanderBearer := self.invite(t, bystander, 30)
+		scimUserId := self.provision(t, self.workAddress(t, person, true))
+		inviteBearer := self.invite(t, person, 30)
+		status, answer, _ := self.setActive(t, scimUserId, false)
+		if status != http.StatusOK || answer["active"] != false {
+			t.Fatalf("the deactivation: %d %v", status, answer)
+		}
+		connect.AssertEqual(t, self.accepts(t, person, inviteBearer), false)
+		connect.AssertEqual(t, self.accepts(t, bystander, bystanderBearer), true)
+		connect.AssertEqual(t, self.accepts(t, person, self.invite(t, person, 7)), true)
+	})
+}
+
+// Whom nothing ties to the provisioning is another person to the server, which ends the provisioning alone. The IdP's list
+// holds them as a user of their own, and by that id it ends them.
+func TestScimDeactivationLeavesAMemberNothingTiesToThePerson(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newScimFixture(t, "scim-untied")
+		person := self.newPerson(t, "scim-untied-person")
+		scimUserId := self.provision(t, self.workAddress(t, person, false))
+		member := self.accept(t, person, self.invite(t, person, 7))
+		status, answer, _ := self.setActive(t, scimUserId, false)
+		if status != http.StatusOK || answer["active"] != false {
+			t.Fatalf("the deactivation: %d %v", status, answer)
+		}
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, member.MemberId) != nil, true)
+		connect.AssertEqual(t, self.listed(t, fmt.Sprintf("userName eq %q", person.email)), []string{member.MemberId.String()})
+		self.deactivate(t, person, member.MemberId, member.MemberId, self.addClient(t, member))
 	})
 }

@@ -340,6 +340,11 @@ func (self *safeDesk) equip(ctx context.Context, t testing.TB, args *safeDeskArg
 	self.laptopRecord = bindUserMailApprovalRecord(ctx, t, self.laptop, self.vaultId)
 	self.spareRecord = bindUserMailApprovalRecord(ctx, t, self.spare, self.vaultId)
 	self.phoneRecord = prepareUserBotFileRecord(ctx, t, core)
+	// a case reads on one device what another just wrote, which waits in that one's spool until it knows from evs that the
+	// vault is finished (DESIGN 11.12): a device that only heard of the vault being made asks again some seconds later
+	for _, device := range []*sidecar.Sidecar{self.laptop.Sidecar(), self.spare.Sidecar(), core} {
+		awaitUserVaultReady(ctx, t, device)
+	}
 	if args.Mail {
 		self.openMailbox(ctx, t)
 	}

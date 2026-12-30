@@ -139,13 +139,19 @@ func openSiteFillDesk(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 	}
 	identity := core.Identity()
 	self := &siteFillDesk{
-		core: core, binary: binary, directory: directory, socket: filepath.Join(directory, "ur", "fill.sock"), unlock: &siteFillUnlock{},
+		core: core, directory: directory, socket: filepath.Join(directory, "ur", "fill.sock"), unlock: &siteFillUnlock{},
 		scope: sidecar.MemberReviewScope{Network: identity.NetworkId.String(), SidecarId: identity.SidecarId, Generation: identity.Generation, MemberId: memberId},
 	}
 	for _, path := range []string{filepath.Dir(self.socket), self.state(), filepath.Join(directory, "bin")} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// It runs under the name that a release's has, whatever file the case was given: the daemon passes `ur` over as it looks
+	// for the browser that started the host, and would take a program of any other name for the browser.
+	self.binary = filepath.Join(directory, "bin", "ur")
+	if err := os.Symlink(binary, self.binary); err != nil {
+		t.Fatal(err)
 	}
 	self.start(ctx, t)
 	t.Cleanup(func() { self.stop() })
@@ -314,7 +320,11 @@ func (self *siteFillBrowser) pair(ctx context.Context) {
 	self.id = asked.BrowserId
 	waiting := self.desk.browsers(ctx, self.t, sidecar.DaemonMethodMailBrowsers, "").Waiting
 	if len(waiting) != 1 || waiting[0].Id != self.id || waiting[0].Name != self.name || waiting[0].Code != asked.Code {
-		self.t.Fatalf("Sam's app does not show the number of %s: %d ask", self.name, len(waiting))
+		shown := []string{}
+		for _, browser := range waiting {
+			shown = append(shown, fmt.Sprintf("%q with its number %t and its id %t", browser.Name, browser.Code == asked.Code, browser.Id == self.id))
+		}
+		self.t.Fatalf("Sam's app does not show the number of %s, but %d ask: %s", self.name, len(waiting), strings.Join(shown, ", "))
 	}
 	self.desk.unlock.expect(sidecar.PersonUnlockPrompt{Purpose: sidecar.PersonUnlockBrowserPair, Browser: self.name, Code: asked.Code}, nil)
 	allowed := self.desk.browsers(ctx, self.t, sidecar.DaemonMethodMailBrowsersAllow, self.id)
@@ -547,11 +557,23 @@ func runUserSite4Fill(t testing.TB, run *userVariantRun, closing *caseClose, bin
 		})
 	}
 	const madeAddresses = "address made for a site"
+	labels := []string{}
 	for _, made := range []string{shop.Address, books.Address, address.Username} {
 		_, domain, _ := strings.Cut(made, "@")
 		label, _, _ := strings.Cut(domain, ".")
+		labels = append(labels, label)
 		closing.Effects().Did(madeAddresses, label)
 	}
+	// The phone's list follows the laptop's work as its logins do. The limit is well below the half minute after which a
+	// list that lost its place in the network's changes would ask again by itself.
+	userRecoveryWaitWithin(ctx, t, 10*time.Second, "the addresses that the laptop made on Sam's phone", func() (bool, error) {
+		listed, err := siteBurners(ctx, phone.app)
+		if err != nil {
+			return false, err
+		}
+		missing := slices.DeleteFunc(slices.Clone(labels), func(label string) bool { return slices.Contains(listed, label) })
+		return len(missing) == 0, fmt.Errorf("it lists %d addresses, and %d of the laptop's %d are missing", len(listed), len(missing), len(labels))
+	})
 	closing.Effects().Read(madeAddresses, func(ctx context.Context) ([]string, error) { return siteBurners(ctx, phone.app) })
 
 	// 3. Sam loses the laptop and takes it out on his phone. Its browsers get nothing from then on, and he is asked nothing.

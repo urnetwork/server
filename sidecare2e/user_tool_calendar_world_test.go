@@ -153,6 +153,11 @@ func keepUserTool3(ctx context.Context, t testing.TB, world *userToolWorld, serv
 // as label.
 func (self *userTool3) saveOnPhone(label string, password string, name string) {
 	self.t.Helper()
+	if desk := self.world.desk; desk != nil {
+		// the password is sealed to each device whose own key gkm holds, and gkm takes the desk's some two seconds after it
+		// enrolled: a desk with none yet lists the link, opens it only once it asked and the phone answered, minutes later
+		awaitPassiveVaultT3(self.t, self.t.Context(), "gkm to take the desk's ReaderKey", func(context.Context) (bool, error) { return desk.device.HoldsReaderKey(), nil })
+	}
 	calendars := self.world.phone.app.Calendar()
 	request := map[string]any{
 		"label": label, "form": sidecar.CalendarLinkFormCaldav, "address": computetest.FakeCalendarCaldavHost,

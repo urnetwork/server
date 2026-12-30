@@ -228,7 +228,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 				return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, opened.Thread))
 			})
 			if len(thread.Threads) != 1 || len(thread.Threads[0].Messages) != 4 {
-				return fmt.Errorf("the phone's thread: %+v", thread.Threads)
+				return fmt.Errorf("the phone's thread: %s", userBot4Json(t, thread.Threads))
 			}
 			return nil
 		}); err != nil {

@@ -195,3 +195,52 @@ func TestNetEscrowOrderingFixtureReservesWhenHostTimeLeadsDatabase(t *testing.T)
 		}
 	})
 }
+
+// Marks the queries of a host whose clock leads the database's.
+type hostLeadContextKey struct{}
+
+// Every time that a marked query sends is the host's, so it is sent this much later. The database's own clock and
+// replies stay as they are.
+type hostLeadTracer struct{ lead time.Duration }
+
+func (self *hostLeadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(hostLeadContextKey{}) == nil {
+		return ctx
+	}
+	for index, arg := range data.Args {
+		if at, ok := arg.(time.Time); ok {
+			data.Args[index] = at.Add(self.lead)
+		}
+	}
+	return ctx
+}
+
+func (self *hostLeadTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+// A redeemed code's grant starts at the host's time, and a contract is published by the database's: the fixture that
+// redeems one hands it over once it can fund a contract, however little time passes between the two.
+func TestRedeemedFixtureGrantFundsAContractWhenHostTimeLeadsDatabase(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		sourceNetworkId, sourceId := server.NewId(), server.NewId()
+		destinationNetworkId, destinationId := server.NewId(), server.NewId()
+		testingCreatePaymentClient(ctx, sourceNetworkId, sourceId)
+		testingCreatePaymentClient(ctx, destinationNetworkId, destinationId)
+		balanceCode, err := CreateBalanceCode(ctx, 1024*1024, 365*24*time.Hour, UsdToNanoCents(10.00), "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, err := server.NewTestPgQueryScope(ctx, &hostLeadTracer{lead: 5 * time.Second})
+		server.Raise(err)
+		defer func() { server.Raise(scope.Close()) }()
+		leads := context.WithValue(ctx, hostLeadContextKey{}, true)
+		testingRedeemPaymentBalanceCode(t, leads, sourceNetworkId, balanceCode.Secret)
+		escrow, err := CreateTransferEscrow(leads, sourceNetworkId, sourceId, destinationNetworkId, destinationId, 1024)
+		if err != nil || escrow == nil || len(escrow.Balances) != 1 {
+			t.Fatalf("the redeemed grant did not fund a contract: %+v, %v", escrow, err)
+		}
+	})
+}

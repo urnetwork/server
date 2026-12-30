@@ -307,5 +307,20 @@ func TestDnsCommunityEdgeRecordsOutliveProOnceTheLogIsHome(t *testing.T) {
 		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
 		testDnsCommunityRequireFlags(t, ctx, root, hosted, true, true)
 		testDnsCommunityRequireFlags(t, ctx, root, paidAgain, false, false)
+
+		// the log is back with the plan: its grants again, and nothing changes for the others
+		testingLogNotMoved(ctx, paidAgain)
+		asked = nil
+		result, err = ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
+		if err != nil || result.NetworkCount != 4 || result.WriteCount != 1 || result.FailedCount != 0 {
+			t.Errorf("the pass after the log is back did %+v, %v, want one write of four networks", result, err)
+		}
+		if slices.Contains(asked, home) || !slices.Contains(asked, lapsed) || !slices.Contains(asked, hosted) || !slices.Contains(asked, paidAgain) || len(asked) != 3 {
+			t.Errorf("the source was asked for %v after the log is back, want all but %s", asked, home)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, home, false, false)
+		testDnsCommunityRequireFlags(t, ctx, root, lapsed, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, hosted, true, true)
+		testDnsCommunityRequireFlags(t, ctx, root, paidAgain, true, true)
 	})
 }

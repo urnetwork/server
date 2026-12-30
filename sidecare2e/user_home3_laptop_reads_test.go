@@ -181,10 +181,16 @@ func TestE2eUserHome3LaptopReadsOn(t *testing.T) {
 
 		laptop.Stop()
 		laptop.Start(ctx, t)
-		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, ", offline") || !strings.Contains(words, "queued:") {
+		// a daemon that started says that its store's holder was not asked yet, until its first call finds the NAS away
+		words, err := laptop.run(ctx, "storage", "status")
+		if err != nil || !strings.Contains(words, ", offline") && !strings.Contains(words, ", not asked yet") || !strings.Contains(words, "queued:") {
 			t.Fatalf("with the NAS off the restarted laptop's ur storage status says %q, %v", words, err)
 		}
 		reader.waits(ctx, t)
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the restarted laptop to say that the NAS is offline", func(ctx context.Context) (bool, error) {
+			words, err := laptop.run(ctx, "storage", "status")
+			return err == nil && strings.Contains(words, ", offline") && strings.Contains(words, "queued:"), nil
+		})
 
 		// the NAS is back, and has the change once, as the laptop's
 		store.plugIn(ctx, t)

@@ -269,8 +269,14 @@ func (self *userSite3) reopenOn(ctx context.Context, t testing.TB, release *site
 	}); err != nil {
 		t.Fatalf("the page that opened again starts no chat: %v: %s\n%s", err, started.raw, page.diagnosis())
 	}
-	// every page of ur.io's app has this view open, and with the first view a new Worker hears where it asks for the person's
-	// passkey
-	page.Do(ctx, t, "chat", "view_open", map[string]any{"controller": "unsavedWork", "args": map[string]any{}}, nil)
+	page.OpenUnsavedWork(ctx, t, "chat")
 	return page.Agent(ctx, t, "chat", name)
+}
+
+// Opens on tab the view of what agents made in the browser and nobody saved, which every page of ur.io's app has open
+// (connection/UnsavedGuard.jsx). With the first view a new Worker hears where it asks for the person's passkey, so a case
+// that saves something at ur.io opens it once the browser is admitted.
+func (self *sitePage) OpenUnsavedWork(ctx context.Context, t testing.TB, tab string) {
+	t.Helper()
+	self.OpenView(ctx, t, tab, "unsavedWork", map[string]any{})
 }

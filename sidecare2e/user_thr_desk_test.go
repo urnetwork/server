@@ -84,10 +84,7 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 	t.Helper()
 	clock := newDueClock()
 	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
-	// ur threads asks after the messages that wait for the person's yes too (owner decision 1273)
-	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod {
-		return append(sidecar.DaemonConnectionMethods(), sidecar.DaemonApprovalsAppMethods()...)
-	}
+	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
 	// the case's days pass on the phone too
 	configure := settings.ConfigureComputer
 	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
@@ -243,9 +240,17 @@ func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map
 }
 
 // The laptop dropped its first branch, whose bundle it erases once its time has passed. Where the phone made the person's
-// vault, the laptop became an admin of it for that, by the Drop the person confirmed (DESIGN-COMPUTE 36.13).
+// vault, the laptop became an admin of it for that, by the Drop the person confirmed (DESIGN-COMPUTE 36.13). Where both
+// filed one, the vault is the first that the setup states, and a phone's that came later and was taken away again counts
+// for nothing: the laptop is the admin of its own from the start (DESIGN 11.12).
 func (self *thrDesk) keepsBundles() {
-	if slices.Contains(self.closing.statements, "repo_create(vault) by "+userToolPhone) {
+	made := slices.IndexFunc(self.closing.statements, func(statement string) bool {
+		return strings.HasPrefix(statement, "repo_create(vault) by ")
+	})
+	if made < 0 {
+		self.t.Fatalf("the setup states no vault of the person's: %q", self.closing.statements)
+	}
+	if self.closing.statements[made] == "repo_create(vault) by "+userToolPhone {
 		self.closing.signed("repo_admin by " + userToolLaptop)
 	}
 }

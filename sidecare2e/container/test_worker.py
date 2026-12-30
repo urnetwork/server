@@ -1,5 +1,6 @@
 """Checks of the container driver, its go stand-in and make-inputs.py that need neither Docker nor a build."""
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -394,6 +395,33 @@ class MakeInputsTest(unittest.TestCase):
             (debian / "tmux.deb").write_bytes(b"tmu")
             with self.assertRaisesRegex(make_inputs.LeftOut, "is not the package"):
                 make_inputs.tmux(make_inputs.Host("go", self.output, debian=debian), "cut")
+
+    def test_each_go_program_of_an_agent_is_compiled_into_the_file_that_its_source_names(self):
+        """The case looks a file up by its source alone, so one compiled from another source would run in its place."""
+        sidecar, go = self.root / "sidecar", self.root / "go"
+        (sidecar / ".git").mkdir(parents=True)
+        self.output.mkdir()
+        (self.output / "logs").mkdir()
+        # what it "compiles" is the source that the overlay puts into Sidecar's module, and what it was compiled for
+        go.write_text(f"""#!{sys.executable} -IB
+import json, os, sys
+words = dict(zip(sys.argv, sys.argv[1:]))
+with open(words["-overlay"], encoding="utf-8") as overlay, open(words["-o"], "w", encoding="utf-8") as built:
+    [(place, source)] = json.load(overlay)["Replace"].items()
+    built.write("\\n".join([os.path.relpath(place, os.getcwd()), sys.argv[-1], os.environ["GOOS"], os.environ["GOARCH"], open(source, encoding="utf-8").read()]))
+""", encoding="utf-8")
+        go.chmod(0o755)
+        given = make_inputs.agent_go_apps(make_inputs.Host(str(go), self.output), "wasm14")
+        self.assertEqual({"UR_WASM14_APPS": self.output / "wasm14"}, given)
+        recipe, files = worker.HOST_TABLES / "wasm14", {}
+        program = (recipe / "main.go").read_text(encoding="utf-8")
+        self.assertEqual(1, program.count("SAID"))
+        for said in (recipe / "said.txt").read_text(encoding="utf-8").splitlines():
+            source = program.replace("SAID", said)
+            files[hashlib.sha256(source.encode()).hexdigest() + ".wasm"] = f"goapptestprogram/main.go\n./goapptestprogram\nwasip1\nwasm\n{source}"
+        self.assertEqual(2, len(files))
+        self.assertEqual(files, {path.name: path.read_text(encoding="utf-8") for path in (self.output / "wasm14").iterdir()})
+        self.assertIn("UR_WASM14_APPS", SuiteSource().asks("TestE2eUserWasm14"))
 
     def test_an_older_git_is_made_only_of_the_package_it_is_given_and_stays(self):
         (self.root / "server/.git").mkdir()
