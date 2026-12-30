@@ -355,6 +355,12 @@ func notice9MailReads(ctx context.Context, core *sidecar.Sidecar) string {
 	if status != nil {
 		told += fmt.Sprintf(", on %t, the receiver's problem %q", status.Enabled, status.Receiver.Problem)
 	}
+	// which of the network's label's two sources holds it
+	labels, labelsErr := core.NetworkLabels()
+	if labelsErr != nil {
+		return told + fmt.Sprintf("; its label table: %v", labelsErr)
+	}
+	told += fmt.Sprintf("; its label table: %+v; its private zones: %v", labels.Networks(), core.PrivateNameZones())
 	return told
 }
 
