@@ -188,3 +188,58 @@ func TestRealCountryLeavesAnEmptyCountryAndItComesBack(t *testing.T) {
 		countryVerdictTestServes(ctx, t, real.CountryLocationId, moved)
 	})
 }
+
+// The points stay with the country the connection is listed in: the window scores of the
+// provider's network, and the weights that the block points and the country multipliers
+// read, name that one while the rollup lists the provider in its real country.
+func TestRealCountryLeavesThePointsInTheConnectionsCountry(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		listed, real := countryVerdictTestCity(ctx, "qm"), countryVerdictTestCity(ctx, "qn")
+		networkId, clientId := server.NewId(), server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
+		SetProviderCountryVerdicts(ctx, []*ProviderCountryVerdict{countryVerdictTestVerdict(clientId, "qm", "qn", 0)})
+		connectionId, _, _, clientAddressHash, err := ConnectNetworkClient(ctx, clientId, "192.0.2.31:0", CreateNetworkClientHandler(ctx))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, SetConnectionLocation(ctx, connectionId, listed.LocationId, &ConnectionLocationScores{ArinQualityVerified: true}), nil)
+		realCountryTestFields(ctx, t, clientId, real)
+
+		blockCount := 4
+		startTime := server.NowUtc()
+		for i := range blockCount {
+			AddClientReliabilityStats(ctx, networkId, clientId, clientAddressHash, startTime.Add(time.Duration(i)*ReliabilityBlockDuration), &ClientReliabilityStats{
+				ConnectionEstablishedCount: 1, ProvideEnabledCount: 1, ReceiveMessageCount: 1, ReceiveByteCount: 1024, SendMessageCount: 1, SendByteCount: 1024,
+			})
+		}
+		endTime := startTime.Add(time.Duration(blockCount) * ReliabilityBlockDuration)
+		UpdateClientReliabilityScores(ctx, endTime, true)
+		UpdateNetworkReliabilityWindowScores(ctx, endTime, false)
+
+		countryLocationIds := func(query string, id server.Id) []server.Id {
+			countryLocationIds := []server.Id{}
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, query, id)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var countryLocationId server.Id
+						server.Raise(result.Scan(&countryLocationId))
+						countryLocationIds = append(countryLocationIds, countryLocationId)
+					}
+				})
+			})
+			return countryLocationIds
+		}
+		connect.AssertEqual(t, countryLocationIds(`SELECT country_location_id FROM network_client_location_reliability WHERE client_id = $1`, clientId), []server.Id{real.CountryLocationId})
+		connect.AssertEqual(t, countryLocationIds(`SELECT country_location_id FROM network_connection_reliability_window_score WHERE network_id = $1`, networkId), []server.Id{listed.CountryLocationId})
+
+		blockNumber := func(blockTime time.Time) int64 {
+			return blockTime.UTC().UnixMilli() / int64(ReliabilityBlockDuration/time.Millisecond)
+		}
+		weights, err := readReliabilityWindowWeights(ctx, blockNumber(startTime), blockNumber(endTime)+1, []int64{}, int64(blockCount))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(weights), 1)
+		connect.AssertEqual(t, weights[0].key, reliabilityWindowKey{networkId: networkId, countryLocationId: listed.CountryLocationId, hasCountry: true})
+	})
+}
