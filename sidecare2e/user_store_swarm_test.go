@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -100,8 +101,8 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 type userStore5Settings struct {
 	// How long a device that lost its store may take to find it again and send what waited.
 	ReturnTimeout time.Duration
-	// How long a removed device may take to learn that it is out: api takes its client out as the removal is made, and
-	// connect closes it within this time (DESIGN 7.10's Community row).
+	// How long a removed device may take to learn that it is out, from when its sign-in ended at api: connect closes its
+	// client within this time (DESIGN 7.10's Community row).
 	RemovalTimeout time.Duration
 }
 
@@ -606,7 +607,7 @@ func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range killed {
-		self.expectLateWords(t, agent, senders, "'s new run is handed the last that another device wrote to the run that was killed",
+		self.expectLateWords(t, agent, senders, "'s new run is handed the last that another device wrote to the run that was killed", "0",
 			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
 	}
 }
@@ -616,7 +617,9 @@ func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore
 // sends that again: the NAS has started anew meanwhile, and every other sender gave up after its minute. It logs so once
 // a minute has passed, and nobody waits for it: each speaks with the agent in new sessions at once, and the case's next
 // steps hold its branch and its landing. The NAS holds two such sequences to a peer, for what it asks and what it
-// answers, and the other devices are those an agent's own start asked.
+// answers, and the other devices are those an agent's own start asked. An agent that the NAS wrote to within a minute of the
+// outage still knows the sequence, and asks for the first message that the outage took instead of for its beginning. Only
+// the NAS's run that ended can leave it so: another device sends such a message again.
 func (self *userStore5Swarm) expectOfflineReturn(t testing.TB, offline []*userStore5Agent) {
 	t.Helper()
 	senders := []string{self.world.Nas.Binding.ClientId.String(), self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
@@ -624,17 +627,19 @@ func (self *userStore5Swarm) expectOfflineReturn(t testing.TB, offline []*userSt
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range offline {
-		self.expectLateWords(t, agent, senders, " is handed the end of what a device was sending it as its network went",
+		self.expectLateWords(t, agent, senders, " is handed the end of what a device was sending it as its network went", "0",
 			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+		self.expectLateWords(t, agent, senders[:1], " still knew the NAS's run that ended and is handed its last", "[1-9][0-9]*", 2)
 	}
 }
 
-// Expects up to most ends of what one of senders wrote to agent before, whose beginning nobody sends any more.
-func (self *userStore5Swarm) expectLateWords(t testing.TB, agent *userStore5Agent, senders []string, what string, most int) {
+// Expects up to most ends of what one of senders wrote to agent before, of which nobody sends the message numbered
+// missing any more, a pattern: 0 where the agent knows nothing of the sequence.
+func (self *userStore5Swarm) expectLateWords(t testing.TB, agent *userStore5Agent, senders []string, what string, missing string, most int) {
 	t.Helper()
 	if err := self.closing.Surprises().Expect(agent.native.Name+what, sidecartest.CaseSurpriseError,
 		`^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
-			`\) exit gap timeout expected=0 queued=[0-9]+ age=1m\S+ budget=1m0s$`, 0, most); err != nil {
+			`\) exit gap timeout expected=`+missing+` queued=[0-9]+ age=1m\S+ budget=1m0s$`, 0, most); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -855,7 +860,10 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 		t.Fatalf("the laptop asks about another device: %q", screen)
 	}
 	revoking.Answer("yes")
-	revoking.Finish()
+	// the laptop came by an auth key, so api takes no removal of another device from it (DESIGN 7.10's Community row)
+	if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
+		t.Errorf("the laptop says of the removed agent's sign-in: %q", words)
+	}
 	select {
 	case early := <-pushed:
 		t.Fatalf("git answered before the removed machine had its network back: %v\n%s", early.err, early.output)
@@ -872,7 +880,9 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 			t.Errorf("git's answer to the removed agent's %s: %v\n%s", name, push.err, push.output)
 		}
 	}
-	// and once the machine has learned that it is out, git says so there
+	// Dana ends the agent's sign-in with her own, as the laptop said, and once the machine has learned that it is out, git
+	// says so there
+	removeUserSignIn(ctx, t, self.world, server.Id(agent.native.Binding.ClientId))
 	learned, stop := context.WithTimeout(ctx, self.settings.RemovalTimeout)
 	defer stop()
 	removed := time.Now()
@@ -885,7 +895,7 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 	}); err != nil {
 		t.Errorf("the removed agent's git doesn't say that the machine is out: %v", err)
 	}
-	t.Logf("STORE-5 the removed agent's git says that the machine is out %s after its first answers", time.Since(removed).Round(time.Second))
+	t.Logf("STORE-5 the removed agent's git says that the machine is out %s after its sign-in ended", time.Since(removed).Round(time.Second))
 	self.closing.Effects().Refused("commit", agent.commits[kept].message)
 	agent.commits, agent.bodies, agent.tip = agent.commits[:kept], agent.bodies[:kept], tip
 
