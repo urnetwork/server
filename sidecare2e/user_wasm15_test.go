@@ -100,6 +100,7 @@ func TestE2eUserWasm15(t *testing.T) {
 		}
 		terminal.Answer("Read and write")
 		terminal.Await("follows the menu")
+		world.userGoAppJoined(ctx, t, world.Laptop)
 
 		soup, stew := world.privacy.Canary("soup"), world.privacy.Canary("stew")
 		pushed := kitchen.pushes(ctx, t, map[string]string{"menu/first.md": soup, "list.md": beside})
@@ -122,12 +123,15 @@ func TestE2eUserWasm15(t *testing.T) {
 			t.Fatalf("stop the Go app: %v\n%s", err, output)
 		}
 		terminal.Finish()
+		world.userGoAppLeft(ctx, t, world.Laptop)
 		before := terminal.screen()
 		salad, bread := world.privacy.Canary("salad"), world.privacy.Canary("bread")
 		kitchen.pushes(ctx, t, map[string]string{"menu/third.md": salad, "list.md": beside + " again"})
 		kitchen.pushes(ctx, t, map[string]string{"menu/deep/second.md": bread})
 		terminal = world.Laptop.Terminal(ctx, t, "go", "run", folder)
 		terminal.Await("follows the menu")
+		again := userGoAppOn(world.Laptop) + ", started again"
+		world.userGoAppJoinedAs(ctx, t, world.Laptop, again)
 		// what it missed waits for it, however long it was away
 		kitchen.told(ctx, t, terminal, time.Time{}, "created", "third.md", salad)
 		kitchen.told(ctx, t, terminal, time.Time{}, "written", "deep/second.md", bread)
@@ -137,9 +141,19 @@ func TestE2eUserWasm15(t *testing.T) {
 			t.Fatalf("stop the Go app: %v\n%s", err, output)
 		}
 		terminal.Finish()
-		if told := userWasm15Told(before + terminal.screen()); !slices.Equal(told, kitchen.want) {
+		world.userGoAppLeftAs(ctx, t, world.Laptop, again)
+		shown := before + terminal.screen()
+		if told := userWasm15Told(shown); !slices.Equal(told, kitchen.want) {
 			t.Errorf("the program was told\n%s\nwant\n%s", strings.Join(told, "\n"), strings.Join(kitchen.want, "\n"))
 		}
+		if strings.Contains(shown, beside) {
+			t.Errorf("the program was told of the file beside the menu:\n%s", shown)
+		}
+		world.closing.Screens().Showed(world.Laptop.Name, "the Go app's changes", shown)
+		world.closing.Screens().Says(world.Laptop.Name, "the Go app's changes", kitchen.want...)
+		list := kitchen.clone.run(ctx, t, "show", "HEAD:"+userWasm15Folder+"/list.md")
+		world.closing.Screens().Showed(desktop.Name, "the list beside the menu", list)
+		world.closing.Screens().Says(desktop.Name, "the list beside the menu", beside+" again")
 	})
 }
 
