@@ -17,14 +17,14 @@
 //     ClientHeadroom while the network has no sidecar yet, then ClientHeadroom plus ClientOverflow sidecars enrolled
 //     from their own auth keys at once, each connecting to the exchange as it enrolls: server's count of the network's
 //     connected devices, which the exchange's gate reads and adds to in one step (model.AdmitNetworkPeer, a hard cap at
-//     connect), so that nominations racing for the last places cannot each pass, settles at the limit. The one device
-//     that serves the network's own storage gets in past it (decision 1560, §20.8), so the count is the limit where that
-//     device is of the first ones and one more where it is not, never two, and it is Online in either case. Exactly the
-//     counted sidecars are Online, and each other one is refused, at its enrollment
-//     (QuotaRefusal concurrent_clients) or at its connection (4001, counted by the exchange's refused nominations, its
-//     client then holding its dials); with the network full one more enrollment is refused by concurrent_clients, and
-//     with the limit raised to one past the count, one more sidecar enrolls and connects and the next is refused at the
-//     new limit
+//     connect), so that nominations racing for the last places cannot each pass, settles at exactly the limit and is
+//     never seen past it. Only the device that serves the network's own storage gets in past the limit (decision 1560,
+//     §20.8; model's TestNetworkPeerGateLetsTheStoragesDeviceInAtTheLimit), and nobody begins this network's log, so it
+//     has no such device: the sockets registry lists none. Exactly the limit's sidecars are Online, and each other one is
+//     refused, at its enrollment (QuotaRefusal concurrent_clients) or at its connection (4001, counted by the exchange's
+//     refused nominations, its client then holding its dials); with the network full one more enrollment is refused by
+//     concurrent_clients, and with the limit raised by one, one more sidecar enrolls and connects and the next is refused
+//     at the new limit
 //   - storage (§20.7's limit row; evs's over-limit list, evsservice.QuotaGate): a network's stored count, once its usage
 //     batches have all landed, equals what evs's nightly pass counts of its objects; the limit set one byte past it, a
 //     write is accepted (the count is under the limit); once that write's batch lands, the count is at the limit, api's
@@ -381,10 +381,9 @@ func (self *controlPlaneQuota) sidecarClients() {
 		}
 	}
 
-	// settled: the storage's device in, the count at the limit or by that one device past it, the counted sidecars
-	// Online, and each other enrolled one refused at the exchange
-	refusedWant := 0
-	online, refused, storageOnline := 0, float64(0), false
+	// settled: the count at the limit, the limit's sidecars Online, and each enrolled one past it refused at the exchange
+	refusedWant := max(0, len(enrolled)-int(limit))
+	online, refused := 0, float64(0)
 	settleErr := controlPlaneAwait(ctx, settings.ClientSettleTimeout, settings.ClientSampleInterval, func() (bool, error) {
 		connected, err := worldDeviceConnectedCount(ctx, network.NetworkId)
 		if err != nil {
@@ -396,11 +395,7 @@ func (self *controlPlaneQuota) sidecarClients() {
 		}
 		refused = total - refusedBefore
 		online = controlPlaneOnlineCount(enrolled)
-		if storageOnline, err = controlPlaneStorageOnline(ctx, network.NetworkId, enrolled); err != nil {
-			return false, err
-		}
-		refusedWant = max(0, len(enrolled)-int(connected))
-		return storageOnline && (connected == limit || connected == limit+1) && online == int(connected) && float64(refusedWant) <= refused, nil
+		return connected == limit && online == int(limit) && float64(refusedWant) <= refused, nil
 	})
 	seen, err := stopSampler()
 	if err != nil {
@@ -410,16 +405,16 @@ func (self *controlPlaneQuota) sidecarClients() {
 	if err != nil {
 		t.Errorf("the connected devices: %v", err)
 	}
-	t.Logf("concurrent_clients %d: %d sidecars at once, %d enrolled and %d refused at enrollment, %d Online, the storage's device among them: %t, %d connected at the end and at most %d seen, %.0f nominations refused", limit, count, len(enrolled), enrollRefused, online, storageOnline, connected, seen, refused)
+	t.Logf("concurrent_clients %d: %d sidecars at once, %d enrolled and %d refused at enrollment, %d Online, %d connected at the end and at most %d seen, %.0f nominations refused", limit, count, len(enrolled), enrollRefused, online, connected, seen, refused)
 	if settleErr != nil {
-		t.Errorf("concurrent_clients %d: the connections never settled at the limit (%d connected, %d of %d enrolled Online, the storage's device among them: %t, %.0f of the %d past it refused at the exchange): %v", limit, connected, online, len(enrolled), storageOnline, refused, refusedWant, settleErr)
+		t.Errorf("concurrent_clients %d: the connections never settled at the limit (%d connected, %d of %d enrolled Online, %.0f of the %d past it refused at the exchange): %v", limit, connected, online, len(enrolled), refused, refusedWant, settleErr)
 	}
-	most := limit
-	if storageOnline {
-		most += 1
+	if limit < seen || limit < connected {
+		t.Errorf("concurrent_clients %d: server counted %d sidecars connected at once (%d at the end) of %d connecting at once, past the limit", limit, seen, connected, count)
 	}
-	if most < seen || most < connected {
-		t.Errorf("concurrent_clients %d: server counted %d sidecars connected at once (%d at the end) of %d connecting at once, past the %d it may let in", limit, seen, connected, count, most)
+	// what may pass the limit is not in this network
+	if served, err := controlPlaneStorageServed(ctx, network.NetworkId); err != nil || served {
+		t.Errorf("the sockets registry lists a device that serves the network's own storage: %t (%v), and nobody began its log", served, err)
 	}
 	if settleErr != nil {
 		return
@@ -541,22 +536,16 @@ func controlPlaneOnlineCount(sidecars []*sidecart3.T3Sidecar) int {
 	return online
 }
 
-// Whether the device that the sockets registry lists as serving networkId's own storage, which the exchange's gate asks for
-// a client past the limit, is one of sidecars and Online now.
-func controlPlaneStorageOnline(ctx context.Context, networkId server.Id, sidecars []*sidecart3.T3Sidecar) (bool, error) {
+// Whether the sockets registry lists a device as serving networkId's own storage, which the exchange's gate asks for a
+// client past the limit.
+func controlPlaneStorageServed(ctx context.Context, networkId server.Id) (bool, error) {
 	listeners, err := model.NewSocketStore(nil, nil).ListListeners(ctx, connect.Id(networkId), []byte(sidecar.SocketStoreName))
 	if err != nil {
 		return false, fmt.Errorf("who serves the network's storage: %w", err)
 	}
 	for _, listener := range listeners {
-		if listener.Registration.AppMode != sidecar.SocketStoreAppModeNetwork {
-			continue
-		}
-		for _, running := range sidecars {
-			identity := running.Sidecar().Identity()
-			if identity != nil && connect.Id(identity.ClientId) == listener.Candidate.ListenerClientId {
-				return running.Sidecar().Status().State == sidecar.SidecarStateOnline, nil
-			}
+		if listener.Registration.AppMode == sidecar.SocketStoreAppModeNetwork {
+			return true, nil
 		}
 	}
 	return false, nil
