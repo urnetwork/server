@@ -159,6 +159,31 @@ func TestCountryActionsFollowAChangedVerdict(t *testing.T) {
 	connect.AssertEqual(t, start[0].LastTime, countryActionTestStart)
 }
 
+// An unproven verdict does not renew a move, which lapses as if the provider had
+// stopped pinging. A dropped provider stays dropped: its pings contradict its listed
+// country either way.
+func TestCountryActionsUnprovenVerdictsRenewNoMove(t *testing.T) {
+	for _, measured := range []string{"de", ""} {
+		clientId := server.NewId()
+		actions, _ := continueCountryActions(nil, []*model.DeriveCountryVerdict{countryActionTestVerdict(clientId, "jp", measured, 8*time.Hour)}, nil, countryActionTestStart, 25)
+		connect.AssertEqual(t, len(actions), 1)
+		unproven := countryActionTestVerdict(clientId, "jp", "de", 0)
+		unproven.Confirmed = false
+		unproven.Unproven = true
+		for age := 8 * time.Hour; age <= model.ProviderCountryVerdictMaxAge; age += 8 * time.Hour {
+			var changes *deriveCountryActionChanges
+			actions, changes = continueCountryActions(countryActionTestActing(actions), []*model.DeriveCountryVerdict{unproven}, nil, countryActionTestStart.Add(age), 25)
+			lapses := measured != "" && age == model.ProviderCountryVerdictMaxAge
+			if len(actions) == 0 != lapses || (changes.lapsed == 1) != lapses {
+				t.Fatalf("measured %q, after %s: %d act, %+v", measured, age, len(actions), *changes)
+			}
+			if !lapses {
+				connect.AssertEqual(t, actions[0].MeasuredCountryCode, measured)
+			}
+		}
+	}
+}
+
 // The check names the providers whose pings agree, which is what ends a verdict: the one
 // that stands where it is listed, and neither one that stands elsewhere nor one whose
 // pings no place explains.

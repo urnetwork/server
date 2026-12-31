@@ -1334,6 +1334,8 @@ var migrationCurrentSuffixHandContracts = migrationCatalogValue(func() []snMainn
 		[]snMainnetMigrationContract{backupContractTableMigrationContract()},
 		// what a backup takes out of its copy, versioned by position
 		[]snMainnetMigrationContract{backupCopyMigrationContract()},
+		// the key columns without planner statistics, versioned by its position
+		[]snMainnetMigrationContract{keyColumnStatisticsMigrationContract()},
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
 		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},

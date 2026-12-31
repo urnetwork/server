@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -161,7 +162,28 @@ func tlsResourcePairPaths(resourceName string) (certPath string, keyPath string,
 	return
 }
 
+var errTlsConfigForClientFailed = errors.New("a failure ended the handshake")
+
+// Wraps a server's tls.Config.GetConfigForClient so that a failure in it is its own
+// handshake's error. crypto/tls runs a quic handshake on a goroutine of its own, where
+// nothing else contains it.
+func ContainTlsConfigForClient(
+	getConfigForClient func(*tls.ClientHelloInfo) (*tls.Config, error),
+) func(*tls.ClientHelloInfo) (*tls.Config, error) {
+	return func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
+		return HandleError2(func() (*tls.Config, error) {
+			return getConfigForClient(clientHello)
+		}, func() (*tls.Config, error) {
+			return nil, errTlsConfigForClientFailed
+		})
+	}
+}
+
 func (self *TransportTls) GetTlsConfigForClient(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
+	return ContainTlsConfigForClient(self.tlsConfigForClient)(clientHello)
+}
+
+func (self *TransportTls) tlsConfigForClient(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
 	hostName := clientHello.ServerName
 	if hostName == "" {
 		hostName = self.settings.DefaultHostName
