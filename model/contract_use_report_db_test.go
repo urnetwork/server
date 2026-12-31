@@ -279,21 +279,13 @@ func TestContractUseReportOfAVanishedSenderIsNoCount(t *testing.T) {
 			// further from nothing than two counts may be apart
 			{name: "receiver checkpoint past the tolerance", used: 20 * mib, receiver: receiverReport(20*mib, true)},
 			{name: "receiver final past the tolerance", used: 20 * mib, receiver: receiverReport(20*mib, false)},
-			// more than the contract holds: the sweep refuses to pay it out,
-			// and the deadline pays what the contract holds
+			// more than the contract holds: the payer pays what it holds
 			{name: "receiver checkpoint past the contract", used: 160 * mib, receiver: receiverReport(160*mib, true)},
 			{name: "receiver final past the contract", used: 160 * mib, receiver: receiverReport(160*mib, false)},
 		} {
 			for _, atDeadline := range []bool{false, true} {
 				wantState, wantUsage := end(false, atDeadline, c.receiver)
-				used := c.used
-				if 40*mib < used {
-					used = 0
-					if atDeadline {
-						used = 40 * mib
-					}
-				}
-				if debited := fmt.Sprintf(" debited %d ", used); !strings.Contains(wantState, debited) {
+				if debited := fmt.Sprintf(" debited %d ", min(c.used, 40*mib)); !strings.Contains(wantState, debited) {
 					t.Fatalf("%s, at the deadline %t: without a use report the contract ended as %q, want%s", c.name, atDeadline, wantState, debited)
 				}
 				state, usage := end(true, atDeadline, c.receiver)
