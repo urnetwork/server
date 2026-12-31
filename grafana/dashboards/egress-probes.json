@@ -8369,7 +8369,7 @@
     {
       "id": 201,
       "type": "row",
-      "title": "full test: what the last downloads say of the providers on offer, counts alone (model/network_client_score_download.go)",
+      "title": "full test: the last downloads of the providers on offer, and the draw by their speed (model/network_client_score_download.go)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -8383,7 +8383,7 @@
       "id": 202,
       "type": "timeseries",
       "title": "native providers by their last downloads",
-      "description": "The native providers of each country by what their last full tests' downloads say, as the newest score export counts them. No list, order or weight follows the count. at_bar: one of the last two downloads reached the bar or was as fast as its round trip allows. slow: neither did; slow_kept: slow, and a list of the country would keep it all the same, since the country has few providers. no_download: a full test that brought none. unknown: not judged. last_reserve_bar_alone is the same without regard to the round trip. All are unknown until nearly every provider on offer had its full test. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
+      "description": "The native providers of each country by what their last full tests' downloads say, as the newest score export counts them. No list, order or weight follows this count; the draw follows the speed itself (the share of the weight, below). at_bar: one of the last two downloads reached the bar or was as fast as its round trip allows. slow: neither did; slow_kept: slow, and a list of the country would keep it all the same, since the country has few providers. no_download: a full test that brought none. unknown: not judged. last_reserve_bar_alone is the same without regard to the round trip. All are unknown until nearly every provider on offer had its full test. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -8466,8 +8466,8 @@
     {
       "id": 204,
       "type": "timeseries",
-      "title": "native providers by the share of their weight their speed would leave",
-      "description": "How many native providers would keep which share of their weight if they were drawn by the speed of their last downloads: lowest (a tenth), under_half, from_half (a provider of unknown speed among them) or full; unknown while nobody is judged. A count alone, no weight follows it. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
+      "title": "native providers by the share of their weight their speed leaves",
+      "description": "How many native providers keep which share of their weight in the draw of Quality and Speed by the speed of their last downloads: lowest (a tenth), under_half, from_half (a provider of unknown speed among them) or full; unknown while nobody is judged. While the draw does not follow the speed (the panel of the reads below), all keep their whole weight and these are the shares they would have. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -8555,8 +8555,8 @@
     {
       "id": 206,
       "type": "timeseries",
-      "title": "score exports by how they read the downloads (1h), and the judged method",
-      "description": "complete, partial (some entries cannot be read and are left out) or failed (nothing is counted). The read follows the published lists and has a deadline of its own, so the export stands in every case. The method is the prober's download method whose figures the newest export judged, 0 while too few providers were tested by one.",
+      "title": "score exports by how they read the downloads (1h), the judged method and the draw",
+      "description": "complete, partial (some entries cannot be read and are left out) or failed (nothing is counted, and every provider is drawn by its whole weight). The read has a deadline of its own, so the export stands in every case. The method is the prober's download method whose figures the newest export judged, 0 while too few providers were tested by one. The draw is 1 while the weights of Quality and Speed follow the speed, and 0 with draw_by_download_speed off, after a failed read, and while too few speeds are known or too many are slow to tell the providers apart.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -8595,6 +8595,53 @@
           "refId": "B",
           "expr": "max(urnetwork_client_score_download_method{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
           "legendFormat": "judged method"
+        },
+        {
+          "refId": "C",
+          "expr": "max(urnetwork_client_score_draw_scaled{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "legendFormat": "the draw follows the speed (1 yes, 0 no)"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 208,
+      "type": "timeseries",
+      "title": "slow providers' part of the drawn weight, before and after their speed counts",
+      "description": "The part of the weights that Quality and Speed are drawn by that belongs to providers which keep less than all of theirs, before and after it is scaled by the measured speed, by the length of a country's list (under_10, 10_to_99, from_100). after is how much of the draws they get now, before how much they got without the rule. Both are the same while the draw does not follow the speed. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 601
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (countries, outcome, stage) (urnetwork_client_score_draw_weight{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome=~\"lowest|under_half|from_half\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))) / on (countries, stage) group_left sum by (countries, stage) (urnetwork_client_score_draw_weight{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "legendFormat": "{{countries}} {{outcome}} {{stage}}"
         }
       ],
       "interval": "5m"

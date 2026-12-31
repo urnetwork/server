@@ -903,6 +903,47 @@ that pings nobody stays as it is.
   next export drops nobody, and the task's next run takes every real country back. A
   change is a config release and a restart of the taskworker and connect.
 
+### The draw by measured speed (2026-12-30)
+
+Decision, 2026-12-30: **the weight by which FindProviders2 draws a provider from the
+Quality and Speed lists is multiplied by the provider's measured speed.** The whole
+weight from 2 MB/s, or when the download was as fast as the distance allows; below
+that proportionally less; never under a tenth; a half without a figure. The request,
+the answer and the apps are as before, and nobody leaves a list.
+
+- **The speed** is the best download of a provider's last full tests, at most three,
+  each from another site and none older than 26 hours (FP2-PROTOCOL.md §15). A provider
+  that is far from one site has the others. A download that takes no more than seven
+  of its own round trips is as fast as the distance allows
+  (`model/network_client_score_download.go`, `scale`).
+- **The weights alone.** The share is in the drawn weights of Quality and Speed, for
+  the strict decision and for the classified copy of a provider without UDP or IPv6
+  alike (FP2-PROTOCOL.md §3.4). It is not in the tiers that order an answer, not in
+  Online, and not in the order of the Online fallback.
+- **Few providers.** Weights count against each other within a list. A country whose
+  providers are all equally slow is drawn as before, and one whose only passing
+  provider is slow still answers with it first, before any that is lent from Online.
+- **When the measuring fails.** No weight follows the speed, and the draw is the one
+  without the rule, while the read of the downloads fails; while fewer than nine in ten
+  of the providers on offer had their full test within 26 hours; while the speed of
+  fewer than nine in ten native providers is known; and while fewer than three in four
+  keep half of their weight or more, since that many slow providers at once are a slow
+  prober. Otherwise the few that a failing fleet of probers still measures would
+  take the draws of all others. One failed round changes nothing: the downloads
+  before it still count. When the tests stop, the figures age out and the rule ends by
+  itself.
+- **What an operator sees.** The weights in the provider status are the ones of the
+  lists: the export publishes the shares (`{client_score_draw_scales}`).
+- **Observability.** `urnetwork_client_score_draw_scaled` is 1 while the last export
+  followed the speed. `urnetwork_client_score_draw_weight` has the drawn weights
+  `before` and `after` (`stage`), by the share a speed has (`outcome`) and by the
+  length of a country's list (`countries`). `urnetwork_client_score_download_providers`
+  counts the providers by share (`step="preference"`) and country. The log says
+  `[nclm]draw by measured speed:`.
+- **Setting.** `draw_by_download_speed` in the `egress_index` block of provider.yml, on
+  with no config change. False is the kill switch: the next export's weights are the
+  ones without the rule. A change is a config release and a taskworker restart.
+
 ## Metrics derived for ranking
 
 The indexer computes admission and ranking from the same eight-hour URL
@@ -918,6 +959,7 @@ and ARIN flags are gates; they must not be averaged away into a good score.
 | URL success ratio `r` | `S / N` when `N > 0`; otherwise unknown | Quality/speed gate at `r >= 0.8`, and ranking factor |
 | URL success presence | `S >= 1`, read only when `N >= 2` (2026-10-13) | Passing condition for every bucket, Online included; a published country whose measured Online providers have a success below `online_success_country_floor` is exempt; never a probe-admission or quota input |
 | URL ranking weight | Initially `0.1 + 0.9*r` for measured history; `1` when unknown | Multiplies existing reliability/performance selection weight; stays positive even for online providers with errors. Since 2026-10-13 an online provider at `r = 0` has a single measured run or an exempt country |
+| Measured speed | The best full-test download of the last 26 hours against 2 MB/s or what its round trip allows; `0.1` to `1`, `0.5` when unknown, `1` for everyone while the measuring does not tell the providers apart (2026-12-30) | Multiplies the quality/speed selection weight alone; no gate, no tier, not in online |
 | Quality failure index | `ceil(MaxFailureIndex * (1-r))` for measured history; undefined when `N = 0` | Sample-count-normalized quality-tier penalty; more observations at the same ratio cannot worsen the tier |
 | Relative latency | Existing measured relative latency; separately record DNS, connect, TLS, and TTFB timings for diagnosis | Performance ordering within eligible buckets |
 | Throughput | Successful transferred bytes divided by transfer duration after first response byte | Speed ordering; DNS/connection wait is not transfer time |
@@ -926,7 +968,9 @@ and ARIN flags are gates; they must not be averaged away into a good score.
 | Four-hour scheduling count | Unique completed URL-probe attempts in the trailing four hours, including failures and zero-attempt providers | Lowest count first among currently eligible, paced-due providers; distinct from measured-run quota and eight-hour admission evidence |
 
 For quality/speed, the initial selection weight is
-`reliabilityScale * reliabilityWeight * performanceScale * urlRankingWeight`.
+`reliabilityScale * reliabilityWeight * performanceScale * urlRankingWeight`,
+and since 2026-12-30 also times the share of the provider's measured speed ("The
+draw by measured speed"), which online does not have.
 Retain the existing positive reliability/performance scaling floors and clamp
 normalized factors to their valid range. For online, use
 `reliabilityWeight * urlRankingWeight`, then the existing performance ordering.
