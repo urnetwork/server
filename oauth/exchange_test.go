@@ -115,14 +115,26 @@ func (self *exchangeFixture) hosted(t testing.TB) {
 	hostExchangeNetworkLog(t, self.networkId)
 }
 
+// Our servers hold the network's log whatever its plan. A binary with no mark of that hosts every Pro network's log, so
+// there the network has a Pro balance, and an entry 0 at api.
 func hostExchangeNetworkLog(t testing.TB, networkId server.Id) {
 	t.Helper()
-	if !server.SidecarMg2Linked() {
+	if server.SidecarMg2Linked() {
+		if err := model.Testing_HoldNetworkLog(context.Background(), networkId); err != nil {
+			t.Fatal(err)
+		}
 		return
 	}
-	if err := model.Testing_HoldNetworkLog(context.Background(), networkId); err != nil {
-		t.Fatal(err)
-	}
+	now := server.NowUtc()
+	model.AddTransferBalance(context.Background(), &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now.Add(-time.Hour),
+		EndTime:               now.Add(30 * 24 * time.Hour),
+		StartBalanceByteCount: 1024,
+		BalanceByteCount:      1024,
+		Pro:                   true,
+	})
+	installTestHostedGenesis(t)
 }
 
 // A fresh proof of the exchange by key, over token.
