@@ -16,9 +16,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -47,8 +45,8 @@ const (
 	agentSignupAgentSource      = "198.51.100.32:50443"
 )
 
-// A wallet's file: what `ur signup --agent` keeps, whose key is in the key store's item, and what an agent brings to
-// another computer, which has the key itself.
+// A wallet's file: what `ur signup --agent` keeps, with the key itself on a computer that has no key store and the name of
+// the key store's item on another, and what an agent brings to the next computer.
 type agentSignupWallet struct {
 	Blockchain    string `json:"blockchain"`
 	WalletAddress string `json:"wallet_address"`
@@ -86,10 +84,17 @@ func (self *agentSignupComputer) walletPath() string {
 	return filepath.Join(self.state, "agent", "wallet.json")
 }
 
-// The wallet file the sign-up left, which holds no key, and the secret key from the key file that stands in for the
-// keyring on a computer without one: a file a name, the person's alone (DESIGN 5.9, owner decision 1133).
+// The wallet file the sign-up left, which is the person's alone, and the secret key that it holds: this computer has no
+// key store (DESIGN-MCP.md §51.5).
 func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed25519.PrivateKey) {
 	t.Helper()
+	info, err := os.Lstat(self.walletPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode() != 0o600 {
+		t.Fatalf("the wallet's file has the mode %v, want 0600", info.Mode())
+	}
 	content, err := os.ReadFile(self.walletPath())
 	if err != nil {
 		t.Fatal(err)
@@ -98,24 +103,15 @@ func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed255
 	if err := json.Unmarshal(content, wallet); err != nil {
 		t.Fatal(err)
 	}
-	if wallet.SecretKey != "" || wallet.KeyStoreItem == "" {
-		t.Fatalf("the wallet's file holds %d characters of key and names the item %q, want the item alone", len(wallet.SecretKey), wallet.KeyStoreItem)
+	if wallet.SecretKey == "" || wallet.KeyStoreItem != "" {
+		t.Fatalf("the wallet's file holds %d characters of key and names the item %q, want the key alone", len(wallet.SecretKey), wallet.KeyStoreItem)
 	}
-	name := sha256.Sum256([]byte(wallet.KeyStoreItem))
-	path := filepath.Join(self.state, "keystore", hex.EncodeToString(name[:]))
-	info, err := os.Lstat(path)
+	secret, err := base64.StdEncoding.DecodeString(wallet.SecretKey)
 	if err != nil {
-		t.Fatalf("the key file of the wallet's item: %v", err)
-	}
-	if info.Mode() != 0o600 {
-		t.Fatalf("the key file of the wallet's item has the mode %v, want 0600", info.Mode())
-	}
-	secret, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the key in the wallet's file: %v", err)
 	}
 	if len(secret) != ed25519.PrivateKeySize || solana.PrivateKey(secret).PublicKey().String() != wallet.WalletAddress {
-		t.Fatalf("the key file of the wallet's item holds %d bytes, which are not the key of %s", len(secret), wallet.WalletAddress)
+		t.Fatalf("the wallet's file holds %d bytes of key, which are not the key of %s", len(secret), wallet.WalletAddress)
 	}
 	return wallet, secret
 }
