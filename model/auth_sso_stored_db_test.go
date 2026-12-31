@@ -399,7 +399,12 @@ func TestScrubStoredSsoTokensDb(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireCounts("the third run", again, StoredSsoTokenCount{Stored: 9, Held: 2, Unreadable: 1}, StoredSsoUserNameCount{Held: 1})
+		left, leftNames := StoredSsoTokenCount{Stored: 9, Held: 2, Unreadable: 1}, StoredSsoUserNameCount{Held: 1}
+		if !hold {
+			// the second run took the rows of what would be the held account too
+			left, leftNames = StoredSsoTokenCount{Stored: 11, Unreadable: 1}, StoredSsoUserNameCount{}
+		}
+		requireCounts("the third run", again, left, leftNames)
 		if all() != scrubbed {
 			t.Fatal("a run with nothing to do changed a row")
 		}
