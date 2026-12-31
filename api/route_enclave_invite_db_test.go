@@ -401,8 +401,8 @@ func TestEnclaveInviteBody(test *testing.T) {
 			`{"duration_seconds":300,"enclave_id":"` + id + `","incarnation":-1}`,
 			`{"duration_seconds":300,"enclave_id":"` + id + `","incarnation":"1"}`,
 			`{"duration_seconds":300,"enclave_id":"` + id + `","incarnation":18446744073709551615}`,
-			`{"duration_seconds":300,"enclave_id":"ABCDEFAB-0000-0000-0000-000000000001","incarnation":1}`,
-			`{"duration_seconds":300,"enclave_id":"` + strings.ReplaceAll(id, "-", "") + `","incarnation":1}`,
+			`{"duration_seconds":300,"enclave_id":"{` + id + `}","incarnation":1}`,
+			`{"duration_seconds":300,"enclave_id":"` + strings.Replace(id, "-", "", 1) + `","incarnation":1}`,
 			`{"duration_seconds":300,"enclave_id":"00000000-0000-0000-0000-000000000000","incarnation":1}`,
 			`{"duration_seconds":300,"enclave_id":null,"incarnation":1}`,
 			`{"duration_seconds":300,"enclave_id":"` + id + `","incarnation":1,"incarnation":1}`,
@@ -419,8 +419,17 @@ func TestEnclaveInviteBody(test *testing.T) {
 		if cloudInviteKeyCount(self.ctx, self.networkId) != 0 || self.keyOf(enclaveId, 1) != nil {
 			t.Fatal("a malformed body left a key")
 		}
-		if response := post(`{"incarnation":1,"enclave_id":"` + id + `","duration_seconds":900}`); response.Code != http.StatusOK {
-			t.Fatalf("the fields in another order: %d", response.Code)
+		if response := post(`{"incarnation":1,"enclave_id":"` + strings.ReplaceAll(id, "-", "") + `","duration_seconds":900}`); response.Code != http.StatusOK {
+			t.Fatalf("the fields in another order, the id without dashes: %d", response.Code)
+		}
+		// it was the incarnation's one key, whatever the spelling of the next ask
+		for _, again := range []string{id, strings.ToUpper(id), strings.ReplaceAll(id, "-", "")} {
+			if response := post(`{"duration_seconds":300,"enclave_id":"` + again + `","incarnation":1}`); response.Code != http.StatusForbidden {
+				t.Fatalf("a second key for %s: %d", again, response.Code)
+			}
+		}
+		if count := cloudInviteKeyCount(self.ctx, self.networkId); count != 1 {
+			t.Fatalf("%d keys for one incarnation", count)
 		}
 	})
 }

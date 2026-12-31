@@ -71,10 +71,8 @@ const feedbackBodyVersion = 1
 var (
 	// FB section 3's ids: six digits from 100001, room to grow.
 	feedbackEntryPattern = regexp.MustCompile(`^[1-9][0-9]{5,11}$`)
-	// a client_ref, 128 bits as hex (§28.6)
-	feedbackClientRefPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	// an attachment's key: its message's client_ref and its place
-	feedbackAttachmentKeyPattern = regexp.MustCompile(`^([0-9a-f]{32})-([0-9]{1,2})$`)
+	feedbackAttachmentKeyPattern = regexp.MustCompile(`^(.+)-([0-9]{1,2})$`)
 	feedbackSha256Pattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// FB section 10.3's enumerated fields
 	feedbackComponentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -449,10 +447,42 @@ func feedbackWorkedFits(body *sidecar.SupportBody) bool {
 	return body.Worked == ""
 }
 
+// A client_ref, 128 bits (§28.6), as the store keeps it: 32 lower case hex digits. It is taken with or without dashes,
+// so a retry that spells it the other way is still a retry.
+func feedbackClientRef(text string) (string, bool) {
+	clientRef, err := server.ParseId(text)
+	if err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(clientRef.Bytes()), true
+}
+
+// Whether a body names the client_ref of its header, whatever the spelling of either.
+func feedbackClientRefIs(text string, clientRef string) bool {
+	named, ok := feedbackClientRef(text)
+	return ok && named == clientRef
+}
+
+// An attachment's key as the store keeps it, with its two parts: its message's client_ref and its place.
+func feedbackAttachmentKey(text string) (key string, clientRef string, index int, ok bool) {
+	match := feedbackAttachmentKeyPattern.FindStringSubmatch(text)
+	if match == nil {
+		return "", "", 0, false
+	}
+	if clientRef, ok = feedbackClientRef(match[1]); !ok {
+		return "", "", 0, false
+	}
+	index, err := strconv.Atoi(match[2])
+	if err != nil {
+		return "", "", 0, false
+	}
+	return clientRef + "-" + match[2], clientRef, index, true
+}
+
 // The message a post carries, checked: what a refusal says, or the message the store files. entry is the item a
 // follow-up continues, "" for a new one.
 func (self *FeedbackService) parseMessage(caller *FeedbackCaller, request *http.Request, data []byte, entry string) (*feedbackMessage, *feedbackInvalid) {
-	clientRef := request.Header.Get("Idempotency-Key")
+	clientRef, refOk := feedbackClientRef(request.Header.Get("Idempotency-Key"))
 	tier := request.Header.Get(feedbackHeaderTier)
 	approved := request.Header.Get(feedbackHeaderApproved)
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -472,7 +502,7 @@ func (self *FeedbackService) parseMessage(caller *FeedbackCaller, request *http.
 		return nil, &feedbackInvalid{Code: "unsupported_version", Field: "v"}
 	case body.Product != FeedbackProductUrnetwork:
 		return nil, &feedbackInvalid{Code: "product_not_served", Field: "product"}
-	case body.ClientRef != clientRef:
+	case !refOk || !feedbackClientRefIs(body.ClientRef, clientRef):
 		return nil, &feedbackInvalid{Code: "client_ref_mismatch", Field: "client_ref"}
 	case body.Entry != "" && body.Entry != entry:
 		return nil, &feedbackInvalid{Code: "entry_mismatch", Field: "entry"}
@@ -628,7 +658,7 @@ func (self *feedbackReportSender) allowed(caller *FeedbackCaller) bool {
 
 // The report a post carries, checked.
 func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.Request, data []byte) (*feedbackReport, *feedbackInvalid) {
-	clientRef := request.Header.Get("Idempotency-Key")
+	clientRef, refOk := feedbackClientRef(request.Header.Get("Idempotency-Key"))
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	body := &feedbackReportBody{}
@@ -646,7 +676,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		return nil, &feedbackInvalid{Code: "unsupported_version", Field: "v"}
 	case body.Product != FeedbackProductUrnetwork:
 		return nil, &feedbackInvalid{Code: "product_not_served", Field: "product"}
-	case body.ClientRef != clientRef:
+	case !refOk || !feedbackClientRefIs(body.ClientRef, clientRef):
 		return nil, &feedbackInvalid{Code: "client_ref_mismatch", Field: "client_ref"}
 	case body.Tier != string(sidecar.SupportTierAuto):
 		return nil, &feedbackInvalid{Code: "tier_mismatch", Field: "tier"}
@@ -776,7 +806,7 @@ func (self *FeedbackService) admitMessage(writer http.ResponseWriter, request *h
 
 // Serves POST /v1/entries.
 func (self *FeedbackService) servePost(writer http.ResponseWriter, request *http.Request, caller *FeedbackCaller) {
-	if !feedbackClientRefPattern.MatchString(request.Header.Get("Idempotency-Key")) {
+	if _, ok := feedbackClientRef(request.Header.Get("Idempotency-Key")); !ok {
 		feedbackWriteError(writer, http.StatusBadRequest, "invalid_idempotency_key", nil)
 		return
 	}
@@ -861,7 +891,7 @@ func (self *FeedbackService) serveFollowup(writer http.ResponseWriter, request *
 		feedbackWriteError(writer, http.StatusNotFound, "not_found", nil)
 		return
 	}
-	if !feedbackClientRefPattern.MatchString(request.Header.Get("Idempotency-Key")) {
+	if _, ok := feedbackClientRef(request.Header.Get("Idempotency-Key")); !ok {
 		feedbackWriteError(writer, http.StatusBadRequest, "invalid_idempotency_key", nil)
 		return
 	}
@@ -903,14 +933,8 @@ func (self *FeedbackService) serveAttachment(writer http.ResponseWriter, request
 		feedbackWriteError(writer, http.StatusForbidden, "scope_required", nil)
 		return
 	}
-	key := request.Header.Get("Idempotency-Key")
-	match := feedbackAttachmentKeyPattern.FindStringSubmatch(key)
-	if match == nil {
-		feedbackWriteError(writer, http.StatusBadRequest, "invalid_idempotency_key", nil)
-		return
-	}
-	index, err := strconv.Atoi(match[2])
-	if err != nil || self.settings.FileMaxCount < index {
+	key, clientRef, index, ok := feedbackAttachmentKey(request.Header.Get("Idempotency-Key"))
+	if !ok || self.settings.FileMaxCount < index {
 		feedbackWriteError(writer, http.StatusBadRequest, "invalid_idempotency_key", nil)
 		return
 	}
@@ -941,7 +965,7 @@ func (self *FeedbackService) serveAttachment(writer http.ResponseWriter, request
 		Caller:      caller,
 		EntryId:     entryId,
 		Key:         key,
-		ClientRef:   match[1],
+		ClientRef:   clientRef,
 		Index:       index,
 		ContentType: contentType,
 		ByteCount:   int64(len(data)),
@@ -991,8 +1015,8 @@ func (self *FeedbackService) serveAttachment(writer http.ResponseWriter, request
 
 // Serves GET /v1/entries?client_ref=.
 func (self *FeedbackService) serveLookup(writer http.ResponseWriter, request *http.Request, caller *FeedbackCaller) {
-	clientRef := request.URL.Query().Get("client_ref")
-	if !feedbackClientRefPattern.MatchString(clientRef) {
+	clientRef, ok := feedbackClientRef(request.URL.Query().Get("client_ref"))
+	if !ok {
 		feedbackWriteError(writer, http.StatusBadRequest, "invalid_client_ref", nil)
 		return
 	}

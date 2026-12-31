@@ -32,6 +32,7 @@ func TestExtenderActivationRunKeepsOnlyAWellFormedId(t *testing.T) {
 	}{
 		{runId: testExtenderRunId, expected: testExtenderRunId},
 		{runId: strings.ToUpper(testExtenderRunId), expected: testExtenderRunId},
+		{runId: "00112233-4455-6677-8899-aabbccddeeff", expected: testExtenderRunId},
 		{runId: "", expected: ""},
 		// one byte short and one byte long
 		{runId: testExtenderRunId[:30], expected: ""},
@@ -40,8 +41,8 @@ func TestExtenderActivationRunKeepsOnlyAWellFormedId(t *testing.T) {
 		{runId: testExtenderRunId[:31], expected: ""},
 		{runId: "g" + testExtenderRunId[1:], expected: ""},
 		{runId: "0x" + testExtenderRunId[2:], expected: ""},
-		// a uuid is 128 bits too, but not the form the field names
-		{runId: "00112233-4455-6677-8899-aabbccddeeff", expected: ""},
+		// a dash out of its place
+		{runId: "0011223-34455-6677-8899-aabbccddeeff", expected: ""},
 	} {
 		runId, _, _ := extenderActivationRun(&ExtenderActivateArgs{RunId: c.runId}, now)
 		if c.expected == "" {

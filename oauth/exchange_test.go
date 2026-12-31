@@ -448,6 +448,34 @@ func TestExchangeRefusesA65thRepoScope(t *testing.T) {
 	requireExchangeRefused(t, "not a scope", err, ErrInvalidScope)
 }
 
+// A scope is its id, whatever the spelling: two spellings are one scope, asked
+// of the source once and in the one text the services compare.
+func TestExchangeCountsAScopeInTwoSpellingsOnce(t *testing.T) {
+	repoId, memberId := server.NewId().String(), server.NewId().String()
+	plain := func(id string) string { return strings.ReplaceAll(id, "-", "") }
+	scopes, err := exchangeScopes(strings.Join([]string{
+		"repo:" + plain(repoId) + ":r", "repo:" + repoId + ":r", "repo:" + strings.ToUpper(repoId) + ":r",
+		"repo:" + plain(repoId) + ":admin",
+		"recovery:" + plain(memberId), "recovery:" + memberId,
+		"repo:" + repoId[1:] + ":r", "feedback:send",
+	}, " "))
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, scopes, []string{
+		"repo:" + repoId + ":r", "repo:" + repoId + ":admin", "recovery:" + memberId,
+		"repo:" + repoId[1:] + ":r", "feedback:send",
+	})
+
+	// 64 repo: scopes stay 64 when each is asked in both spellings
+	repoScopes := []string{}
+	for range ServiceTokenMaxRepoScopeCount {
+		id := server.NewId().String()
+		repoScopes = append(repoScopes, "repo:"+id+":r", "repo:"+plain(id)+":r")
+	}
+	scopes, err = exchangeScopes(strings.Join(repoScopes, " "))
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, len(scopes), ServiceTokenMaxRepoScopeCount)
+}
+
 // A projection's source grants what its rows give: at most what was asked, with
 // its position, member and actor in the claims, 64 repo: scopes included.
 type grantEverythingSource struct {

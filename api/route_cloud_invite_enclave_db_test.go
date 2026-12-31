@@ -148,7 +148,7 @@ func TestCloudInviteOfAnEnclaveBody(test *testing.T) {
 			`{"duration_seconds":300,"enclave_id":""}`,
 			`{"duration_seconds":300,"enclave_id":7}`,
 			`{"duration_seconds":300,"enclave_id":["` + id + `"]}`,
-			`{"duration_seconds":300,"enclave_id":"` + strings.ToUpper(id) + `"}`,
+			`{"duration_seconds":300,"enclave_id":"` + strings.Replace(id, "-", "", 1) + `"}`,
 			`{"duration_seconds":300,"enclave_id":"{` + id + `}"}`,
 			`{"duration_seconds":300,"enclave_id":"` + server.Id{}.String() + `"}`,
 			`{"duration_seconds":300,"enclave_id":"` + id + `","enclave_id":"` + id + `"}`,
@@ -169,8 +169,9 @@ func TestCloudInviteOfAnEnclaveBody(test *testing.T) {
 			t.Fatalf("%d keys after refused bodies", count)
 		}
 		for body, tagCount := range map[string]int{
-			`{"enclave_id":"` + id + `","duration_seconds":900}`: 2,
-			`{"duration_seconds":900}`:                           0,
+			`{"enclave_id":"` + id + `","duration_seconds":900}`:                              2,
+			`{"enclave_id":"` + strings.ReplaceAll(id, "-", "") + `","duration_seconds":900}`: 2,
+			`{"duration_seconds":900}`:                                                        0,
 		} {
 			response := self.askCloud(self.bearer, body)
 			result := map[string]string{}

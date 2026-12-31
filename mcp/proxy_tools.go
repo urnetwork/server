@@ -123,7 +123,10 @@ func structuredToolResult(text string, out any) (*mcpsdk.CallToolResult, error) 
 // Refuses a network argument that names a network other than the token's,
 // by id or by name. Nil when it is omitted or names the token's.
 func refuseOtherNetwork(clientSession *session.ClientSession, network string) *mcpsdk.CallToolResult {
-	if network == "" || network == clientSession.ByJwt.NetworkId.String() {
+	if network == "" {
+		return nil
+	}
+	if networkId, err := server.ParseId(network); err == nil && networkId == clientSession.ByJwt.NetworkId {
 		return nil
 	}
 	if tokenNetwork := model.GetNetwork(clientSession); tokenNetwork != nil && tokenNetwork.NetworkName == network {
@@ -278,6 +281,6 @@ func proxyReleaseTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk
 		glog.Infof("[mcp]proxy_release error = %v\n", err)
 		return fetchErrorResult(MsgProxyReleaseError), nil
 	}
-	out := &ProxyReleaseResult{ProxyId: args.ProxyId, Released: true}
+	out := &ProxyReleaseResult{ProxyId: proxyId.String(), Released: true}
 	return structuredToolResult("Released the proxy", out)
 }

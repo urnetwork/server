@@ -186,19 +186,20 @@ func authKeyBearer(authKeyId server.Id, secret []byte) string {
 	return authKeyPrefix + authKeyEncoding.EncodeToString(authKeyId.Bytes()) + "-" + authKeyEncoding.EncodeToString(secret)
 }
 
-// The tag ids of a request: each 32 lowercase hex characters, 16 bytes that are
-// not an autogroup's form (fifteen zero bytes, then the autogroup), distinct, at
-// most maxTagCount.
+// The tag ids of a request: each an id, with or without dashes, that is not an
+// autogroup's form (fifteen zero bytes, then the autogroup), distinct whatever
+// their spelling, at most maxTagCount.
 func parseAuthKeyTagIds(tags []string, maxTagCount int) ([][]byte, error) {
 	if maxTagCount < len(tags) {
 		return nil, fmt.Errorf("An auth key carries at most %d tags.", maxTagCount)
 	}
 	tagIds := [][]byte{}
 	for _, tag := range tags {
-		tagId, err := hex.DecodeString(tag)
-		if err != nil || len(tagId) != authKeyTagIdByteCount || hex.EncodeToString(tagId) != tag {
-			return nil, errors.New("A tag is its id, 32 lowercase hex characters, never its name.")
+		id, err := server.ParseId(tag)
+		if err != nil {
+			return nil, errors.New("A tag is its id, never its name.")
 		}
+		tagId := id.Bytes()
 		if bytes.Equal(tagId[:authKeyTagIdByteCount-1], make([]byte, authKeyTagIdByteCount-1)) {
 			return nil, errors.New("A tag id cannot name an autogroup.")
 		}

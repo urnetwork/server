@@ -310,10 +310,17 @@ func TestComputeSnTopSnapshotDb(t *testing.T) {
 		// the cursor stays pinned to its snapshot and filter
 		_, err = GetSnTop(&SnTopArgs{Cursor: *board.Next, Filter: "claimed"}, sessionB)
 		connect.AssertNotEqual(t, err, nil)
-		pinned, err := GetSnTop(&SnTopArgs{Snapshot: result.SnapshotId.String()}, anonymous)
+		pinned, err := GetSnTop(&SnTopArgs{Snapshot: strings.ReplaceAll(result.SnapshotId.String(), "-", "")}, anonymous)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, pinned.Snapshot.Id, result.SnapshotId.String())
 		connect.AssertEqual(t, len(pinned.Rows), 3)
+		// the cursor is the second snapshot's, however that is spelled
+		for _, snapshot := range []string{board.Snapshot.Id, strings.ReplaceAll(board.Snapshot.Id, "-", "")} {
+			_, err = GetSnTop(&SnTopArgs{Cursor: *board.Next, Snapshot: snapshot}, anonymous)
+			connect.AssertEqual(t, err, nil)
+		}
+		_, err = GetSnTop(&SnTopArgs{Cursor: *board.Next, Snapshot: strings.ReplaceAll(result.SnapshotId.String(), "-", "")}, anonymous)
+		connect.AssertNotEqual(t, err, nil)
 		_, err = GetSnTop(&SnTopArgs{Snapshot: server.NewId().String()}, anonymous)
 		connect.AssertNotEqual(t, err, nil)
 		_, err = GetSnTop(&SnTopArgs{Filter: "everything"}, anonymous)

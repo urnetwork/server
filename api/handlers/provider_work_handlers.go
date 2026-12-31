@@ -17,6 +17,7 @@ import (
 
 	"github.com/urfoundation/sn/payoutartifact"
 	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 )
@@ -30,8 +31,17 @@ func NewProviderWorkHandlers() *ProviderWorkHandlers {
 	return &ProviderWorkHandlers{slots: make(chan struct{}, 4)}
 }
 
-// Exact fixed-size public selectors reject alternative spellings and zero ids.
+// Exact fixed-size public selectors: an id with or without dashes, any longer
+// value in its one spelling, and never zero.
 func providerWorkSelector(value string, output []byte) error {
+	if len(output) == len(server.Id{}) {
+		id, err := server.ParseId(value)
+		if err != nil || id == (server.Id{}) {
+			return model.ErrProviderWorkInvalid
+		}
+		copy(output, id.Bytes())
+		return nil
+	}
 	raw, err := hex.DecodeString(value)
 	if err != nil || len(raw) != len(output) || hex.EncodeToString(raw) != value || bytes.Equal(raw, make([]byte, len(raw))) {
 		return model.ErrProviderWorkInvalid

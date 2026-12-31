@@ -142,9 +142,19 @@ func TestBridgeShareRoutesLookClaimListAndEnd(t *testing.T) {
 			tb.Errorf("z's list: %d %s", w.Code, w.Body.String())
 		}
 
+		// the id without dashes is the same share, to the same callers
+		plainPath := fmt.Sprintf("/network/bridge/share/%x", invited.ShareId.Bytes())
+		dashed := y.serve(http.MethodGet, path, y.sidecar.authorization(), nil)
+		plain := y.serve(http.MethodGet, plainPath, y.sidecar.authorization(), nil)
+		if dashed.Code != http.StatusOK || plain.Code != dashed.Code || plain.Body.String() != dashed.Body.String() {
+			tb.Errorf("the share by its id without dashes: %d %s, with them %d %s", plain.Code, plain.Body.String(), dashed.Code, dashed.Body.String())
+		}
+		z.call(tb, http.MethodGet, plainPath, z.sidecar.authorization(), nil, http.StatusNotFound, nil)
+		z.call(tb, http.MethodDelete, plainPath, z.sidecar.authorization(), nil, http.StatusNotFound, nil)
+
 		z.call(tb, http.MethodDelete, path, z.sidecar.authorization(), nil, http.StatusNotFound, nil)
 		var ended model.EndNetworkBridgeShareResult
-		x.call(tb, http.MethodDelete, path, x.sidecar.authorization(), nil, http.StatusOK, &ended)
+		x.call(tb, http.MethodDelete, plainPath, x.sidecar.authorization(), nil, http.StatusOK, &ended)
 		if ended.ShareId != invited.ShareId {
 			tb.Errorf("the end: %+v", ended)
 		}

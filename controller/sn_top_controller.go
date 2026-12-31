@@ -514,8 +514,10 @@ func GetSnTop(args *SnTopArgs, clientSession *session.ClientSession) (*SnTopResu
 		if args.Filter != "" && cursor.Filter != filter {
 			return nil, errors.New("400 The cursor belongs to another filter.")
 		}
-		if args.Snapshot != "" && args.Snapshot != cursor.SnapshotId.String() {
-			return nil, errors.New("400 The cursor belongs to another snapshot.")
+		if args.Snapshot != "" {
+			if snapshotId, err := server.ParseId(args.Snapshot); err != nil || snapshotId != cursor.SnapshotId {
+				return nil, errors.New("400 The cursor belongs to another snapshot.")
+			}
 		}
 		filter = cursor.Filter
 		afterPosition = cursor.Position
