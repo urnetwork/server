@@ -270,6 +270,8 @@ type rec6Reply struct {
 	// the event.
 	Printed   []string `json:"printed,omitempty"`
 	Complaint string   `json:"complaint,omitempty"`
+	// The session's start gave it the open threads of its folder.
+	Threads bool `json:"threads,omitempty"`
 }
 
 // A test binary started under a harness's name with a session is that harness, before the testing package reads a flag.
@@ -385,8 +387,10 @@ func (self *rec6Session) open(ctx context.Context) (*rec6Reply, error) {
 		}
 		if notice := rec6SystemMessage([]byte(hook.Printed)); notice != "" && notice == self.start.Notice && shown == "" {
 			shown = notice
-		} else if !userRecordSessionContext([]byte(hook.Printed), self.harness.wire.start.fields["source"]) {
+		} else if threads, ok := userRecordSessionThreads([]byte(hook.Printed), self.harness.wire.start.fields["source"]); !ok {
 			return reply, fmt.Errorf("the %s hook of %s answered %q", hook.Event, hook.File, hook.Printed)
+		} else if threads {
+			reply.Threads = true
 		}
 		reply.Printed = append(reply.Printed, hook.Printed)
 	}

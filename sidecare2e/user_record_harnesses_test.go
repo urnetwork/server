@@ -370,7 +370,8 @@ func (self *rec6World) tainted(run *inst1Run) (bool, error) {
 
 // The one run of an ended session once the phone reads it whole: its harness, its prompts and each call once. A session
 // that found its configuration changed is tainted by it and says so. One that started with the folder's open threads as
-// context is tainted by that text, with no gap (DESIGN-COMPUTE §36.14). Any other is not.
+// context is tainted by that text, with no gap (DESIGN-COMPUTE §36.14). Any other is not, one that started with the text on
+// ur alone among them (§60.7a).
 func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *rec6Window, changed bool) *inst1Run {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
@@ -383,7 +384,7 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 	if changed {
 		gaps = append(gaps, inst1GapConfigChanged)
 	}
-	taints := changed || len(window.opened.Printed) != 0
+	taints := changed || window.opened.Threads
 	slices.Sort(gaps)
 	calls := slices.Sorted(slices.Values(window.calls))
 	var found *inst1Run
