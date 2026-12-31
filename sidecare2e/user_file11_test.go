@@ -113,7 +113,7 @@ func TestE2eUserFile11(t *testing.T) {
 		desk.script(
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userFile11Prompt},
 				ToolCalls: []*computetest.ScriptedToolCall{userToolScriptedCall(t, "find-plan", "find", map[string]any{"pattern": "secret-plan-3.md", "path": notes.remote})}},
-			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "find-plan", ToolResultText: notes.url(userFile11Path(3))},
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "find-plan", ToolResultText: notes.shown(userFile11Path(3))},
 				ToolCalls: []*computetest.ScriptedToolCall{userToolScriptedCall(t, "read-plan", sidecar.HarnessToolEvsRead, map[string]any{"repo": notes.id.String(), "path": userFile11Path(3)})}},
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "read-plan", ToolResultText: userFile11Body}, Text: []string{userFile11Answer}},
 		)

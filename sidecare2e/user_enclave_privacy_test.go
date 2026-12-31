@@ -246,7 +246,7 @@ func checkUserEnc3Mailbox(ctx context.Context, t testing.TB, session *userEnc3Mc
 	fenceBegin := mcp.McpUntrustedBegin + "\n"
 	fenceEnd := "\n" + mcp.McpUntrustedEnd
 	message := listed.Data.Messages[0]
-	if message.Id == "" || message.Repo != mailboxId.String() || message.Subject != fenceBegin+subject+fenceEnd {
+	if message.Id == "" || message.Repo != "id:"+mailboxId.String() || message.Subject != fenceBegin+subject+fenceEnd {
 		t.Fatal("the mailbox view did not name its own fenced fixture message")
 	}
 	var read struct {

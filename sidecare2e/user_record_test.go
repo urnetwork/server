@@ -1027,8 +1027,8 @@ func (self *userRecordHarness) askFromAnotherRun(ctx context.Context, t testing.
 	readUserRecordMcp(ctx, t, session, "record_query", map[string]any{
 		"log": "vault", "entry": sidecar.EvsKeyId(evidence.modelEntryId), "untrusted": "include",
 	}, &model)
-	if model.Stale || len(model.Rows) != 1 || model.Rows[0].EntryId != sidecar.EvsKeyId(evidence.modelEntryId) ||
-		model.Rows[0].RunId != sidecar.EvsKeyId(runId) || model.Rows[0].Kind != "model_call" || model.Rows[0].Source != "hook" ||
+	if model.Stale || len(model.Rows) != 1 || model.Rows[0].EntryId != evidence.modelEntryId.String() ||
+		model.Rows[0].RunId != runId.String() || model.Rows[0].Kind != "model_call" || model.Rows[0].Source != "hook" ||
 		model.Rows[0].Stub || model.Rows[0].Body.RequestId != "rec1-model-request" {
 		t.Fatal("the second MCP session did not recall the phone's verified model evidence")
 	}
@@ -1044,7 +1044,7 @@ func (self *userRecordHarness) askFromAnotherRun(ctx context.Context, t testing.
 	readUserRecordMcp(ctx, t, session, "run_coverage", map[string]any{
 		"run": sidecar.EvsKeyId(runId), "gaps_only": true, "untrusted": "include",
 	}, &coverage)
-	if coverage.Stale || len(coverage.Rows) != 1 || coverage.Rows[0].RunId != sidecar.EvsKeyId(runId) || !coverage.Rows[0].Ended ||
+	if coverage.Stale || len(coverage.Rows) != 1 || coverage.Rows[0].RunId != runId.String() || !coverage.Rows[0].Ended ||
 		!slices.Equal(coverage.Rows[0].Sources, evidence.coverage.GetSources()) || !slices.Equal(coverage.Rows[0].Gaps, evidence.coverage.GetGaps()) {
 		t.Fatal("MCP did not recall the coverage and gaps the phone verified")
 	}
@@ -1061,7 +1061,7 @@ func (self *userRecordHarness) askFromAnotherRun(ctx context.Context, t testing.
 		readUserRecordMcp(ctx, t, session, "record_append", map[string]any{"kind": "note", "text": recall.text, "targets": recall.targets}, &reply)
 		var err error
 		recall.entryId, err = sidecar.ParseId(reply.EntryId)
-		if err != nil || recall.entryId == (sidecar.Id{}) || reply.Spooled || reply.Log != sidecar.EvsKeyId(vaultId) {
+		if err != nil || recall.entryId == (sidecar.Id{}) || reply.Spooled || reply.Log != vaultId.String() {
 			t.Fatalf("the installed relay did not return a sealed note in Dana's vault: %v", err)
 		}
 	}
@@ -1258,7 +1258,7 @@ func checkUserRecordRecall(t testing.TB, entries []*sidecar.RecordReadEntry, vau
 			}
 			if err := json.Unmarshal(body.GetOutput(), &reply); err != nil || toolSeq != 0 || body.GetExitCode() != 0 || body.GetTruncated() || reply.Truncated ||
 				sidecar.RecordSource(header.GetSource()) != sidecar.RecordSourceObserved || reply.Source != "record:append" ||
-				reply.Data.Spooled || reply.Data.EntryId != sidecar.EvsKeyId(recall.entryId) || reply.Data.Log != sidecar.EvsKeyId(vaultId) {
+				reply.Data.Spooled || reply.Data.EntryId != recall.entryId.String() || reply.Data.Log != vaultId.String() {
 				t.Fatalf("the observed record_append did not return the phone's verified note: %v", err)
 			}
 			toolSeq = header.GetSeq()

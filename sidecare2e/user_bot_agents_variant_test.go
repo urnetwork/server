@@ -164,8 +164,10 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		session, closeSession := openUserBot3LaptopMcp(ctx, t, laptop.s5NativeUr)
 		var reviewer sidecar.AgentRegisterToolResult
 		readUserRecordMcp(ctx, t, session, sidecar.AgentToolRegister, map[string]any{"name": "builder"}, &reviewer)
-		reviewerRepoId, err := sidecar.ParseId(reviewer.AgentRepo)
-		if err != nil || reviewer.Name != "builder-2" || reviewerRepoId == parser.card.InboxRepoId || reviewer.AgentsRepo != hex.EncodeToString(me.AgentsRepoId[:]) {
+		// a tool names a repo that has no name by its id
+		reviewerRepoId, err := sidecar.ParseToolId(reviewer.AgentRepo)
+		if err != nil || reviewer.AgentRepo != "id:"+reviewerRepoId.String() || reviewer.Name != "builder-2" || reviewerRepoId == parser.card.InboxRepoId ||
+			reviewer.AgentsRepo != "id:"+me.AgentsRepoId.String() {
 			t.Fatalf("the second agent of one name: %+v, %v", reviewer, err)
 		}
 		keys(reviewerRepoId)
@@ -306,7 +308,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if taken = append(taken, take()...); len(taken) != 1 || taken[0].Id != broadcast.Id || taken[0].Body != notice ||
+		if taken = append(taken, take()...); len(taken) != 1 || taken[0].Id != sidecar.ToolIdTextOf(broadcast.Id) || taken[0].Body != notice ||
 			taken[0].Trust != string(sidecar.AgentMessageTrustPerson) || !taken[0].FromVerified {
 			t.Fatalf("the returning agent took %+v, wanted the broadcast once", taken)
 		}
@@ -384,14 +386,14 @@ func checkUserBot3VariantReview(ctx context.Context, t testing.TB, session *mcpc
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(found.Rows) != 1 || found.Rows[0].EntryId != target || found.Rows[0].RunId != sidecar.EvsKeyId(run.Id()) || found.Rows[0].Stub {
+	if len(found.Rows) != 1 || found.Rows[0].EntryId != view.Calls[0].EntryId.String() || found.Rows[0].RunId != run.Id().String() || found.Rows[0].Stub {
 		t.Fatalf("the laptop's agent did not read the parser's call: %+v", found.Rows)
 	}
 	const review = "The retry test repeats, keep it."
 	var noted userRecordRecallReply
 	readUserRecordMcp(ctx, t, session, sidecar.HarnessToolRecordAppend, map[string]any{"kind": "note", "text": review, "targets": []string{"entry:" + target}}, &noted)
 	noteId, err := sidecar.ParseId(noted.EntryId)
-	if err != nil || noted.Log != sidecar.EvsKeyId(vaultId) {
+	if err != nil || noted.Log != vaultId.String() {
 		t.Fatalf("the laptop's note is not in Dana's vault: %+v, %v", noted, err)
 	}
 	reader := record.Reader()

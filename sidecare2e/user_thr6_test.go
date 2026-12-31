@@ -364,7 +364,7 @@ func (self *thr6Work) lastWeek(ctx context.Context, t testing.TB) {
 	session.close()
 	review := self.want(ctx, t, "last week", 0, 3)
 	for _, name := range names {
-		if row, _ := thrBranchRow(t, review, self.till, name); row == nil || row.Id != self.threads[name] || !strings.Contains(row.Title, thr6Private) {
+		if row, _ := thrBranchRow(t, review, self.till, name); row == nil || sidecar.ToolIdTextOf(row.Id) != self.threads[name] || !strings.Contains(row.Title, thr6Private) {
 			t.Fatalf("the scan does not take %s for the branch the session filed\n%s", name, thrLeftText(review))
 		}
 	}
@@ -396,7 +396,7 @@ func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 	session := self.claude.open(ctx, "sam-till")
 	self.atTill = session
 	given := session.begin(ctx, "startup")
-	lines := regexp.MustCompile(`(?m)^[0-9a-f]{32} \| .*$`).FindAllString(given, -1)
+	lines := regexp.MustCompile(`(?m)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} \| .*$`).FindAllString(given, -1)
 	if len(lines) != 3 {
 		t.Fatalf("the session starts with %d threads:\n%s\n%s", len(lines), given, self.startReasons(ctx, session))
 	}

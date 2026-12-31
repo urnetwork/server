@@ -126,10 +126,17 @@ func TestE2eAgentsConcurrentThread(t *testing.T) {
 			world.FailProgress(t, "concurrent Harness and MCP replies", errors.Join(builderErr, reviewerErr), nil)
 		}
 		for _, reply := range []*sidecar.AgentSendToolResult{builderReply, reviewerReply} {
-			if reply == nil || reply.Thread != opened.Thread || reply.Repo != opened.Repo || reply.Id == "" || reply.Seq != 2 || reply.Kind != string(sidecar.AgentMessageKindReply) {
+			// a tool writes ids with dashes, and names a repo that has no name by its id
+			if reply == nil || reply.Thread != sidecar.ToolIdTextOf(opened.Thread) || reply.Repo != "id:"+sidecar.ToolIdTextOf(opened.Repo) ||
+				reply.Seq != 2 || reply.Kind != string(sidecar.AgentMessageKindReply) {
 				t.Fatalf("concurrent reply = %+v, opening message = %+v", reply, opened)
 			}
+			if id, err := sidecar.ParseId(reply.Id); err != nil || id.String() != reply.Id {
+				t.Fatalf("a concurrent reply is named %q: %v", reply.Id, err)
+			}
 		}
+		// the inboxes name the replies by their 32 digits
+		builderId, reviewerId := sidecar.ToolIdDigits(builderReply.Id), sidecar.ToolIdDigits(reviewerReply.Id)
 		if builderReply.Id == reviewerReply.Id || reviewerReply.To != "builder" || builderReply.To != "me" {
 			t.Fatalf("concurrent replies = %+v and %+v", builderReply, reviewerReply)
 		}
@@ -138,11 +145,11 @@ func TestE2eAgentsConcurrentThread(t *testing.T) {
 			from, body string
 			trust      sidecar.AgentMessageTrustClass
 		}{
-			opened.Id:        {"person", openingBody, sidecar.AgentMessageTrustPerson},
-			builderReply.Id:  {"builder", builderBody, sidecar.AgentMessageTrustMemberRun},
-			reviewerReply.Id: {"reviewer", reviewerBody, sidecar.AgentMessageTrustUntrusted},
+			opened.Id:  {"person", openingBody, sidecar.AgentMessageTrustPerson},
+			builderId:  {"builder", builderBody, sidecar.AgentMessageTrustMemberRun},
+			reviewerId: {"reviewer", reviewerBody, sidecar.AgentMessageTrustUntrusted},
 		}
-		replyIds := []string{builderReply.Id, reviewerReply.Id}
+		replyIds := []string{builderId, reviewerId}
 		slices.Sort(replyIds)
 		order := []string{opened.Id, replyIds[0], replyIds[1]}
 		for i, client := range clients {
@@ -162,7 +169,7 @@ func TestE2eAgentsConcurrentThread(t *testing.T) {
 		if answer, err := clients[0].SendAsPerson(ctx, &sidecar.AgentPersonSendArgs{Thread: opened.Thread, To: "builder", Body: "An extra reply."}); answer != nil || !errors.Is(err, sidecar.ErrAgentThreadFull) {
 			t.Fatalf("the full thread accepted another message: %+v, %v", answer, err)
 		}
-		checkAgentsInboxTaint(t, ctx, clients[0], opened.Thread, reviewerReply.Id, reviewerBody)
+		checkAgentsInboxTaint(t, ctx, clients[0], opened.Thread, reviewerId, reviewerBody)
 		checkAgentsIdleWatch(t, ctx, world, network, clients[0], clients[2], person.InboxRepoId)
 	})
 }

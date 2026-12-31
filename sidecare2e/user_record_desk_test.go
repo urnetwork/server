@@ -370,7 +370,7 @@ func (self *userRecDesk) open(ctx context.Context, t testing.TB, lines []*userRe
 				} `json:"rows"`
 			}
 			readUserRecordMcp(ctx, t, session, "record_query", map[string]any{"log": "vault", "entry": line.Entry, "untrusted": "include"}, &page)
-			if len(page.Rows) != 1 || page.Rows[0].EntryId != line.Entry || page.Rows[0].Body == nil {
+			if len(page.Rows) != 1 || page.Rows[0].EntryId != sidecar.ToolIdTextOf(line.Entry) || page.Rows[0].Body == nil {
 				t.Fatalf("the laptop reads the %s %s as %+v", line.Kind, line.Entry, page.Rows)
 			}
 			fields = page.Rows[0].Body

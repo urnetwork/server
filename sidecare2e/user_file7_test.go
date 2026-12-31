@@ -128,7 +128,7 @@ func TestE2eUserFile7(t *testing.T) {
 			t.Errorf("ur find by the token gave %v, want the two files whose names hold it", rows)
 		}
 		for _, row := range rows {
-			if path, why, _ := strings.Cut(row, " — "); path != ops.url(named) && path != app.url(linked) || strings.Contains(why, token) {
+			if path, why, _ := strings.Cut(row, " — "); path != ops.shown(named) && path != app.shown(linked) || strings.Contains(why, token) {
 				t.Errorf("ur find by the token printed %q", row)
 			}
 		}

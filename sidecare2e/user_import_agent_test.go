@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -294,7 +293,7 @@ func TestE2eUserImp8(t *testing.T) {
 		}
 		awaitWorldRepoKeys(t, ctx, world.World, world.network, inbox)
 		opened := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: string(importAgent), Subject: "Notes", Body: first})
-		if opened.Repo != hex.EncodeToString(inbox[:]) || opened.Thread == thread.String() {
+		if opened.Repo != "id:"+inbox.String() || opened.Thread == sidecar.Id(thread).String() {
 			t.Fatalf("the question that opens a thread went to %+v, not to the import's inbox %v", opened, inbox)
 		}
 		awaitPassiveVaultT3(t, ctx, "the first question to reach the import", func(ctx context.Context) (bool, error) {
@@ -311,7 +310,7 @@ func TestE2eUserImp8(t *testing.T) {
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		room.requireAnswered(ctx, t)
 		arrived = awaitImportMessages(ctx, t, laptop, "planner", 1)
-		if message := arrived[0].Message.Message; message.Body != replied || message.Thread.String() != opened.Thread || message.From.Name != importAgent || !arrived[0].Taints {
+		if message := arrived[0].Message.Message; message.Body != replied || sidecar.Id(message.Thread).String() != opened.Thread || message.From.Name != importAgent || !arrived[0].Taints {
 			t.Fatalf("the import's answer in its own inbox arrived as %+v (taints %t)", message, arrived[0].Taints)
 		}
 		requireNoMessages(ctx, t, laptop, checker)
@@ -347,7 +346,7 @@ func TestE2eUserImp8(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Dana writes to her import: %v", err)
 		}
-		if repo := hex.EncodeToString(written.RepoId[:]); repo != delivered.Repo {
+		if repo := "id:" + written.RepoId.String(); repo != delivered.Repo {
 			t.Fatalf("Dana's words went to the repo %s, and the planner's to %s", repo, delivered.Repo)
 		}
 		room.noticesChange(t, delivered.Repo)
@@ -406,7 +405,7 @@ func (self *userImportRoomWorld) awaitImportAgent(ctx context.Context, t testing
 // does once it is attached to its network (EvsComponent.Attach). What the device reads then, and does, is its own.
 func (self *userImportRoom) noticesChange(t testing.TB, repo string) {
 	t.Helper()
-	repoId, err := sidecar.ParseId(repo)
+	repoId, err := sidecar.ParseToolId(repo)
 	if err != nil {
 		t.Fatalf("the repo %q a message went to: %v", repo, err)
 	}

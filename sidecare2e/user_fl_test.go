@@ -220,14 +220,16 @@ func checkUserFlAgentRun(t testing.TB, ctx context.Context, device *userFlDevice
 	if !tell.Decode("isError", &failed) || failed || !tell.Decode("result", &sent) {
 		t.Fatalf("the agent's note did not leave: %s", tell.Field("result"))
 	}
-	repoId, err := sidecar.ParseId(sent.Details.Repo)
-	if err != nil {
-		t.Fatal(err)
+	// the tool names the repo, which has no name, as "id:" and its id, and the thread by its id with dashes
+	repoId, err := sidecar.ParseToolId(sent.Details.Repo)
+	if err != nil || sent.Details.Repo != "id:"+repoId.String() {
+		t.Fatalf("the agent's note went to the repo %q: %v", sent.Details.Repo, err)
 	}
-	threadId, err := sidecar.ParseAgentThreadId(sent.Details.Thread)
-	if err != nil {
-		t.Fatal(err)
+	asked, err := sidecar.ParseId(sent.Details.Thread)
+	if err != nil || asked.String() != sent.Details.Thread {
+		t.Fatalf("the agent's note went to the thread %q: %v", sent.Details.Thread, err)
 	}
+	threadId := sidecar.AgentThreadId(asked)
 	client, err := device.Sidecar().AgentsClient()
 	if err != nil {
 		t.Fatal(err)

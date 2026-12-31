@@ -412,7 +412,7 @@ func requireUserRec1Recall(t testing.TB, session *userFlSession, first *userRecR
 		"kind": sidecar.RecordKindToolCall.String(), "untrusted": "include"}), &found)
 	names := []string{}
 	for _, row := range found.Rows {
-		if row.RunId != sidecar.EvsKeyId(runId) || row.Source != "hook" || row.Body != nil {
+		if row.RunId != runId.String() || row.Source != "hook" || row.Body != nil {
 			t.Errorf("the other session reads a call of run %s by %s, with a body %t before it asks for one", row.RunId, row.Source, row.Body != nil)
 		}
 		// a list withholds what a call printed, and the entry asked for by its id gives it

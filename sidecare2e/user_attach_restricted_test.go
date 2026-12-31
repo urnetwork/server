@@ -168,7 +168,7 @@ func TestE2eUserAttach6(t *testing.T) {
 		sent := planner.work(ctx, t, "Ask Claude Code when to sow.", attachCall(t, "sow", "harness_run",
 			map[string]any{"model": offer.Name, "task": sowing, "when_busy": "queue"}))["sow"]
 		permitted := awaitAttachRun(t, ctx, phone, approved)
-		if !strings.Contains(sent, permitted) {
+		if !strings.Contains(sent, "run "+sidecar.ToolIdTextOf(permitted)) {
 			t.Fatalf("the agent's request answered %q, not run %s", sent, permitted)
 		}
 		closing.Effects().Did(userFlRunEffect, permitted)

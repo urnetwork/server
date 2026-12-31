@@ -67,8 +67,8 @@ type exchangeScopesWorld struct {
 }
 
 // A personal network of a fresh owner at base 1, its owner's first device the
-// genesis's sidecar, and a gate that has not yet heard of it. Called inside the test's
-// database, where api's log looks for a hand-back before each append.
+// genesis's sidecar, and a gate that has not yet heard of it. The test runs
+// inside its database, where api's log looks for a hand-back before each append.
 func newExchangeScopesWorld(t testing.TB) *exchangeScopesWorld {
 	t.Helper()
 	return newExchangeScopesWorldFor(t, server.NewId(), server.NewId(), server.NewId())

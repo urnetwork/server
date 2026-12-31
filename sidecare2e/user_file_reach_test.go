@@ -179,6 +179,12 @@ func (self *userFileRepo) save(ctx context.Context, t testing.TB, path, text str
 // How the repo names path.
 func (self *userFileRepo) url(path string) string { return self.remote + "/" + path }
 
+// How a tool and ur name the repo, which has no name, so its id stands for one.
+func (self *userFileRepo) place() string { return "/evs/id:" + self.id.String() }
+
+// How a tool's and ur's answers name path.
+func (self *userFileRepo) shown(path string) string { return self.place() + "/" + path }
+
 // The person's own folder on the laptop, holding files by their paths, once the laptop's index of its names stands.
 func (self *userFileReach) watchFolder(ctx context.Context, t testing.TB, name string, files map[string]string) string {
 	t.Helper()

@@ -99,7 +99,7 @@ func (self *due6Run) sent(ctx context.Context, t testing.TB, callId string) stri
 			if !event.Decode("result", &result) || result.Details.Run == "" {
 				t.Fatalf("%s's call %s started no run\n%s", self.name, callId, self.trace())
 			}
-			return result.Details.Run
+			return harnessRunDigits(t, result.Details.Run)
 		}
 		looked = len(ended)
 	}

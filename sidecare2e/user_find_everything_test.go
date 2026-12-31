@@ -625,10 +625,14 @@ func (self *userFind1Journey) searchMcp(ctx context.Context, t testing.TB, sessi
 func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
-	excluded := func(coverage []*sidecar.SearchToolCoverage) bool {
+	// a tool's answer names the repo where `ur search` gives its id
+	toolExcluded := func(coverage []*sidecar.SearchToolCoverage) bool {
 		return slices.ContainsFunc(coverage, func(row *sidecar.SearchToolCoverage) bool {
-			return row.RepoId == self.code.id.String() && row.State == sidecar.SearchExcludedIndexOff
+			return row.Repo == "id:"+self.code.id.String() && row.State == sidecar.SearchExcludedIndexOff
 		})
+	}
+	toolHits := func(result *sidecar.SearchToolResult) []*sidecar.SearchToolHit {
+		return slices.DeleteFunc(slices.Clone(result.Hits), func(hit *sidecar.SearchToolHit) bool { return hit.Repo != "id:"+self.code.id.String() })
 	}
 	hits := func(result *sidecar.SearchToolResult) []*sidecar.SearchToolHit {
 		return slices.DeleteFunc(slices.Clone(result.Hits), func(hit *sidecar.SearchToolHit) bool { return hit.RepoId != self.code.id.String() })
@@ -636,8 +640,8 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	if err := waitUserFind(ctx, t, func() error {
 		var result sidecar.SearchToolResult
 		self.searchMcp(ctx, t, session, map[string]any{"query": "harbormaster"}, &result)
-		if !excluded(result.Coverage) || len(hits(&result)) != 0 {
-			return fmt.Errorf("it covers %d refs and shows %d hits of the repo", len(result.Coverage), len(hits(&result)))
+		if !toolExcluded(result.Coverage) || len(toolHits(&result)) != 0 {
+			return fmt.Errorf("it covers %d refs and shows %d hits of the repo", len(result.Coverage), len(toolHits(&result)))
 		}
 		return nil
 	}); err != nil {
@@ -650,14 +654,15 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	for _, query := range []string{"harbormaster", "master.go"} {
 		var named sidecar.SearchToolResult
 		self.searchMcp(ctx, t, session, map[string]any{"query": query, "repos": []string{self.code.id.String()}}, &named)
-		if scanned := hits(&named); !excluded(named.Coverage) || len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil || scanned[0].Open.Arguments["path"] != "src/master.go" {
+		if scanned := toolHits(&named); !toolExcluded(named.Coverage) || len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil ||
+			scanned[0].Open.Arguments["path"] != "/evs/id:"+self.code.id.String()+"/src/master.go" {
 			t.Fatalf("a search for %q that names the repo shows %+v over %+v", query, scanned, named.Coverage)
 		}
 	}
 	var status sidecar.SearchStatusToolResult
 	readUserRecordMcp(ctx, t, session, "search_status", map[string]any{"repos": []string{self.code.id.String()}}, &status)
 	if !slices.ContainsFunc(status.Excluded, func(row *sidecar.SearchToolExclusion) bool {
-		return row.RepoId == self.code.id.String() && row.Reason == sidecar.SearchExcludedIndexOff
+		return row.Repo == "id:"+self.code.id.String() && row.Reason == sidecar.SearchExcludedIndexOff
 	}) {
 		t.Fatalf("search_status does not say the index is off: %+v", status)
 	}

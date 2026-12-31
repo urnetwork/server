@@ -232,7 +232,7 @@ func userBot6Tool(t testing.TB, session *userFlSession, tool string, args map[st
 	if err := json.Unmarshal(reply.Result, &result); err != nil || result.IsError || result.Structured == nil {
 		t.Fatalf("%s %v answered %s: %v", tool, args, reply.Result, err)
 	}
-	return result.Structured
+	return result.Structured.runDigits(t)
 }
 
 // Dana says "on opus 5.5 max, fix the flaky test" on her phone. The task runs

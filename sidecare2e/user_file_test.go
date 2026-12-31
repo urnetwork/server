@@ -216,7 +216,7 @@ func TestE2eUserFile1(t *testing.T) {
 		desk.script(
 			userFileStep(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, "receipt", "find", map[string]any{"query": "receipt 0412", "path": notes.remote})),
 			userFileSays(userFileAfter("receipt"), "It is among the scans."))
-		if rows := userFileRows(t, desk.prompt(ctx, agent, ask), "receipt"); !strings.HasPrefix(rows[0], notes.url(receipt)) || strings.Contains(strings.Join(rows, "\n"), "indexing") {
+		if rows := userFileRows(t, desk.prompt(ctx, agent, ask), "receipt"); !strings.HasPrefix(rows[0], notes.shown(receipt)) || strings.Contains(strings.Join(rows, "\n"), "indexing") {
 			t.Errorf("the find of the receipt pushed at version %d printed %v", pushed.Version, rows)
 		}
 
@@ -1094,7 +1094,7 @@ func TestE2eUserFile4(t *testing.T) {
 			userFileStep(userFileAfter("recall"), evs("reread", sidecar.HarnessToolEvsRead, map[string]any{"path": userFile4Path})),
 			userFileSays(userFileAfter("reread"), "It has no totals yet."))...)
 		rows := userFileRows(t, desk.prompt(ctx, review, add), "recall")
-		if want := notes.url(userFile4Path) + " — "; !strings.HasPrefix(rows[0], want+"you called it ") || !strings.HasSuffix(rows[0], " on "+userFileDay(first, nextWeek)+", in "+userFile4Session) {
+		if want := notes.shown(userFile4Path) + " — "; !strings.HasPrefix(rows[0], want+"you called it ") || !strings.HasSuffix(rows[0], " on "+userFileDay(first, nextWeek)+", in "+userFile4Session) {
 			t.Errorf("the agent's find printed %v, want first %s%s", rows, want, called)
 		}
 
@@ -1204,7 +1204,7 @@ func checkUserFile4Tainted(ctx context.Context, t testing.TB, reach *userFileRea
 		t.Errorf("a find of what a tainted run named printed %q, tainted %t", text, finder.Run().Tainted())
 	}
 	// the scripted model's own check fails the case where untrusted text came before the run's taint
-	if text := desk.prompt(ctx, finder, include).call(t, "include").text; !strings.Contains(text, notes.url(userFile4Archive)) || !strings.Contains(text, sidecar.HarnessUntrustedBegin) || !finder.Run().Tainted() {
+	if text := desk.prompt(ctx, finder, include).call(t, "include").text; !strings.Contains(text, notes.shown(userFile4Archive)) || !strings.Contains(text, sidecar.HarnessUntrustedBegin) || !finder.Run().Tainted() {
 		t.Errorf("a find that includes it printed %q, tainted %t", text, finder.Run().Tainted())
 	}
 }

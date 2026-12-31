@@ -105,13 +105,19 @@ func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 		t.Fatalf("the search yielded %d hits of the file, %+v, over %s", len(result.Hits), result.Status, userFlCoverage(result))
 	}
 	hit := result.Hits[0]
-	if hit == nil || hit.Stub || hit.Network != self.networkId.String() || hit.RepoId != self.repoId.String() ||
-		hit.Ref == "" || hit.Source != self.source || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
-		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != self.read.args["path"] || len(hit.Doc.Key) != 32 {
+	// a tool's answer names the repo, and a file by its path under the repo's name
+	repo := "id:" + self.repoId.String()
+	path := fmt.Sprintf("/evs/%s/%s", repo, self.read.args["path"])
+	if hit == nil || hit.Stub || hit.Network != self.networkId.String() || hit.Repo != repo ||
+		hit.RefId == "" || hit.Source != self.source || hit.Indexer != "" || hit.Match != "confirmed" || hit.Version != self.write.PathVersion ||
+		hit.Open == nil || hit.Open.Tool != "evs_read" || hit.Open.Arguments["path"] != path {
 		t.Fatalf("the search hit did not open the same verified local version: %+v", hit)
 	}
+	if key, err := sidecar.ParseId(hit.Doc.Key); err != nil || key.String() != hit.Doc.Key {
+		t.Fatalf("the search hit's document key is %q: %v", hit.Doc.Key, err)
+	}
 	for _, row := range result.Coverage {
-		if row != nil && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.State == self.state &&
+		if row != nil && row.Repo == hit.Repo && row.RefId == hit.RefId && row.State == self.state &&
 			(self.source != "index" || row.IndexedThrough >= self.write.Version) {
 			return
 		}

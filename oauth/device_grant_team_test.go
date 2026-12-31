@@ -81,7 +81,7 @@ func TestLoginReachesATeamThatTakesItsProviderAlone(t *testing.T) {
 		if err != nil || team.Error != nil {
 			t.Fatalf("team-create: %v %+v", err, team)
 		}
-		// the team has the provider that it takes alone, and the person signed in through it
+		// the team has the provider that it takes alone, which knows the person since they signed in with it
 		server.Tx(ctx, func(tx server.PgTx) {
 			idpId := server.NewId()
 			server.RaisePgResult(tx.Exec(ctx,

@@ -95,7 +95,7 @@ func (self *userFind4Journey) searchWithStoreLost(ctx context.Context, t testing
 	t.Helper()
 	search := []string{"-n", userFindLaunch}
 	self.docs.searchOn(ctx, t, self.phone, nil, nil, search)
-	older := userFindRipgrep(ctx, t, self.docs.checkout(ctx, t), self.docs.url, search...)
+	older := self.docs.ripgrep(ctx, t, self.docs.checkout(ctx, t), search...)
 	self.loseStore(ctx, t, self.docs, func() { self.docs.searchAway(ctx, t, older, search...) })
 }
 
@@ -330,7 +330,7 @@ func (self *userFind4Journey) changeWorktree(ctx context.Context, t testing.TB) 
 		writeUserFindFile(t, work, userFindCodePath, edited)
 		for index, want := range []string{
 			userFindRipgrep(ctx, t, work, userBot1CloneDir, "-n", userFindLaunch),
-			userFindRipgrep(ctx, t, code.checkout(ctx, t), code.url, "-n", userFindLaunch),
+			code.ripgrep(ctx, t, code.checkout(ctx, t), "-n", userFindLaunch),
 		} {
 			if text, _ := userFindRgText(shown[index]); text != want {
 				t.Fatalf("%s, rg over %s printed %q, wanted %q", what, []string{"the workspace", "the repo"}[index], text, want)
@@ -386,7 +386,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	older := map[*userFindRepo]string{}
 	for _, repo := range []*userFindRepo{docs, code} {
 		repo.searchOn(ctx, t, self.phone, nil, nil, search)
-		older[repo] = userFindRipgrep(ctx, t, repo.checkout(ctx, t), repo.url, search...)
+		older[repo] = repo.ripgrep(ctx, t, repo.checkout(ctx, t), search...)
 	}
 
 	self.claude = installHome1Harness(ctx, t, self.Laptop)
@@ -458,7 +458,7 @@ func (self *userFind4Journey) startClaude(ctx context.Context, t testing.TB) (*m
 // `ur rg` in the laptop's terminal prints what ripgrep does over the repo's head.
 func (self *userFind4Journey) checkTerminal(ctx context.Context, t testing.TB, repo *userFindRepo, args []string) {
 	t.Helper()
-	want := userFindRipgrep(ctx, t, repo.checkout(ctx, t), repo.url, args...)
+	want := repo.ripgrep(ctx, t, repo.checkout(ctx, t), args...)
 	output, err := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{repo.url})...).Output()
 	if err != nil || string(output) != want {
 		t.Fatalf("ur rg in the laptop's terminal printed %q, wanted %q: %v", output, want, err)
@@ -496,7 +496,7 @@ func (self *userFind4Journey) searchWithoutHolder(ctx context.Context, t testing
 	t.Helper()
 	docs := self.docs
 	self.awaitSearchedAgain(ctx, t)
-	want := userFindRipgrep(ctx, t, docs.checkout(ctx, t), docs.url, "-n", userFindLaunch)
+	want := docs.ripgrep(ctx, t, docs.checkout(ctx, t), "-n", userFindLaunch)
 	self.Nas.Stop()
 	// both calls go out in one turn, and the search does not wait for what rg learns of the store
 	self.phone.awaitStoreAway(ctx, t)

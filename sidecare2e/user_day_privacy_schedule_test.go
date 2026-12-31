@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -565,7 +564,7 @@ func (self *userDay3MailSchedule) requireModelMail(t testing.TB, review *userDay
 		body, closed := strings.CutSuffix(body, "\n"+innerEnd)
 		trustMatches := result.Trust == mcp.McpTrustUntrusted
 		idMatches := result.Data.Id == messageId
-		repoMatches := result.Data.Repo == self.mailboxId.String()
+		repoMatches := result.Data.Repo == "id:"+self.mailboxId.String()
 		bodyMatches := strings.TrimSuffix(body, "\n") == review.body
 		if !trustMatches || !idMatches || !repoMatches || !fenced || !closed || !bodyMatches || result.Data.Spam != review.spam {
 			t.Fatalf("day %d's model result disagreed: trust=%t id=%t mailbox=%t inner_fence=%t body=%t spam=%t want_spam=%t",
@@ -604,15 +603,14 @@ func (self *userDay3MailSchedule) modelReviewReceipt(t testing.TB, review *userD
 			} `json:"data"`
 		}
 		if err := json.Unmarshal([]byte(userDay3ToolResult(t, review, message)), &result); err != nil || result.Trust != mcp.McpTrustOwn ||
-			result.Data.LogId != hex.EncodeToString(self.vaultId.Bytes()) || result.Data.Spooled {
+			result.Data.LogId != self.vaultId.String() || result.Data.Spooled {
 			t.Fatalf("day %d's model did not receive an issued note receipt in its own vault", review.day)
 		}
-		value, err := hex.DecodeString(result.Data.EntryId)
+		id, err := sidecar.ParseId(result.Data.EntryId)
 		if err != nil {
-			t.Fatalf("day %d's note receipt did not carry a hex entry ID", review.day)
+			t.Fatalf("day %d's note receipt did not carry an entry ID", review.day)
 		}
-		id, err := sidecar.IdFromBytes(value)
-		if err != nil || id == (sidecar.Id{}) {
+		if id == (sidecar.Id{}) || id.String() != result.Data.EntryId {
 			t.Fatalf("day %d's note receipt had no exact entry ID", review.day)
 		}
 		return id

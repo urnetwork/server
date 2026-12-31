@@ -487,20 +487,21 @@ func userScope14Conversation(t testing.TB, app *sdk.Sidecar) (entry, status stri
 }
 
 // Has the agent write to support over MCP with sidecar's log, and answers what the tool said.
-func askUserScope14Agent(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, entry string) (*sidecar.SupportLogManifest, string, sidecar.Id) {
+func askUserScope14Agent(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, entry string) (*sidecar.SupportToolManifest, string, sidecar.Id) {
 	t.Helper()
 	queued := &struct {
-		Outcome    string                      `json:"outcome"`
-		ClientRef  string                      `json:"client_ref"`
-		ApprovalId string                      `json:"approval_id"`
-		Manifest   *sidecar.SupportLogManifest `json:"manifest"`
+		Outcome    string                       `json:"outcome"`
+		ClientRef  string                       `json:"client_ref"`
+		ApprovalId string                       `json:"approval_id"`
+		Manifest   *sidecar.SupportToolManifest `json:"manifest"`
 	}{}
 	result := callUserHelpMcp(t, ctx, session, "support_send", map[string]any{"text": userScope14Agent, "entry": entry, "kind": "bug", "logs": true})
 	decodeUserHelpMcp(t, result, queued)
 	approvalId, err := sidecar.ParseId(queued.ApprovalId)
-	if err != nil || queued.Outcome != sidecar.SupportOutcomeApprovalPending || queued.ClientRef == "" || queued.Manifest == nil || queued.Manifest.Events == 0 {
+	if err != nil || queued.Outcome != sidecar.SupportOutcomeApprovalPending || queued.Manifest == nil || queued.Manifest.Events == 0 {
 		t.Fatalf("the agent's message with its log does not wait for Cleo: %+v, %v", queued, err)
 	}
+	help1ClientRef(t, queued.ClientRef)
 	return queued.Manifest, queued.ClientRef, approvalId
 }
 
@@ -674,7 +675,7 @@ func TestE2eUserScope14(t *testing.T) {
 		}
 		pending := userHelpPendingRequest(t, ctx, writer, vault, approvalId, "the laptop")
 		support := pending.Request.Action.Action.GetSupport()
-		if support.GetText() != userScope14Agent || support.GetEntry() != entry || !bytes.Equal(support.GetBundle().GetSha256(), manifest.Sha256) {
+		if support.GetText() != userScope14Agent || support.GetEntry() != entry || hex.EncodeToString(support.GetBundle().GetSha256()) != manifest.Sha256 {
 			t.Fatalf("the signed request binds another message: %+v", support)
 		}
 		if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -685,11 +686,11 @@ func TestE2eUserScope14(t *testing.T) {
 		}
 		approvals := phone.app.GetApprovals()
 		card := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
-		if card.Action != "support_send" || card.Uses != 1 || !strings.Contains(card.Text, userScope14Agent) || !strings.Contains(card.Text, hex.EncodeToString(manifest.Sha256)) {
+		if card.Action != "support_send" || card.Uses != 1 || !strings.Contains(card.Text, userScope14Agent) || !strings.Contains(card.Text, manifest.Sha256) {
 			t.Fatalf("the phone's card does not show the message and its log: %+v", card)
 		}
 		screens.Showed("Cleo's phone", "the agent's request", card.Text)
-		screens.Says("Cleo's phone", "the agent's request", userScope14Agent, hex.EncodeToString(manifest.Sha256))
+		screens.Says("Cleo's phone", "the agent's request", userScope14Agent, manifest.Sha256)
 		// the service took the log and its answer is lost: the laptop sends it again, and the entry has it once
 		taken := qualification.loseSupportAnswer(t, service, "/attachments")
 		approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, approvalId, sdk.SidecarDecisionApprove, devices[1].Sidecar().Identity().SidecarId, pending.Request)
@@ -715,10 +716,10 @@ func TestE2eUserScope14(t *testing.T) {
 		}
 		followup, attachment := shown.Events[1], shown.Events[2]
 		if followup.Type != feedback.FeedbackEventFollowup || !bytes.Contains(followup.Body, []byte(userScope14Agent)) ||
-			attachment.Type != feedback.FeedbackEventAttachment || attachment.Sha256 != hex.EncodeToString(manifest.Sha256) || attachment.Bytes != manifest.ByteCount {
+			attachment.Type != feedback.FeedbackEventAttachment || attachment.Sha256 != manifest.Sha256 || attachment.Bytes != manifest.Size {
 			t.Fatalf("the operator reads another follow-up or log than Cleo approved: %s", userBot4Json(t, shown.Events))
 		}
-		if kept := service.bucket.contents(); len(kept) != 1 || sha256.Sum256(kept[0]) != [sha256.Size]byte(manifest.Sha256) {
+		if kept := service.bucket.contents(); len(kept) != 1 || fmt.Sprintf("%x", sha256.Sum256(kept[0])) != manifest.Sha256 {
 			t.Fatalf("the service keeps %d attachments, not the one Cleo read", len(kept))
 		}
 		write := func(path string, input *feedback.TriageWrite, writeId string, want int) *feedback.FeedbackAnswer {
@@ -924,7 +925,7 @@ func TestE2eUserScope14(t *testing.T) {
 			}
 		}
 		effects := closing.Effects()
-		for _, ref := range []string{first.Result.ClientRef, agentRef, later.Result.ClientRef} {
+		for _, ref := range []string{first.Result.ClientRef, sidecar.ToolIdDigits(agentRef), later.Result.ClientRef} {
 			effects.Did(userScope14Effect, ref)
 		}
 		effects.Read(userScope14Effect, func(ctx context.Context) ([]string, error) { return userScope14ClientRefs(ctx) })

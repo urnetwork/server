@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,12 +239,11 @@ func checkUserStoreRetentionMcpReply(t testing.TB, repoId sidecar.Id, appPreview
 		t.Fatalf("decode the MCP preview: %v", err)
 	}
 	preview := envelope.Data
-	idBytes, err := hex.DecodeString(preview.PreviewId)
+	previewId, err := sidecar.ParseId(preview.PreviewId)
 	if err != nil {
 		t.Fatalf("decode the MCP preview id: %v", err)
 	}
-	previewId, err := sidecar.IdFromBytes(idBytes)
-	if err != nil || previewId == (sidecar.Id{}) || envelope.Source != "evs:"+repoId.String() || envelope.Truncated || !preview.ListMatch {
+	if previewId == (sidecar.Id{}) || previewId.String() != preview.PreviewId || envelope.Source != "evs:"+repoId.String() || envelope.Truncated || !preview.ListMatch {
 		t.Fatalf("the MCP response lacks a complete matched EVS preview: %v", err)
 	}
 	if preview.Versions != appPreview.VersionCount || preview.FreesBytes != appPreview.FreedBytes ||

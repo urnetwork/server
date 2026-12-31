@@ -170,7 +170,7 @@ func (self *userTierPlanHarness) session(ctx context.Context, t testing.TB, sess
 	var reply userRecordRecallReply
 	readUserRecordMcp(ctx, t, relay, "record_append", map[string]any{"kind": "note", "text": recall}, &reply)
 	noteId, err := sidecar.ParseId(reply.EntryId)
-	if err != nil || reply.Log != sidecar.EvsKeyId(self.vaultId) {
+	if err != nil || reply.Log != self.vaultId.String() {
 		t.Fatalf("ur answered the model's note with %+v: %v", reply, err)
 	}
 	harness.hook(ctx, t, sessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})

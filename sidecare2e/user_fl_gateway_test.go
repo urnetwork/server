@@ -151,7 +151,7 @@ func (self *userFlMail) text(t testing.TB, session *userFlSession) string {
 	text, began := strings.CutPrefix(read.Data.Text, mcp.McpUntrustedBegin+"\n")
 	text, ended := strings.CutSuffix(text, "\n"+mcp.McpUntrustedEnd)
 	fenced := self.trust == mcp.McpTrustUntrusted
-	if read.Trust != self.trust || read.Data.Id != self.id || read.Data.Repo != self.repoId.String() || began != fenced || ended != fenced {
+	if read.Trust != self.trust || read.Data.Id != self.id || read.Data.Repo != "id:"+self.repoId.String() || began != fenced || ended != fenced {
 		t.Fatalf("mail_read did not give the message %s as %s: trust %s, message %s", self.id, self.trust, read.Trust, read.Data.Id)
 	}
 	return strings.TrimSpace(text)

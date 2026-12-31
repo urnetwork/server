@@ -1242,7 +1242,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		if row := open6Left(t, phone.awaitWork(ctx, t, stack, 1)); row.Id != left.Id {
 			t.Errorf("the phone names the draft %s and the laptop %s", row.Id, left.Id)
 		}
-		if listed := stack.ur(ctx, t, "threads"); !strings.Contains(listed, left.Id+"  "+open6Title) {
+		if listed := stack.ur(ctx, t, "threads"); !strings.Contains(listed, sidecar.ToolIdTextOf(left.Id)+"  "+open6Title) {
 			t.Errorf("ur threads does not list the draft:\n%s", listed)
 		}
 

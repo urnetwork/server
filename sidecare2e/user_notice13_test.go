@@ -271,7 +271,8 @@ type notice13World struct {
 	desk    *sidecart3.T3Device
 	reads   *notice13Reads
 	// Her mailbox and the folder, which her phone searches.
-	repoIds *sdk.IdList
+	repoIds  *sdk.IdList
+	folderId sidecar.Id
 	// The laptop, as the phone names the one it asked.
 	indexerName string
 	// Each message's subject and the start of its own words.
@@ -381,9 +382,14 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 		if way == "the search tool" && !sight.Mail {
 			want, mail = map[string]string{}, false
 		}
+		// the tool opens a file by its path under the repo's name, `ur search` by its path in the repo
+		path := notice13NotePath
+		if way == "the search tool" {
+			path = "/evs/id:" + self.folderId.String() + "/" + notice13NotePath
+		}
 		found := agent.search(ctx, t, ask, notice13Ordinary)
 		note(way, notice13Ordinary)
-		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
+		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{path}) {
 			t.Errorf("%s, %s for %s shows %q and the files %q", when, way, notice13Ordinary, found.SubjectSnippets, found.Paths)
 		}
 		for subject, words := range want {
@@ -605,7 +611,7 @@ func TestE2eUserNotice13(t *testing.T) {
 			repoIds.Add(id)
 		}
 		dana := &notice13World{
-			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), repoIds: repoIds, indexerName: indexerName, domain: domain,
+			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), repoIds: repoIds, folderId: folder.RepoId(), indexerName: indexerName, domain: domain,
 			subjectWords: map[string]string{codeSubject: codeWords, linkSubject: linkWords, walkSubject: walkWords},
 			codeSubject:  codeSubject, linkSubject: linkSubject, walkSubject: walkSubject,
 		}

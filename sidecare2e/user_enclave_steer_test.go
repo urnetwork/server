@@ -292,7 +292,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			sentTo = read
 			return err == nil && len(sentTo) != 0, step.Err()
 		})
-		if message := sentTo[0].Message; len(sentTo) != 1 || message.Body != task || message.Thread.String() != prompted.Thread || message.From.Name != "scout" || message.From.Person ||
+		if message := sentTo[0].Message; len(sentTo) != 1 || message.Body != task || sidecar.Id(message.Thread).String() != prompted.Thread || message.From.Name != "scout" || message.From.Person ||
 			message.ReplyTo == nil || message.ReplyTo.Name != sidecar.AgentNameMe || sentTo[0].Trust.Class != sidecar.AgentMessageTrustMemberRun {
 			t.Fatalf("%d messages came for the enclave's agent, the first %+v from %+v of trust %q", len(sentTo), message, message.From, sentTo[0].Trust.Class)
 		}
@@ -370,7 +370,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		word := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
 			return world.phone.app.Agents().Send(fmt.Sprintf(`{"to":"builder","subject":"From Dana","body":%q}`, goAhead))
 		})
-		if !word.Person || word.AgentSendToolResult == nil || word.To != "builder" || word.Thread == prompted.Thread {
+		if !word.Person || word.AgentSendToolResult == nil || word.To != "builder" || word.Thread == sidecar.ToolIdDigits(prompted.Thread) {
 			t.Fatalf("Dana's message to builder went to %+v", word)
 		}
 		if heard := phone.awaitLongTurn(ctx, t, builder, 90*time.Second+userBot5ViewTimeout); heard.answer != "I will." {

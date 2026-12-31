@@ -971,7 +971,7 @@ func (self *rec5World) erasePersonal(ctx context.Context, t testing.TB, fix *rec
 		}
 		reply := window.Call("record_query", map[string]any{"log": name, "entry": hex.EncodeToString(entryId.Bytes())})
 		window.data(reply, &page)
-		if len(page.Rows) != 1 || page.Rows[0].EntryId != hex.EncodeToString(entryId.Bytes()) || page.Rows[0].State != string(sidecar.RecordEntryErased) ||
+		if len(page.Rows) != 1 || page.Rows[0].EntryId != entryId.String() || page.Rows[0].State != string(sidecar.RecordEntryErased) ||
 			len(page.Rows[0].Body) != 0 || bytes.Contains(reply.Result, []byte(fix.Personal)) {
 			t.Errorf("a model reads of the erased entry in the %s log: %s", name, reply.Result)
 		}

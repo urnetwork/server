@@ -59,7 +59,27 @@ func harnessRunCall(ctx context.Context, t testing.TB, session *mcpclient.Client
 	if err := json.Unmarshal(raw, answer); err != nil || reply.IsError {
 		t.Fatalf("%s %v answered %s: %v", tool, args, raw, err)
 	}
-	return answer
+	return answer.runDigits(t)
+}
+
+// Holds that a run tool wrote the run's id with dashes, and keeps its 32 digits, by which the apps, the record and the
+// session's host name the run.
+func (self *harnessRunAnswer) runDigits(t testing.TB) *harnessRunAnswer {
+	t.Helper()
+	if self.Data.Run != "" {
+		self.Data.Run = harnessRunDigits(t, self.Data.Run)
+	}
+	return self
+}
+
+// The 32 digits of a run's id that a tool wrote with dashes.
+func harnessRunDigits(t testing.TB, written string) string {
+	t.Helper()
+	id, err := sidecar.ParseId(written)
+	if err != nil || id.String() != written {
+		t.Fatalf("a tool names the run %q: %v", written, err)
+	}
+	return sidecar.ToolIdDigits(written)
 }
 
 // Every follow-up of a run by a session that did not start it, each refused in the words an id of no run gets.

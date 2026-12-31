@@ -500,9 +500,9 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 			conflicts  map[string]recordedConflict
 		}
 		expected := map[string]recordedRestore{
-			preview.PreviewId:        {runId: run.runId, restored: restoredPaths, conflicts: offlineConflicts},
-			shellPreview.PreviewId:   {runId: run.runId, approvalId: &shellApproval, restored: shellPaths},
-			taintedPreview.PreviewId: {runId: tainted.runId, approvalId: &taintedApproval, restored: []string{taintedPath}},
+			sidecar.ToolIdDigits(preview.PreviewId):        {runId: run.runId, restored: restoredPaths, conflicts: offlineConflicts},
+			sidecar.ToolIdDigits(shellPreview.PreviewId):   {runId: run.runId, approvalId: &shellApproval, restored: shellPaths},
+			sidecar.ToolIdDigits(taintedPreview.PreviewId): {runId: tainted.runId, approvalId: &taintedApproval, restored: []string{taintedPath}},
 		}
 		if len(entries) != len(expected) {
 			t.Fatalf("Dana's phone read %d signed restores, want %d", len(entries), len(expected))
@@ -656,7 +656,7 @@ func (stock *userRec3StockRun) checkRestore(ctx context.Context, t testing.TB, w
 		if err := proto.Unmarshal(entry.Body, &restore); err != nil {
 			t.Fatalf("decode the signed restore body: %v", err)
 		}
-		if hex.EncodeToString(restore.GetPreviewId()) == previewId {
+		if hex.EncodeToString(restore.GetPreviewId()) == sidecar.ToolIdDigits(previewId) {
 			selected = entry
 			break
 		}
@@ -777,7 +777,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 	approvals := phone.GetApprovals()
 	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Action != "restore" || shown.Uses != 1 ||
-		shown.Channel != "device" || !strings.Contains(shown.Text, preview.PreviewId) {
+		shown.Channel != "device" || !strings.Contains(shown.Text, sidecar.ToolIdDigits(preview.PreviewId)) {
 		t.Fatal("the SDK did not display the exact one-use restore")
 	}
 	for _, path := range shellPaths {
@@ -785,7 +785,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 			t.Fatalf("the SDK approval did not show shell path %s", path)
 		}
 	}
-	showUserNet(caseCloseRunning.Load(), "phone", "the restore's card", shown.Text, append([]string{preview.PreviewId}, shellPaths...)...)
+	showUserNet(caseCloseRunning.Load(), "phone", "the restore's card", shown.Text, append([]string{sidecar.ToolIdDigits(preview.PreviewId)}, shellPaths...)...)
 	rows, err := phoneRecord.Approvals().Pending(ctx)
 	if err != nil {
 		t.Fatalf("read the phone's signed pending restore from the vault: %v", err)
@@ -804,7 +804,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 		requested.Action.Action.GetKind() != uint32(sidecar.SidecarActionRestore) || !bytes.Equal(requested.Request.GetRequesterSidecarId(), writerId.Bytes()) ||
 		!bytes.Equal(requested.Request.GetRunId(), run.runId.Bytes()) ||
 		!bytes.Equal(requested.Action.Action.GetRestoreRunId(), run.runId.Bytes()) ||
-		hex.EncodeToString(requested.Action.Action.GetRestorePreviewId()) != preview.PreviewId ||
+		hex.EncodeToString(requested.Action.Action.GetRestorePreviewId()) != sidecar.ToolIdDigits(preview.PreviewId) ||
 		!slices.Equal(requested.Action.Action.GetRestorePaths(), shellPaths) {
 		t.Fatal("the phone did not verify a signed request binding the run, preview, paths and taint")
 	}

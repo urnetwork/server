@@ -666,15 +666,21 @@ func (self *userTeam6Agents) askTainted(ctx context.Context, t testing.TB, sessi
 	checkUserTeam6Rights(t, self.ben.device.Follower().Client(), self.ben.device.Sidecar().Identity().SidecarId, repoId, true)
 }
 
+// An announcement as directory_list answers it: a repo stands by its name or its id, in a field of its own.
+type userTeam6Announcement struct {
+	sidecar.DirectoryStub
+	Repo string `json:"repo"`
+}
+
 // The announcement of Ana's repo as the agent lists it, nil for none.
-func (self *userTeam6Agents) announcedRepo(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) *sidecar.DirectoryStub {
+func (self *userTeam6Agents) announcedRepo(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) *userTeam6Announcement {
 	t.Helper()
 	var page struct {
-		Announcements []*sidecar.DirectoryStub `json:"announcements"`
+		Announcements []*userTeam6Announcement `json:"announcements"`
 	}
 	readUserRecordMcp(ctx, t, session, "directory_list", map[string]any{"kind": "repo", "repo": self.repo.RepoId().String(), "untrusted": "include"}, &page)
 	for _, stub := range page.Announcements {
-		if stub.RepoId == self.repo.RepoId().String() {
+		if stub.Repo == "id:"+self.repo.RepoId().String() {
 			return stub
 		}
 	}
@@ -686,14 +692,14 @@ func (self *userTeam6Agents) announcedRepo(ctx context.Context, t testing.TB, se
 func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, qualification *userTeamQualification) {
 	t.Helper()
 	directory, repoId := self.anaPhone.app.GetDirectory(), userTeam6SdkId(t, self.repo.RepoId())
-	named := func(stub *sidecar.DirectoryStub) bool {
+	named := func(stub *userTeam6Announcement) bool {
 		text, err := json.Marshal(stub)
 		return err == nil && bytes.Contains(text, []byte(userTeam6AgentRepoName))
 	}
 	s12SdkResult(ctx, t, "announce the repo by name", func(callback sdk.SidecarResultCallback) {
 		directory.AnnounceRepo(repoId, &sdk.SidecarRepoAnnouncement{DisplayName: userTeam6AgentRepoName}, callback)
 	})
-	var listed *sidecar.DirectoryStub
+	var listed *userTeam6Announcement
 	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, "the repo's name in the agent's listing", func(wait context.Context) (bool, error) {
 		listed = self.announcedRepo(wait, t, session)
 		return listed != nil && named(listed), nil
