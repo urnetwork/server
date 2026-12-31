@@ -19,7 +19,7 @@ func TestTaskworkerDashboardShowsPlansPaidForTwiceOfTheNewestRun(t *testing.T) {
 	if slices.Contains(dashboard.Tags, PublicTag) {
 		t.Fatal("the taskworker dashboard must remain authenticated")
 	}
-	panel := dashboardPanelById(dashboard, 243)
+	panel := dashboardPanelById(dashboard, 247)
 	disputes := dashboardPanelById(dashboard, 201)
 	if panel == nil || disputes == nil || panel.Type != "timeseries" || panel.FieldConfig.Defaults.Unit != "short" || len(panel.Targets) != 1 {
 		t.Fatal("the taskworker dashboard has no panel of the plans paid for twice")
