@@ -385,12 +385,13 @@ func home2LaptopModel(ctx context.Context, t testing.TB, laptop *userVariantNati
 // Those of api's calls that tell it something of a network whose log is in a store of its own, or get a log from it. Two
 // may be made and do neither: a VPN component's read of the network's log, as on any plan, where api's refusal is what
 // tells it that the network is on Community (DESIGN.md 18.6), and the question whether the hosted store took this
-// network's log, which a store asks before it appends to a log it may have handed over (7.9's upgrade row).
+// network's log, which a store asks before it appends to a log it may have handed over (7.9's upgrade row). A read that
+// ended with no log is the first of them however it ended: refused, cut off, or met by an api that was not ready.
 func homeLogCallsPastQuestions(calls []userVariantCall) []userVariantCall {
 	return slices.DeleteFunc(slices.Clone(calls), func(call userVariantCall) bool {
 		switch call.Path {
 		case "/network/config/projection":
-			return call.Method == http.MethodGet && (call.Status == http.StatusConflict || call.Status == 0)
+			return call.Method == http.MethodGet && (call.Status == 0 || http.StatusBadRequest <= call.Status)
 		case userVariantLogMovePath:
 			return call.Method == http.MethodPost && call.LogQuestion
 		}
