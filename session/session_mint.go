@@ -385,8 +385,20 @@ func IsTeamSsoRequired(err error) bool {
 
 // Independent successful password/SSO/wallet/verification/seedphrase sign-ins.
 func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (signed string, err error) {
+	return MintNetworkSessionWith(ctx, credential, kind, nil)
+}
+
+// MintNetworkSession for a sign-in that uses something up. use runs first in the
+// session's transaction: its error refuses the session, and a session that is
+// refused after it takes back what it wrote.
+func MintNetworkSessionWith(ctx context.Context, credential *ByJwt, kind string, use func(tx server.PgTx) error) (signed string, err error) {
 	PrepareSessionMint(credential, true)
 	err = sessionTx(ctx, func(tx server.PgTx) error {
+		if use != nil {
+			if err := use(tx); err != nil {
+				return err
+			}
+		}
 		if err := LockSessionLifecycle(ctx, tx, credential.NetworkId, false); err != nil {
 			return err
 		}

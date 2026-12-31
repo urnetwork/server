@@ -216,10 +216,14 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // measures and the two new Team answers (reengagement_results_schema.go), and the
 // consent to the Team's launch notice. The api and the taskworker that ship with them read and
 // write each, and a head without one fails those statements, so none takes an
-// allowance. Behind them stand Sidecar's groups, once they are linked or
+// allowance. Then what the sign-in providers' identity tokens were used for, 1092
+// (sign_in_token_use_schema.go): a new empty table that the api that ships with
+// it writes on every sign-in with a provider, and the taskworker clears; a head
+// without it refuses those sign-ins, so it takes no allowance.
+// Behind them stand Sidecar's groups, once they are linked or
 // registered (local/sidecar-migrations), and none of those takes one either.
 // Binaries require the full head. The list before the groups is pinned: whoever adds
-// migration 1092 to it updates this test, and decides there whether binaries with it
+// migration 1093 to it updates this test, and decides there whether binaries with it
 // run against a head without it. So does whoever merges a new one of main's, which
 // goes before Sidecar's three.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
@@ -227,14 +231,17 @@ func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
 		t.Fatalf("main's last migration, the kept destination catalog, stands at %d, want 1088", version)
 	}
 	if version := TeamLaunchNoticeMigrationVersion(); version != 1091 {
-		t.Fatalf("the last migration before Sidecar's groups, the launch notice's consent, stands at %d, want 1091", version)
+		t.Fatalf("the last of Sidecar's own before its groups, the launch notice's consent, stands at %d, want 1091", version)
+	}
+	if version := SignInTokenUseSchemaMigrationVersion(); version != 1092 {
+		t.Fatalf("the last migration before Sidecar's groups, what the sign-in tokens were used for, stands at %d, want 1092", version)
 	}
 	count, required := MigrationCount(), MinimumRuntimeMigrationVersion()
-	if !SidecarMg0Linked() && count != 1091 {
-		t.Fatalf("%d migrations without Sidecar's groups, want 1091", count)
+	if !SidecarMg0Linked() && count != 1092 {
+		t.Fatalf("%d migrations without Sidecar's groups, want 1092", count)
 	}
-	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1091+pending {
-		t.Fatalf("%d migrations, want 1091 before %d pending", count, pending)
+	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1092+pending {
+		t.Fatalf("%d migrations, want 1092 before %d pending", count, pending)
 	}
 	if required != count {
 		t.Fatalf("%d migrations require head %d, want the full head", count, required)

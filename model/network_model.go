@@ -129,6 +129,10 @@ type NetworkCreateArgs struct {
 	ReferralCode     *string         `json:"referral_code,omitempty"`
 	BalanceCode      *string         `json:"balance_code,omitempty"`
 	WalletAuth       *WalletAuthArgs `json:"wallet_auth,omitempty"`
+	// the random secret of the sign-in that AuthJwt comes from, the same with
+	// every request that carries the token (sign_in_token_use.go). Optional.
+	// Not in the network-create audit.
+	SignInSecret *string `json:"sign_in_secret,omitempty"`
 	// ProductUpdates is the sign-up form's "Periodic product updates" line.
 	// Absent = on (the line ships ticked); false turns the preference off from
 	// the first moment, before any campaign mail can go out.
@@ -840,6 +844,16 @@ func networkCreateWithSeedphraseSettings(
 				normalJwtUserAuth,
 			)
 
+			if resultNetworkCreate.signInAgain {
+				return &NetworkCreateResult{
+					Error: &NetworkCreateResultError{
+						Code:          SignInErrorCodeExpired,
+						Message:       signInAgainMessage(authJwt.AuthType),
+						refusalStatus: http.StatusUnauthorized,
+					},
+				}, nil
+			}
+
 			if resultNetworkCreate.Created {
 				committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
 				defer endCommitted()
@@ -1072,6 +1086,9 @@ type networkCreateResult struct {
 	// completed existing-account/name check establishes a client refusal.
 	refusalStatus  int
 	refusalMessage string
+	// the provider's token came without the secret it belongs to: the person
+	// signs in with the provider again
+	signInAgain bool
 }
 
 /**
@@ -1254,6 +1271,8 @@ func networkCreateAuthJwt(
 	var createdUserId server.Id
 	isPro := false
 	var giftRedemption *GiftRedemption
+	signInAgain := false
+	tokenUse := newSignInTokenUse(signInTokenUseCreate, &parsedAuthJwt, networkCreate.SignInSecret, "")
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		// a rerun starts over
@@ -1262,9 +1281,19 @@ func networkCreateAuthJwt(
 		refusalMessage = ""
 		isPro = false
 		giftRedemption = nil
+		signInAgain = false
 
 		createdUserId = server.NewId()
 		createdNetworkId = server.NewId()
+
+		// The token makes one account. One that was used up is answered as an
+		// account that exists: the token signed in to one, was added to one or
+		// made one, and a client that lost that answer looks for it.
+		if err := tokenUse.takeInTx(ctx, tx); err != nil {
+			signInAgain = tokenUse.result == signInTokenRefusedSecret
+			refusalStatus = http.StatusConflict
+			return
+		}
 
 		// Another user can hold the identity: as the email its account was
 		// created with (network_user.user_auth), or in a child table only (a
@@ -1349,8 +1378,13 @@ func networkCreateAuthJwt(
 			tx,
 		)
 
+		tokenUse.useInTx(ctx, tx)
+
 		created = true
 	})
+	if created || tokenUse.refused() {
+		tokenUse.count()
+	}
 
 	return networkCreateResult{
 		Created:        created,
@@ -1361,6 +1395,7 @@ func networkCreateAuthJwt(
 		giftRedemption: giftRedemption,
 		refusalStatus:  refusalStatus,
 		refusalMessage: refusalMessage,
+		signInAgain:    signInAgain,
 	}
 
 }

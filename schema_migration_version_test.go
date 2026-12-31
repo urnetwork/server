@@ -81,6 +81,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the day a guest account was last used", sql: guestUseDaySchemaSql, version: GuestUseDaySchemaMigrationVersion},
 		{name: "provider session journal opt-in", sql: providerWorkSessionMutationOptInSql, version: ProviderWorkSessionMutationOptInMigrationVersion},
 		{name: "the last destination catalog that loaded", sql: providerEgressCatalogSchemaSql, version: ProviderEgressCatalogSchemaMigrationVersion},
+		{name: "what the sign-in tokens were used for", sql: signInTokenUseSchemaSql, version: SignInTokenUseSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {
