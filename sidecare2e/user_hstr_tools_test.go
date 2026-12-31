@@ -46,7 +46,8 @@ var (
 )
 
 // What a strong agent is given in either profile, with no provider to search the web, and what each profile adds: the
-// enclave its shell, and the laptop git, its own searches of files, Dana's enclaves and what only her device may do.
+// enclave its shell, and the laptop git, its own searches of files, ur's shell over her network's files, Dana's enclaves and
+// what only her device may do.
 var (
 	hstr16StrongSet = []string{"agent_broadcast", "agent_close", "agent_find", "agent_inbox", "agent_launch", "agent_list", "agent_prompt", "agent_register",
 		"agent_send", "agent_stop", "agent_summary", "agent_wait", "ask_person", "calendar_add", "calendar_delete", "calendar_list", "calendar_update",
@@ -55,7 +56,7 @@ var (
 		"listeners_list", "ls", "mail_list", "mail_read", "models_list", "read", "record_append", "record_query", "report_problem", "result_read", "search",
 		"service_call", "skill_read", "ssh_exec", "thread_file", "threads_list", "web_fetch", "work_items", "work_plan", "write"}
 	hstr16LaptopSet = hstr16Union(hstr16StrongSet, []string{"compute_spend", "connection_request", "enclave_create", "enclave_delete", "enclave_list", "enclave_start",
-		"enclave_stop", "git", "grep", "harness_continue", "harness_list", "memory_note", "rg"})
+		"enclave_stop", "git", "grep", "harness_continue", "harness_list", "memory_note", "rg", sidecar.HarnessToolUrBash})
 	hstr16EnclaveSet = hstr16Union(hstr16StrongSet, []string{"bash"})
 	// the small set where nobody searches the web
 	hstr16LocalSet = hstr16Without(hstr16SmallSet, []string{sidecar.WebSearchToolName})

@@ -514,7 +514,7 @@ func TestE2eUserHuman10Enclave(t *testing.T) {
 		}
 		requireMarked("ssh_exec", userHumanLastMessage(t, agent.awaitCalls(ctx, t, 3)[2]), 0)
 
-		typedAtTerminal := dana.start(ctx, nil, "bash", command)
+		typedAtTerminal := dana.start(ctx, nil, "bash", "--enclave", command)
 		submit("ur bash", 1)
 		terminal := <-typedAtTerminal
 		if terminal.err != nil {

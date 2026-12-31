@@ -751,7 +751,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, rule := range []string{"Never request secrets in chat.", "`ur bash <command>` in an enclave", "⟦ask:password:"} {
+		for _, rule := range []string{"Never request secrets in chat.", "`ur bash --enclave <command>`", "⟦ask:password:"} {
 			if !strings.Contains(string(skill), rule) {
 				t.Fatalf("the session's skill does not teach %q", rule)
 			}
