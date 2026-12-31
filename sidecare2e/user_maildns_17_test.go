@@ -535,7 +535,7 @@ func maildns17Tools(ctx context.Context, t testing.TB, sam *maildns17Terminal) {
 	}
 }
 
-// Fails unless the phone shows the domains and states the laptop's terminal printed.
+// Fails unless the phone shows the domains and states the laptop's terminal printed, in its words.
 func maildns17SameStates(t testing.TB, sections map[string]*maildns17Section, records *sdk.SidecarMailRecords) {
 	t.Helper()
 	if records.Domains.Len() != len(sections) {
@@ -550,7 +550,7 @@ func maildns17SameStates(t testing.TB, sections map[string]*maildns17Section, re
 		}
 		for row := range domain.Records.Len() {
 			record := domain.Records.Get(row)
-			if state := section.states[record.Type+" "+record.Owner]; state != record.State {
+			if state := section.states[record.Type+" "+record.Owner]; state != userMailRecordStateSaid(record.State) {
 				t.Errorf("%s %s is %q on the phone and %q at the terminal", record.Type, record.Owner, record.State, state)
 			}
 		}
