@@ -9074,7 +9074,8 @@ Probe: `contract-horizon-reaper`
 
 The contract horizon reaper (`model.RemoveContractsPastHorizon`, CPUOPT3.md
 "Contract horizon reaper") deletes resolved, discharged contracts past its
-horizon, 35 to 91 days by the runtime control `{contract_horizon}control`. It
+horizon: 16 days, or 14 to 18 by the runtime control
+`{contract_horizon}control` (longer only with its `horizonPastPublished`). It
 runs as one taskworker chain (`remove_contracts_past_horizon`), one run at a
 time on whichever process claims it: every 15 seconds while its pass has work,
 every 5 minutes otherwise, also with the mode off. When it stops, edge-2's

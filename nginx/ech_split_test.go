@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,9 +208,14 @@ type echSplitTestRoute struct {
 	address string
 	dials   int
 	lock    sync.Mutex
+	// makes the next EnclaveEndpoint fail by unwinding
+	failNext atomic.Bool
 }
 
 func (self *echSplitTestRoute) EnclaveEndpoint(name string) bool {
+	if self.failNext.CompareAndSwap(true, false) {
+		panic("the test's failure")
+	}
 	return McpEnclaveNetworkLabel(name, []string{"ur.network"}) != ""
 }
 
@@ -583,6 +589,74 @@ func TestEchSplitRefusesAnInnerNameThatIsNoEnclaveEndpoint(t *testing.T) {
 	defer enclave.lock.Unlock()
 	if front.route.dials != 0 || enclave.connections != 0 {
 		t.Fatal("a refused name was forwarded")
+	}
+}
+
+// A failure while one connection's hello is read ends that connection, and the
+// next one is served.
+func TestEchSplitOneConnectionsFailureStaysItsOwn(t *testing.T) {
+	ca := newEchSplitTestCa(t)
+	keySet := echSplitTestKeySet(t, echSplitTestKey(t, connect.EchKemMlkem768X25519, 7, true))
+	enclaveAddress, _ := startEchSplitTestEnclave(t, ca, nil)
+	front := startEchSplitTestFront(t, ca, keySet, enclaveAddress)
+	front.route.failNext.Store(true)
+	config := &tls.Config{
+		ServerName:                     echSplitTestInnerName,
+		RootCAs:                        ca.pool,
+		MinVersion:                     tls.VersionTLS13,
+		EncryptedClientHelloConfigList: keySet.ConfigList(),
+		NextProtos:                     []string{"http/1.1"},
+	}
+	if conn, err := echSplitTestDial(front.address, config); err == nil {
+		conn.Close()
+		t.Fatal("the failed connection made a session")
+	}
+	conn, err := echSplitTestDial(front.address, config)
+	if err != nil {
+		t.Fatalf("the next connection: %v", err)
+	}
+	defer conn.Close()
+	if body := echSplitTestGet(t, conn, echSplitTestInnerName); body != "enclave" {
+		t.Fatalf("body %q, want the enclave's", body)
+	}
+	results, _ := front.observed()
+	if !slices.Equal(results, []string{EchSplitResultFailed, EchSplitResultForwarded}) {
+		t.Fatalf("results %v, want one failed and one forwarded", results)
+	}
+}
+
+// The upstream of one spliced connection, whose first read fails by unwinding.
+type echSplitTestFailingUpstream struct {
+	net.Conn
+}
+
+func (self *echSplitTestFailingUpstream) Read([]byte) (int, error) {
+	panic("the test's failure")
+}
+
+// A failure in the copy back to the client ends both sides of the splice, while the
+// client still waits for its answer.
+func TestEchSplitCopyFailureClosesBothSides(t *testing.T) {
+	client, conn := net.Pipe()
+	defer client.Close()
+	enclave, upstream := net.Pipe()
+	defer enclave.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&EchSplitter{}).splice(conn, &echSplitTestFailingUpstream{Conn: upstream}, nil, nil)
+	}()
+	for name, side := range map[string]net.Conn{"client": client, "enclave": enclave} {
+		side.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := side.Read(make([]byte, 1)); err != io.EOF {
+			t.Errorf("the %s's side read %v, want its end", name, err)
+		}
+	}
+	client.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the splice did not end")
 	}
 }
 

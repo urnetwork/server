@@ -10,13 +10,13 @@ import (
 )
 
 // Pure: the control's horizonDays picks the horizon between the 14-day floor
-// and the code's horizon, 91 days. It reads whole days. Absent or unparsable,
-// it keeps the code's horizon, the longest; a value past either end counts as
-// that end, so no value reaches inside 14 days, including one whose days would
-// overflow a duration. It moves no other field, and no other field moves it.
-// The C1 transition's 18 days (owner, 2026-11-23) is admitted as set; before
-// the floor moved from 35 days it counted as 35, as did everything from 14 to
-// 34.
+// and 18 days, the longest the published texts give, or with
+// horizonPastPublished yes up to 91 days, the code's most. It reads whole
+// days. Absent or unparsable, it keeps the code's horizon, 16 days; a value
+// past either end counts as that end, so no value reaches inside 14 days,
+// including one whose days would overflow a duration, and none keeps a
+// contract past the published horizon by itself. It moves no other field, and
+// only horizonPastPublished moves it.
 func TestNarrowContractHorizonControlHorizonDays(t *testing.T) {
 	const day = 24 * time.Hour
 	if ContractHorizonFloor != 14*day || ContractHorizonControlFieldHorizonDays != "horizonDays" {
@@ -33,43 +33,44 @@ func TestNarrowContractHorizonControlHorizonDays(t *testing.T) {
 		mutate  func(*ContractHorizonSettings)
 		horizon time.Duration
 	}{
-		{name: "absent", fields: map[string]string{}, horizon: 91 * day},
-		{name: "absent beside the other fields", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "100", "batchSize": "500"}, horizon: 91 * day},
+		{name: "absent", fields: map[string]string{}, horizon: 16 * day},
+		{name: "absent beside the other fields", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "100", "batchSize": "500"}, horizon: 16 * day},
 		{name: "the floor", fields: map[string]string{"horizonDays": "14"}, horizon: 14 * day},
 		{name: "a day past the floor", fields: map[string]string{"horizonDays": "15"}, horizon: 15 * day},
-		{name: "the transition's horizon", fields: map[string]string{"mode": "on", "horizonDays": "18"}, horizon: 18 * day},
-		{name: "three weeks", fields: map[string]string{"horizonDays": "21"}, horizon: 21 * day},
-		{name: "thirty days", fields: map[string]string{"horizonDays": "30"}, horizon: 30 * day},
-		{name: "a day below the earlier floor", fields: map[string]string{"horizonDays": "34"}, horizon: 34 * day},
-		{name: "the earlier floor", fields: map[string]string{"horizonDays": "35"}, horizon: 35 * day},
-		{name: "a day past the earlier floor", fields: map[string]string{"horizonDays": "36"}, horizon: 36 * day},
-		{name: "the floor before that", fields: map[string]string{"horizonDays": "45"}, horizon: 45 * day},
-		{name: "between", fields: map[string]string{"mode": "on", "horizonDays": " 60 "}, horizon: 60 * day},
-		{name: "the code's horizon", fields: map[string]string{"horizonDays": "91"}, horizon: 91 * day},
+		{name: "the code's horizon", fields: map[string]string{"mode": "on", "horizonDays": " 16 "}, horizon: 16 * day},
+		{name: "the published horizon", fields: map[string]string{"mode": "on", "horizonDays": "18"}, horizon: 18 * day},
+		{name: "a day past the published horizon", fields: map[string]string{"horizonDays": "19"}, horizon: 18 * day},
+		{name: "five weeks", fields: map[string]string{"horizonDays": "35"}, horizon: 18 * day},
+		{name: "a year", fields: map[string]string{"horizonDays": "365"}, horizon: 18 * day},
+		{name: "past published", fields: map[string]string{"horizonDays": "19", "horizonPastPublished": "yes"}, horizon: 19 * day},
+		{name: "past published at five weeks", fields: map[string]string{"horizonDays": "35", "horizonPastPublished": " yes "}, horizon: 35 * day},
+		{name: "past published at the code's most", fields: map[string]string{"horizonDays": "91", "horizonPastPublished": "yes"}, horizon: 91 * day},
+		{name: "past published and the code's most", fields: map[string]string{"horizonDays": "92", "horizonPastPublished": "yes"}, horizon: 91 * day},
+		{name: "past published below the floor", fields: map[string]string{"horizonDays": "7", "horizonPastPublished": "yes"}, horizon: 14 * day},
+		{name: "past published without days", fields: map[string]string{"horizonPastPublished": "yes"}, horizon: 16 * day},
+		{name: "past published refused", fields: map[string]string{"horizonDays": "35", "horizonPastPublished": "no"}, horizon: 18 * day},
+		{name: "past published in another word", fields: map[string]string{"horizonDays": "35", "horizonPastPublished": "true"}, horizon: 18 * day},
 		{name: "a day below the floor", fields: map[string]string{"horizonDays": "13"}, horizon: 14 * day},
-		{name: "a week", fields: map[string]string{"horizonDays": "7"}, horizon: 14 * day},
 		{name: "one day", fields: map[string]string{"horizonDays": "1"}, horizon: 14 * day},
 		{name: "zero", fields: map[string]string{"horizonDays": "0"}, horizon: 14 * day},
 		{name: "negative", fields: map[string]string{"horizonDays": "-30"}, horizon: 14 * day},
 		{name: "the most negative", fields: map[string]string{"horizonDays": "-9223372036854775808"}, horizon: 14 * day},
-		{name: "a day above the code's horizon", fields: map[string]string{"horizonDays": "92"}, horizon: 91 * day},
-		{name: "a year", fields: map[string]string{"horizonDays": "365"}, horizon: 91 * day},
 		// 106752 days is past the largest duration: multiplied first, it
 		// would wrap negative and clamp to the floor
-		{name: "days past the largest duration", fields: map[string]string{"horizonDays": "106752"}, horizon: 91 * day},
-		{name: "the largest", fields: map[string]string{"horizonDays": "9223372036854775807"}, horizon: 91 * day},
-		{name: "out of range", fields: map[string]string{"horizonDays": "99999999999999999999"}, horizon: 91 * day},
-		{name: "empty", fields: map[string]string{"horizonDays": ""}, horizon: 91 * day},
-		{name: "garbage", fields: map[string]string{"mode": "on", "horizonDays": "soon"}, horizon: 91 * day},
-		{name: "fractional", fields: map[string]string{"horizonDays": "18.5"}, horizon: 91 * day},
-		{name: "with a unit", fields: map[string]string{"horizonDays": "18d"}, horizon: 91 * day},
-		{name: "a duration", fields: map[string]string{"horizonDays": "432h"}, horizon: 91 * day},
-		{name: "hexadecimal", fields: map[string]string{"horizonDays": "0x12"}, horizon: 91 * day},
-		{name: "NaN", fields: map[string]string{"horizonDays": "NaN"}, horizon: 91 * day},
+		{name: "days past the largest duration", fields: map[string]string{"horizonDays": "106752"}, horizon: 18 * day},
+		{name: "the largest", fields: map[string]string{"horizonDays": "9223372036854775807"}, horizon: 18 * day},
+		{name: "out of range", fields: map[string]string{"horizonDays": "99999999999999999999"}, horizon: 16 * day},
+		{name: "empty", fields: map[string]string{"horizonDays": ""}, horizon: 16 * day},
+		{name: "garbage", fields: map[string]string{"mode": "on", "horizonDays": "soon"}, horizon: 16 * day},
+		{name: "fractional", fields: map[string]string{"horizonDays": "18.5"}, horizon: 16 * day},
+		{name: "with a unit", fields: map[string]string{"horizonDays": "18d"}, horizon: 16 * day},
+		{name: "a duration", fields: map[string]string{"horizonDays": "432h"}, horizon: 16 * day},
+		{name: "hexadecimal", fields: map[string]string{"horizonDays": "0x12"}, horizon: 16 * day},
+		{name: "NaN", fields: map[string]string{"horizonDays": "NaN"}, horizon: 16 * day},
 		{name: "beside the code switch off", fields: map[string]string{"mode": "on", "horizonDays": "18"}, mutate: func(s *ContractHorizonSettings) { s.Enable = false },
 			horizon: 18 * day},
 		{name: "a code horizon below the floor", fields: map[string]string{}, mutate: codeHorizon(10 * day), horizon: 14 * day},
-		{name: "a code horizon below the floor caps the control", fields: map[string]string{"horizonDays": "60"}, mutate: codeHorizon(10 * day), horizon: 14 * day},
+		{name: "past the published horizon over a code horizon below the floor", fields: map[string]string{"horizonDays": "60"}, mutate: codeHorizon(10 * day), horizon: 18 * day},
 		{name: "a code horizon of 30 days", fields: map[string]string{}, mutate: codeHorizon(30 * day), horizon: 30 * day},
 		{name: "inside a code horizon of 30 days", fields: map[string]string{"horizonDays": "18"}, mutate: codeHorizon(30 * day), horizon: 18 * day},
 		{name: "past a code horizon of 30 days", fields: map[string]string{"horizonDays": "60"}, mutate: codeHorizon(30 * day), horizon: 30 * day},
@@ -89,6 +90,7 @@ func TestNarrowContractHorizonControlHorizonDays(t *testing.T) {
 		}
 		others := maps.Clone(sample.fields)
 		delete(others, ContractHorizonControlFieldHorizonDays)
+		delete(others, ContractHorizonControlFieldPastPublished)
 		without := NarrowContractHorizonControl(others, settings)
 		if control.Present != (0 < len(sample.fields)) || control.Mode != without.Mode ||
 			control.MaxRowsPerSecond != without.MaxRowsPerSecond || control.BatchSize != without.BatchSize {
@@ -148,10 +150,11 @@ func TestContractDayRetentionFloorIsTheReaperFloor(t *testing.T) {
 		"18": 18 * day,
 		"14": 14 * day,
 		"13": 14 * day,
-		"21": 21 * day,
-		"35": 35 * day,
-		"91": 91 * day,
-		"":   91 * day,
+		"16": 16 * day,
+		"21": 18 * day,
+		"35": 18 * day,
+		"91": 18 * day,
+		"":   16 * day,
 	} {
 		fields := map[string]string{"mode": "on"}
 		if horizonDays != "" {
@@ -208,6 +211,37 @@ func TestContractHorizonHeldForSnEpochs(t *testing.T) {
 	} {
 		if held := contractHorizonHeldForSnEpochs(now, sample.horizon, sample.snFloor); held != sample.held {
 			t.Errorf("horizon %s, floor %s: held %s, want %s", sample.horizon, formatContractHorizonSnFloor(sample.snFloor), held, sample.held)
+		}
+	}
+}
+
+// Pure: a reaper whose control is missing, never set or lost, deletes at the
+// horizon the published texts give, at the rate and with the workers that keep
+// up. The horizon a control reaches by itself is the longest the texts give,
+// which is what the SN epochs' floor can hold it to. The pass over older
+// zero-byte contracts waits for a control.
+func TestContractHorizonWithoutItsControlKeepsThePublishedHorizon(t *testing.T) {
+	const day = 24 * time.Hour
+	if ContractHorizonPublished != 18*day {
+		t.Fatalf("the published horizon is %s, not 18 days", ContractHorizonPublished)
+	}
+	if ContractHorizonSnHold != ContractHorizonPublished {
+		t.Fatalf("the SN hold is %s, not the published horizon", ContractHorizonSnHold)
+	}
+	settings := DefaultContractHorizonSettings()
+	control := NarrowContractHorizonControl(map[string]string{}, settings)
+	if control.Present || control.Mode != ContractHorizonModeOn || control.Horizon != 16*day ||
+		control.MaxRowsPerSecond != settings.MaxRowsPerSecond || control.Workers != settings.MaxWorkers ||
+		control.ZeroByteMode != ContractHorizonModeOff {
+		t.Fatalf("without a control the reaper runs at %+v", control)
+	}
+	for _, fields := range []map[string]string{
+		{"mode": "on"},
+		{"mode": "on", "horizonDays": "91"},
+		{"mode": "on", "horizonDays": "soon"},
+	} {
+		if control := NarrowContractHorizonControl(fields, settings); ContractHorizonPublished < control.Horizon {
+			t.Errorf("%v keeps contracts %s, past the published horizon", fields, control.Horizon)
 		}
 	}
 }

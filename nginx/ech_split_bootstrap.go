@@ -57,6 +57,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/server"
 )
 
 // The states the bootstrap answers with.
@@ -113,7 +115,9 @@ type mcpBootstrapFront struct {
 // as it would to tlsedge.
 func (self *mcpBootstrapFront) dial(ctx context.Context, label string) net.Conn {
 	near, far := net.Pipe()
-	go self.serve(far, label)
+	go server.HandleError(func() {
+		self.serve(far, label)
+	})
 	return near
 }
 

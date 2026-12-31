@@ -49,6 +49,8 @@ import (
 
 	"github.com/coreos/go-semver/semver"
 	"github.com/urnetwork/glog"
+
+	"github.com/urnetwork/server"
 )
 
 // ALPN protocol ids (RFC 7301's registry).
@@ -710,7 +712,7 @@ func newTlsConfigs(
 		CipherSuites:             slices.Clone(settings.CipherSuites),
 		CurvePreferences:         slices.Clone(settings.CurvePreferences),
 		EncryptedClientHelloKeys: slices.Clone(echKeys),
-		GetConfigForClient: func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
+		GetConfigForClient: server.ContainTlsConfigForClient(func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
 			if ticketKeys != nil {
 				ticketKeys.refresh()
 			}
@@ -732,7 +734,7 @@ func newTlsConfigs(
 				return nil, ErrTlsNoCertificate
 			}
 			return nameTlsConfig, nil
-		},
+		}),
 	}
 	if ticketKeys != nil {
 		ticketKeys.install(tlsConfig, quicTlsConfig)

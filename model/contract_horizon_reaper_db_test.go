@@ -167,6 +167,10 @@ func countHorizonTestRows(t testing.TB, ctx context.Context, contractId server.I
 func horizonTestSettings() *ContractHorizonSettings {
 	settings := DefaultContractHorizonSettings()
 	settings.DefaultMode = ContractHorizonModeOn
+	// the horizon these tests pin their cohorts to; the code's own is
+	// TestContractHorizonWithoutItsControlKeepsThePublishedHorizon's
+	settings.Horizon = server.ContractRetention
+	settings.ZeroByteWithoutControl = true
 	settings.DefaultMaxRowsPerSecond = 1000000
 	settings.MaxRowsPerSecond = 1000000
 	settings.RescanInterval = 365 * 24 * time.Hour

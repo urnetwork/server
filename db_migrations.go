@@ -12613,6 +12613,25 @@ var migrations = []any{
 	// taskworker.
 	newSqlMigration(connectionRealCountrySchemaSql),
 	newSqlMigration(rollupRealCountrySchemaSql),
+
+	// Which tables hold contracts, so that a backup can write them into a file of
+	// their own (backup_contract_table_schema.go): one new view over the catalog.
+	// Nothing existing is locked or read. Apply before the backup that
+	// reads it.
+	newSqlMigration(backupContractTableSchemaSql),
+
+	// What a backup can take out of its own copy before it writes a file, the
+	// rows outside the contracts that say which provider somebody uses
+	// (backup_copy_schema.go): a function that returns the statements as text.
+	// Apply before the backup that reads it.
+	newSqlMigration(backupCopySchemaSql),
+
+	// No planner statistics for the key columns of verify_egress_epoch_key and
+	// extender_release_epoch_key (key_column_statistics_schema.go): a statistics
+	// target of zero and no statistics row. Catalog changes under a two-second
+	// lock bound, beside the tables' reads and writes. The running release does
+	// not depend on it; apply it before, or with, the next deploy.
+	newSqlMigration(keyColumnStatisticsSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

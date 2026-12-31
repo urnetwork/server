@@ -2,6 +2,7 @@ package work
 
 import (
 	"cmp"
+	"fmt"
 	"iter"
 	"math"
 	"runtime"
@@ -67,8 +68,11 @@ import (
 // they are confirmed only after days, which leaves the time to look at what
 // happened (continueCountryVerdicts).
 //
-// A provider that delays its answers to chosen extenders can imitate another
-// place. It cannot answer faster than its distance allows.
+// A move needs the reachable distance of two networks' extenders, not detours
+// alone: it has to rule out every place of the listed country, and every place
+// farther than MaxMoveReachKm from the named one. Where it rules out only the
+// listed country, the provider is dropped. Where it does not, the named country
+// is unproven: it is counted, never confirmed, and moves nobody.
 
 // The settings of the country check.
 type DeriveCountryCheckSettings struct {
@@ -99,6 +103,9 @@ type DeriveCountryCheckSettings struct {
 	// How much sooner than any extender of another country the quickest
 	// answers when a provider is moved.
 	MinLeadMs float64
+	// How far from the country a provider is moved to it may still be, by the
+	// reachable distance of its extenders. Neighboring countries stay within it.
+	MaxMoveReachKm float64
 
 	// What proves an extender: at least ProofMinNodes nodes near it, of
 	// ProofMinNetworks networks other than its own, reach it within
@@ -147,6 +154,7 @@ func DefaultDeriveCountryCheckSettings() *DeriveCountryCheckSettings {
 		MinDetourMs:         60,
 		MaxOtherDetourMs:    20,
 		MinLeadMs:           5,
+		MaxMoveReachKm:      1500,
 		ProofMinNodes:       3,
 		ProofMinNetworks:    2,
 		ProofMaxDetourMs:    40,
@@ -204,6 +212,20 @@ type deriveCountryDisagreement struct {
 	// the country its pings place it in, or "" when they only rule out the
 	// listed one
 	measuredCountryCode string
+	// two networks' extenders answered too quickly for any place of the listed
+	// country
+	ruledOut bool
+	// the country the detours name, "" when they name none, and how far from it the
+	// provider may still be, by the reachable distance
+	namedCountryCode string
+	reachKm          float64
+	// a fresh egress probe saw the exit in the listed country
+	probed bool
+}
+
+// Whether the detours alone name the measured country.
+func (self *deriveCountryDisagreement) unproven() bool {
+	return self.measuredCountryCode != "" && !self.ruledOut
 }
 
 // What one check found.
@@ -255,16 +277,18 @@ func checkCountries(
 
 	providerAnchors := map[string][]deriveCountryAnchor{}
 	listedCountryCodes := map[string]string{}
+	probedNodeIds := map[string]bool{}
 	for _, term := range terms {
 		providerGenesis, ok := geneses[term.Source]
 		if !ok || nodeKeys[term.Source].nodeKind != model.DerivedLocationNodeKindProvider {
 			continue
 		}
-		listedCountryCode, _, ok := providerGenesis.listingCountryCode(model.DerivedLocationNodeKindProvider)
+		listedCountryCode, probed, ok := providerGenesis.listingCountryCode(model.DerivedLocationNodeKindProvider)
 		if !ok || listedCountryCode == "" {
 			continue
 		}
 		listedCountryCodes[term.Source] = listedCountryCode
+		probedNodeIds[term.Source] = probed
 		// one of the provider's own network judges too: others proved its
 		// place, and MinNetworks takes another network's beside it
 		if !proven[term.Target] {
@@ -330,6 +354,7 @@ func checkCountries(
 				)
 				if disagreement != nil {
 					disagreement.nodeId = nodeId
+					disagreement.probed = probedNodeIds[nodeId]
 				}
 				verdicts[i] = providerVerdict{measured: measured, unexplained: unexplained, disagreement: disagreement}
 			}
@@ -539,6 +564,26 @@ func judgeCountry(
 		return settings.MinNetworks <= len(tooFastAnchors) && settings.MinNetworks <= networkCount(tooFastAnchors)
 	}
 
+	// How far from a country the provider may still be: the distance from its
+	// nearest place to the farthest place that is not too fast.
+	reachKm := func(countryCode string) float64 {
+		farthestKm := 0.0
+		for _, cell := range cells {
+			if tooFast(cell.position) {
+				continue
+			}
+			nearestKm := math.Inf(1)
+			for _, countryCell := range countryCells[countryCode] {
+				nearestKm = min(nearestKm, solve.DistanceKm(cell.position, countryCell.position))
+				if nearestKm <= farthestKm {
+					break
+				}
+			}
+			farthestKm = max(farthestKm, nearestKm)
+		}
+		return farthestKm
+	}
+
 	ruledOut := !slices.ContainsFunc(listedCells, func(cell deriveCountryCell) bool {
 		return !tooFast(cell.position)
 	})
@@ -572,7 +617,7 @@ func judgeCountry(
 		return true, true, nil
 	}
 
-	disagreement = &deriveCountryDisagreement{listedCountryCode: listedCountryCode}
+	disagreement = &deriveCountryDisagreement{listedCountryCode: listedCountryCode, ruledOut: ruledOut}
 	quickest := anchors[:settings.MinExtenders]
 	quickestCountryCode := quickest[0].countryCode
 	if quickestCountryCode == "" || quickestCountryCode == listedCountryCode || !explainingCountryCodes[quickestCountryCode] || networkCount(quickest) < settings.MinNetworks {
@@ -591,14 +636,19 @@ func judgeCountry(
 	}) {
 		return true, false, disagreement
 	}
-	disagreement.measuredCountryCode = quickestCountryCode
+	disagreement.namedCountryCode = quickestCountryCode
+	disagreement.reachKm = reachKm(quickestCountryCode)
+	if !ruledOut || disagreement.reachKm <= settings.MaxMoveReachKm {
+		disagreement.measuredCountryCode = quickestCountryCode
+	}
 	return true, false, disagreement
 }
 
 // Carries the verdicts over from the last run. A provider that disagreed in
-// the last run with the same listed and measured country keeps its first time
-// and counts one more run; any other starts over, and so does every provider
-// after a gap of more than MaxRunGap.
+// the last run with the same listed and measured country, proven alike, keeps
+// its first time and counts one more run; any other starts over, and so does
+// every provider after a gap of more than MaxRunGap. An unproven one is never
+// confirmed.
 //
 // When many providers newly disagree, or change their country, in one run, it
 // confirms nothing new and keeps what was confirmed, and those verdicts are
@@ -633,6 +683,7 @@ func continueCountryVerdicts(
 			ClientId:  key.id,
 			Listed:    disagreement.listedCountryCode,
 			Measured:  disagreement.measuredCountryCode,
+			Unproven:  disagreement.unproven(),
 			FirstTime: runTime.UTC(),
 			Runs:      1,
 			LastTime:  runTime.UTC(),
@@ -645,7 +696,7 @@ func continueCountryVerdicts(
 		}
 		delete(clientIdPreviousVerdicts, key.id)
 		verdict.Held = previous.Held
-		if previous.Listed != verdict.Listed || previous.Measured != verdict.Measured {
+		if previous.Listed != verdict.Listed || previous.Measured != verdict.Measured || previous.Unproven != verdict.Unproven {
 			newVerdicts = append(newVerdicts, verdict)
 		} else if inARow && previous.LastTime.Equal(previousRunTime) {
 			verdict.FirstTime = previous.FirstTime
@@ -663,7 +714,7 @@ func continueCountryVerdicts(
 			if verdict.Held {
 				confirmTimeout = settings.HeldConfirmTimeout
 			}
-			if settings.ConfirmRuns <= verdict.Runs && confirmTimeout <= runTime.Sub(verdict.FirstTime) {
+			if !verdict.Unproven && settings.ConfirmRuns <= verdict.Runs && confirmTimeout <= runTime.Sub(verdict.FirstTime) {
 				verdict.Confirmed = true
 				verdict.Held = false
 			}
@@ -681,6 +732,59 @@ func continueCountryVerdicts(
 		return verdict.Held
 	})
 	return verdicts, record, held
+}
+
+// The totals of the disagreements that lasted ConfirmRuns runs, by what they come
+// from, each with those of them that a fresh egress probe saw in the listed country;
+// and of the ones whose listed country is out of reach while the detours name
+// another, how many may be how far from it, which is what MaxMoveReachKm bounds.
+func summarizeCountryVerdicts(
+	check *deriveCountryCheck,
+	verdicts []*model.DeriveCountryVerdict,
+	settings *DeriveCountryCheckSettings,
+) string {
+	lastingClientIds := map[server.Id]bool{}
+	for _, verdict := range verdicts {
+		if settings.ConfirmRuns <= verdict.Runs {
+			lastingClientIds[verdict.ClientId] = true
+		}
+	}
+	const moved, dropped, droppedByDetours, unproven = 0, 1, 2, 3
+	counts, probedCounts := [4]int{}, [4]int{}
+	reachesKm := []float64{1000, 1500, 2000, 3000, math.Inf(1)}
+	reachCounts := make([]int, len(reachesKm))
+	for _, disagreement := range check.disagreements {
+		key, ok := deriveNodeKeyOf(disagreement.nodeId)
+		if !ok || !lastingClientIds[key.id] {
+			continue
+		}
+		group := moved
+		switch {
+		case disagreement.unproven():
+			group = unproven
+		case disagreement.measuredCountryCode == "" && disagreement.ruledOut:
+			group = dropped
+		case disagreement.measuredCountryCode == "":
+			group = droppedByDetours
+		}
+		counts[group] += 1
+		if disagreement.probed {
+			probedCounts[group] += 1
+		}
+		if disagreement.ruledOut && disagreement.namedCountryCode != "" {
+			reachCounts[slices.IndexFunc(reachesKm, func(reachKm float64) bool {
+				return disagreement.reachKm <= reachKm
+			})] += 1
+		}
+	}
+	return fmt.Sprintf(
+		"moved %d (%d probed in the listed country), dropped %d (%d) with the listed country out of reach and %d (%d) by detours, unproven %d (%d); reach of a named country up to 1000 km %d, 1500 km %d, 2000 km %d, 3000 km %d, farther %d",
+		counts[moved], probedCounts[moved],
+		counts[dropped], probedCounts[dropped],
+		counts[droppedByDetours], probedCounts[droppedByDetours],
+		counts[unproven], probedCounts[unproven],
+		reachCounts[0], reachCounts[1], reachCounts[2], reachCounts[3], reachCounts[4],
+	)
 }
 
 // The disagreements by listed and measured country, most first, at most

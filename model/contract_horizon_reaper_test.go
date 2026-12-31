@@ -89,15 +89,15 @@ func TestNarrowContractHorizonControl(t *testing.T) {
 		rate      float64
 		batchSize int
 	}{
-		{name: "absent", fields: map[string]string{}, mode: ContractHorizonModeOff, rate: 200, batchSize: 2000},
-		{name: "code default on", fields: map[string]string{}, mutate: func(s *ContractHorizonSettings) { s.DefaultMode = ContractHorizonModeOn },
-			mode: ContractHorizonModeOn, rate: 200, batchSize: 2000},
-		{name: "on", fields: map[string]string{"mode": "on"}, mode: ContractHorizonModeOn, rate: 200, batchSize: 2000},
-		{name: "dry run", fields: map[string]string{"mode": " dry_run "}, mode: ContractHorizonModeDryRun, rate: 200, batchSize: 2000},
+		{name: "absent", fields: map[string]string{}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 2000},
+		{name: "code default off", fields: map[string]string{}, mutate: func(s *ContractHorizonSettings) { s.DefaultMode = ContractHorizonModeOff },
+			mode: ContractHorizonModeOff, rate: 5000, batchSize: 2000},
+		{name: "on", fields: map[string]string{"mode": "on"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 2000},
+		{name: "dry run", fields: map[string]string{"mode": " dry_run "}, mode: ContractHorizonModeDryRun, rate: 5000, batchSize: 2000},
 		{name: "off over code default on", fields: map[string]string{"mode": "off"}, mutate: func(s *ContractHorizonSettings) { s.DefaultMode = ContractHorizonModeOn },
-			mode: ContractHorizonModeOff, rate: 200, batchSize: 2000},
+			mode: ContractHorizonModeOff, rate: 5000, batchSize: 2000},
 		{name: "unparsable mode is off", fields: map[string]string{"mode": "yes"}, mutate: func(s *ContractHorizonSettings) { s.DefaultMode = ContractHorizonModeOn },
-			mode: ContractHorizonModeOff, rate: 200, batchSize: 2000},
+			mode: ContractHorizonModeOff, rate: 5000, batchSize: 2000},
 		{name: "rate raised to the ceiling", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "50000"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 2000},
 		{name: "rate raised inside the ceiling", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "3000"}, mode: ContractHorizonModeOn, rate: 3000, batchSize: 2000},
 		{name: "rate lowered", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "25.5"}, mode: ContractHorizonModeOn, rate: 25.5, batchSize: 2000},
@@ -105,10 +105,10 @@ func TestNarrowContractHorizonControl(t *testing.T) {
 		{name: "negative rate is off", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "-5"}, mode: ContractHorizonModeOff, rate: -5, batchSize: 2000},
 		{name: "unparsable rate is off", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "fast"}, mode: ContractHorizonModeOff, rate: 0, batchSize: 2000},
 		{name: "NaN rate is off", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "NaN"}, mode: ContractHorizonModeOff, rate: 0, batchSize: 2000},
-		{name: "batch lowered", fields: map[string]string{"mode": "on", "batchSize": "500"}, mode: ContractHorizonModeOn, rate: 200, batchSize: 500},
-		{name: "batch above the code size", fields: map[string]string{"mode": "on", "batchSize": "100000"}, mode: ContractHorizonModeOn, rate: 200, batchSize: 2000},
-		{name: "batch below the minimum", fields: map[string]string{"mode": "on", "batchSize": "1"}, mode: ContractHorizonModeOn, rate: 200, batchSize: 125},
-		{name: "unparsable batch is the minimum", fields: map[string]string{"mode": "on", "batchSize": "big"}, mode: ContractHorizonModeOn, rate: 200, batchSize: 125},
+		{name: "batch lowered", fields: map[string]string{"mode": "on", "batchSize": "500"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 500},
+		{name: "batch above the code size", fields: map[string]string{"mode": "on", "batchSize": "100000"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 2000},
+		{name: "batch below the minimum", fields: map[string]string{"mode": "on", "batchSize": "1"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 125},
+		{name: "unparsable batch is the minimum", fields: map[string]string{"mode": "on", "batchSize": "big"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 125},
 		{name: "code switch off", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "100"}, mutate: func(s *ContractHorizonSettings) { s.Enable = false },
 			mode: ContractHorizonModeOff, rate: 100, batchSize: 2000},
 	} {
@@ -140,14 +140,15 @@ func TestParseContractHorizonMode(t *testing.T) {
 	}
 }
 
-// Pure: the code's horizon is the owner's 91 days. A shorter setting applies
+// Pure: the code's horizon is 16 days, the one the published texts give, and
+// the control's most is server.ContractRetention. Another setting applies
 // down to the reaper's 14-day floor and no closer, and the floor is the
 // reaper's own: server.ContractRetention, which the partition drop and the
 // other retentions share, stays 91 days.
 func TestContractHorizonNeverBelowFloor(t *testing.T) {
 	settings := DefaultContractHorizonSettings()
-	if settings.horizon() != 91*24*time.Hour || server.ContractRetention != 91*24*time.Hour {
-		t.Fatal("default horizon is not 91 days", settings.horizon(), server.ContractRetention)
+	if settings.horizon() != 16*24*time.Hour || settings.MaxHorizon != server.ContractRetention || server.ContractRetention != 91*24*time.Hour {
+		t.Fatal("the default horizon is not 16 days, or its most not 91", settings.horizon(), settings.MaxHorizon, server.ContractRetention)
 	}
 	settings.Horizon = 60 * 24 * time.Hour
 	if settings.horizon() != 60*24*time.Hour {

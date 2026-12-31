@@ -65,7 +65,8 @@
 // The runtime control, the Redis hash `{contract_origin_unlink}control`, turns
 // the pass on, off or to a dry run, sets its rate and lengthens its window,
 // read before every batch. A run that cannot read the control stops, as if the
-// mode were off. The mode is off until an operator sets it, as the reaper's is.
+// mode were off. The mode is off until an operator sets it; the reaper's default
+// is on.
 package model
 
 import (

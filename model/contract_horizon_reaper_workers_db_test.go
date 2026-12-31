@@ -480,7 +480,7 @@ func TestContractHorizonOneWorkerReadsAsTheSinglePass(t *testing.T) {
 		slices.SortFunc(contractIds, func(a, b server.Id) int { return a.Cmp(b) })
 
 		settings := horizonTestSettings()
-		settings.Workers = DefaultContractHorizonSettings().Workers
+		settings.Workers = 2
 		settings.BatchSize = 2
 		settings.MinBatchSize = 2
 		settings.TargetBatchDuration = time.Hour
