@@ -67,15 +67,14 @@ type exchangeScopesWorld struct {
 }
 
 // A personal network of a fresh owner at base 1, its owner's first device the
-// genesis's sidecar, and a gate that has not yet heard of it. It starts the test's
+// genesis's sidecar, and a gate that has not yet heard of it. Called inside the test's
 // database, where api's log looks for a hand-back before each append.
-func newExchangeScopesWorld(t *testing.T) *exchangeScopesWorld {
+func newExchangeScopesWorld(t testing.TB) *exchangeScopesWorld {
 	t.Helper()
-	server.DefaultTestEnv().Start(t)
 	return newExchangeScopesWorldFor(t, server.NewId(), server.NewId(), server.NewId())
 }
 
-// newExchangeScopesWorld for a test inside its database, by the ids it has: the network's log is api's.
+// newExchangeScopesWorld by the ids that the test has: the network's log is api's.
 func newExchangeScopesWorldFor(t testing.TB, networkId server.Id, ownerMemberId server.Id, ownerSidecarId server.Id) *exchangeScopesWorld {
 	t.Helper()
 	hostExchangeNetworkLog(t, networkId)

@@ -90,14 +90,6 @@ func TestLoginReachesATeamThatTakesItsProviderAlone(t *testing.T) {
 			))
 			server.Raise(model.LinkIdpIdentityInTx(ctx, tx, idpId, "synthetic-subject", userId))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, *team.NetworkId))
-			// the provider, which knows the person since they signed in with it
-			idpId := server.NewId()
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, 'https://idp.example', 'synthetic-client', $3)`,
-				idpId, *team.NetworkId, model.NetworkIdpClientAuthPrivateKeyJwt,
-			))
-			server.Raise(model.LinkIdpIdentityInTx(ctx, tx, idpId, "synthetic-subject", userId))
 		})
 		signIn := func(viaProvider bool) (*session.ByJwt, error) {
 			credential := session.NewByJwt(*team.NetworkId, userId, name, false, false)
