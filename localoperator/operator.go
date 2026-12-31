@@ -150,12 +150,9 @@ func badRequest() error {
 	return &handlerRefusal{status: http.StatusBadRequest, message: "Bad request"}
 }
 
-// Parses an id exactly as server.Id's JSON decoding does: the canonical
-// 36-character form only. Anything else is the handler's "Bad request".
+// Parses an id exactly as server.Id's JSON decoding does, with its dashes or
+// without. Anything else is the handler's "Bad request".
 func wireId(value string) (server.Id, error) {
-	if len(value) != 36 {
-		return server.Id{}, badRequest()
-	}
 	id, err := connect.ParseId(value)
 	if err != nil {
 		return server.Id{}, badRequest()
