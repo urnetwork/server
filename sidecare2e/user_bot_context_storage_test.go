@@ -37,6 +37,9 @@ const (
 	userBot4ShareByteCount = 12 * 1024 * 1024
 	// how long the store gathers what it took before it reports it, so the count the app reads follows each run
 	userBot4ShareUsageWindow = time.Second
+	// how often a wait asks the app for her list, which reads from the store who has each run open: 20 times a second made
+	// more reads than the world's recorder of the store's usage keeps
+	userBot4ShareListInterval = 200 * time.Millisecond
 	// the most runs the journey takes to fill it
 	userBot4ShareRunCount = 64
 	// each prompt's bytes
@@ -107,7 +110,7 @@ func userBot4AwaitStored(ctx context.Context, t testing.TB, world *World, networ
 		t.Fatalf("the store did not report the last run's bytes: %v", err)
 	}
 	var sizes *sidecar.SessionSizes
-	awaitPassiveVaultT3(t, ctx, "the network's count of its storage in the app", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultEveryT3(t, ctx, 30*time.Second, userBot4ShareListInterval, "the network's count of its storage in the app", func(ctx context.Context) (bool, error) {
 		sizes = runs()
 		stored, err := worldNetworkStoredByteCount(ctx, networkId)
 		behind := stored - sizes.Caps.NetworkUsed
@@ -337,7 +340,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if _, err := worldSetNetworkLimit(ctx, network.NetworkId, "storage", 2*userBot4ShareByteCount); err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
+		awaitPassiveVaultEveryT3(t, ctx, 30*time.Second, userBot4ShareListInterval, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
 			sizes = runs()
 			if sizes.Caps.HeldBodyCount == 0 {
 				return true, flushCaseRecord(ctx, record)
