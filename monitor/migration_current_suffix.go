@@ -1322,6 +1322,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{backupContractTableMigrationContract()},
 		// what a backup takes out of its copy, versioned by position
 		[]snMainnetMigrationContract{backupCopyMigrationContract()},
+		// the key columns without planner statistics, versioned by its position
+		[]snMainnetMigrationContract{keyColumnStatisticsMigrationContract()},
 	))
 })
 

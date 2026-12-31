@@ -222,12 +222,15 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // Then which tables hold contracts and what a backup takes out of its copy,
 // 1092 and 1093 (backup_contract_table_schema.go, backup_copy_schema.go): a new
 // view and a new function that no binary reads, so they take no allowance.
-// Binaries require the full head 1093. Pinned to this list: whoever appends
-// migration 1094 updates this test, and decides there whether binaries with it
+// Then the key columns without planner statistics, 1094
+// (key_column_statistics_schema.go): a setting of two small tables that no statement
+// depends on. It takes no allowance: it is applied with the head it ships in.
+// Binaries require the full head 1094. Pinned to this list: whoever appends
+// migration 1095 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1093 || required != 1093 {
-		t.Fatalf("%d migrations require head %d, want 1093 requiring 1093", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1094 || required != 1094 {
+		t.Fatalf("%d migrations require head %d, want 1094 requiring 1094", count, required)
 	}
 }
 
