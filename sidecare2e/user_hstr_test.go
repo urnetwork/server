@@ -1396,7 +1396,7 @@ func TestE2eUserHstr5(t *testing.T) {
 		}
 		dana.publish(ctx, t, built.Policy)
 
-		for model, line := range map[string]string{userHstr5Steady: "effort=medium", userHstr5Needy: "effort=high, parse_gates=on", userHstr5Taught: "effort=low"} {
+		for model, line := range map[string]string{userHstr5Steady: "effort: medium", userHstr5Needy: "effort: high, refuse edits that break a file: on", userHstr5Taught: "effort: low"} {
 			name := userHstrTeeName(model, settings[model].Effort)
 			printed := dana.desk.mustRun(ctx, "models", "show", name)
 			if !strings.Contains(printed, userHstr5Settings+line+"\n") {
@@ -1431,7 +1431,7 @@ func TestE2eUserHstr5(t *testing.T) {
 			}
 			dana.checkRecord(ctx, t, run, "default", "")
 			shown := dana.desk.mustRun(ctx, "harness", "show", run.agent.Run().Id().String())
-			if gated := strings.Contains(shown, "parse_gates=on"); gated != (run.name == "dana-"+userHstr5Needy) {
+			if gated := strings.Contains(shown, "refuse edits that break a file: on"); gated != (run.name == "dana-"+userHstr5Needy) {
 				t.Errorf("ur harness show says of %s's settings, parse gates %t:\n%s", run.name, gated, shown)
 			}
 		}

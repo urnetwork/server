@@ -747,6 +747,9 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
 }
 
+// How long ur has to say why a start failed once its room's guest has ended.
+const userImportEndedRoomSays = 20 * time.Second
+
 // Ends a Get whose new room's guest has ended, since the desk would wait for that room as long as the case runs.
 func (self *userImportRoomWorld) stopAtEndedRoom(ctx context.Context, stop func(), before []*enclaveRoom) {
 	tick := time.NewTicker(200 * time.Millisecond)
@@ -758,7 +761,12 @@ func (self *userImportRoomWorld) stopAtEndedRoom(ctx context.Context, stop func(
 			}
 			select {
 			case <-room.done:
-				stop()
+				// ur says itself why the start ended, where the desk ended it
+				select {
+				case <-time.After(userImportEndedRoomSays):
+					stop()
+				case <-ctx.Done():
+				}
 				return
 			default:
 			}

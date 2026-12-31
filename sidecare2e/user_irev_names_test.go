@@ -65,6 +65,8 @@ func checkUserReviewManifest(t testing.TB, ctx context.Context, app *sdk.Sidecar
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// a program's version waits in no spool, so it is refused while the vault that keeps it is still being made
+	awaitUserVaultReady(ctx, t, app.Core())
 	spec := sidecar.HarnessAgentSpec{Name: name, Model: irevWorker, Profile: sidecar.HarnessProfileLocal, Instructions: irevGoal, Tools: []string{"read"},
 		Mentor: irevMentor, Reviewer: &sidecar.HarnessReviewer{Model: irevJudge, On: true}}
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Report the total for April.",

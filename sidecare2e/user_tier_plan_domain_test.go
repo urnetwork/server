@@ -463,7 +463,7 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 		}
 	}
 	for name, state := range states {
-		if shown[name] != state {
+		if shown[name] != userMailRecordStateSaid(state) {
 			t.Fatalf("ur mail records shows %s as %q, the app %q:\n%s", name, shown[name], state, output)
 		}
 	}

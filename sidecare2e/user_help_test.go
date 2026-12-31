@@ -739,12 +739,12 @@ func queueUserHelpMcp(t testing.TB, ctx context.Context, session *mcpclient.Clie
 	return help1ClientRef(t, queued.ClientRef), approvalId
 }
 
-// The 32 digits of a client_ref that a tool wrote with dashes.
+// The 32 digits of a client_ref that a tool or ur wrote with dashes.
 func help1ClientRef(t testing.TB, written string) string {
 	t.Helper()
 	id, err := sidecar.ParseId(written)
 	if err != nil || id.String() != written {
-		t.Fatalf("support_send answered the client_ref %q: %v", written, err)
+		t.Fatalf("a queued message has the client_ref %q: %v", written, err)
 	}
 	return sidecar.ToolIdDigits(written)
 }

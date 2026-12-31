@@ -100,7 +100,7 @@ func userAttach7Busy(ctx context.Context, t testing.TB, desk *userAttachDesk, cl
 	}
 	steered, withdrawn, fresh = runs[0], runs[1], runs[2]
 
-	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run " + withdrawn, reply: "y"}}, nil, "stop", withdrawn)
+	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run ", id: withdrawn, reply: "y"}}, nil, "stop", withdrawn)
 	if card := desk.awaitState(t, ctx, withdrawn, "stopped"); card.Stopped != "withdrawn" || card.Result != "" {
 		t.Errorf("the withdrawn task's card reads %+v", card)
 	}
@@ -154,7 +154,7 @@ func userAttach7Busy(ctx context.Context, t testing.TB, desk *userAttachDesk, cl
 		t.Errorf("the thread holds the prompts %v answered as %v, and the phone's card named %v", prompts, answers, want)
 	}
 
-	desk.command(t, ctx, []userFlAnswer{{question: "Send follow_up to run " + steered, reply: "y"}}, nil, "steer", "--follow-up", steered, steer)
+	desk.command(t, ctx, []userFlAnswer{{question: "Send follow_up to run ", id: steered, reply: "y"}}, nil, "steer", "--follow-up", steered, steer)
 	if handed := claude.finish(t); handed != steer {
 		t.Errorf("the session's next turn is not Dana's steer: %q", handed)
 	}
@@ -197,7 +197,7 @@ func userAttach7Limit(ctx context.Context, t testing.TB, desk *userAttachDesk, c
 		card.Tool != "" || card.Result != "" || card.Stopped != "" {
 		t.Errorf("the working task's card reads %+v", card)
 	}
-	desk.show(ctx, t, "a working task", run, run, "started")
+	desk.show(ctx, t, "a working task", run, sidecar.ToolIdTextOf(run), "started")
 	// one place is left, which no later word of its work may take
 	for range 2 {
 		desk.clock.advance(userAttach7Interval)
@@ -238,7 +238,7 @@ func userAttach7Stop(ctx context.Context, t testing.TB, desk *userAttachDesk, cl
 	desk.phone.awaitBusy(t, ctx, userFlClaudeSession)
 	run := desk.choose(t, userFlClaudeSession, rename, sidecar.HarnessWhenBusyQueue)
 	desk.hand(t, ctx, claude, run, rename)
-	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run " + run, reply: "y"}}, nil, "stop", run)
+	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run ", id: run, reply: "y"}}, nil, "stop", run)
 	desk.card(ctx, t, run, "takes no second stop", func(card *sidecar.DaemonRunCard) bool { return !card.Stoppable && card.Steer == "" })
 	if ended := claude.call(t, &userFlHarnessCall{Op: "finish"}); !ended.Halted || ended.Task != "" {
 		t.Errorf("the stopped turn ended %+v", ended)

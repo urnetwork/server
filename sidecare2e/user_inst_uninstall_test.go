@@ -307,9 +307,10 @@ var (
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
 	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
-	// place, and a spool it has sent. The identity, the keys, the configuration and what Dana keeps never go, whichever
+	// place, a spool it has sent, and as it ends in order the empty file a crash of its own would be written to (DESIGN
+	// 5.9's log/, REC-7). The identity, the keys, the configuration and what Dana keeps never go, whichever
 	// program removes them.
-	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
+	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*|log/ur-crash\.txt)$`)
 	// A segment of a network's log (state_network_log.go), and a change kept beside the file it changes, <file>.<number>
 	// (state_document.go). Only a daemon removes them, once their content stands elsewhere (userOffFolded; DESIGN-COMPUTE
 	// 53.2).

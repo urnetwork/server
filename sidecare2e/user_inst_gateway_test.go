@@ -625,7 +625,7 @@ func TestE2eUserInst11(t *testing.T) {
 		}
 		laptop.cli.daemon.Close()
 		output = world.converse(t, ctx, []userFlAnswer{
-			{question: "ur is set up in 1 harnesses. Pick the ones to take it out of:", until: inst7RowsEnd, reply: ""},
+			{question: "ur is set up in 1 harness. Pick the ones to take it out of:", until: inst7RowsEnd, reply: ""},
 			{question: inst7RemoveAll, reply: "y"},
 		}, "uninstall")
 		if strings.Contains(output, "revoked    grant ") || !strings.Contains(output, "none was revoked") || !strings.Contains(output, "gateway grants revoke <grant>") {

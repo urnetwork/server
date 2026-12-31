@@ -94,10 +94,10 @@ func (self *due14Dana) catalog(ctx context.Context, t testing.TB, measuredOn str
 		}
 		lines := []string{"harness: strong (measured " + measuredOn + ")", "settings measured " + measuredOn + ":"}
 		if turns := change.HarnessSettings.DeadlineDriftTurns; turns != 0 {
-			lines = append(lines, fmt.Sprintf("deadline_drift_turns=%d", turns))
+			lines = append(lines, fmt.Sprintf("turns before it hears that it is late: %d", turns))
 		}
 		if percent := change.HarnessSettings.DeadlineEstimatePercent; percent != 0 {
-			lines = append(lines, fmt.Sprintf("deadline_estimate_percent=%d", percent))
+			lines = append(lines, fmt.Sprintf("correct its time estimates to: %d%%", percent))
 		}
 		due26Showed(self.closing, due26Laptop, "ur models show "+change.Model, string(output), lines...)
 		for _, line := range lines {

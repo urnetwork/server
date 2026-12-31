@@ -458,13 +458,13 @@ func (self *par16Dana) catalog(t testing.TB, ctx context.Context, measuredOn str
 		self.closing.Screens().Showed("laptop", "ur models show", shown)
 		self.closing.Screens().Says("laptop", "ur models show", "settings measured "+measuredOn)
 		lines := []string{fmt.Sprintf("harness: %s (measured %s)", want.HarnessStrength, measuredOn), "settings measured " + measuredOn + ":",
-			fmt.Sprintf("job_foreground_ms=%d", want.HarnessSettings.JobForegroundMs)}
+			fmt.Sprintf("wait for a command up to: %s", time.Duration(want.HarnessSettings.JobForegroundMs)*time.Millisecond)}
 		for name, on := range one.report.Enabled {
-			state := name + "=off"
-			if on {
-				state = name + "=on"
+			words := par16SettingWords[name]
+			if words == "" {
+				t.Fatalf("the test has no words for the setting %s", name)
 			}
-			lines = append(lines, state)
+			lines = append(lines, words+": "+map[bool]string{true: "on", false: "off"}[on])
 		}
 		for _, line := range lines {
 			if !strings.Contains(shown, line) {
@@ -475,6 +475,12 @@ func (self *par16Dana) catalog(t testing.TB, ctx context.Context, measuredOn str
 	if fresh := entries["chutes-"+par16Fresh]; fresh == nil || fresh.Measured || fresh.HarnessSettings != nil {
 		t.Fatalf("the catalog shows measurements of a model the bench has not seen: %+v", fresh)
 	}
+}
+
+// What ur models show calls each setting that the bench measures.
+var par16SettingWords = map[string]string{
+	"ask_and_continue": "go on while a question waits", "batch_reminders": "remind it to do steps together", "jobs": "run long commands in the background",
+	"park_calls": "go on while an answer waits", "push_child_answers": "hand it other agents' answers as they come", "step_reviews": "have each step reviewed",
 }
 
 // What each strength is taught: the prompt of a strong harness says it, a weak one's does not, and the launch tool's

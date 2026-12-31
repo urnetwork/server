@@ -450,7 +450,8 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		qualification.at(t, ctx, plans, 0, laptop)
 
 		// The bench host's own run at the provider that passed is counted from its record, beside that probe and no other: a
-		// call of a tool it has not, one without its argument, and one read twice over.
+		// call of a tool it has not, one without its argument, and one read twice over. A file under another name than path
+		// would be no wrong call: the Harness reads it as the path (CO-252, DESIGN-COMPUTE 31.5).
 		counting := newUserPlanChat(t, ctx, bench.app(t, ctx), bench, "bench-run", name(userModel10Keeper))
 		if err := os.WriteFile(filepath.Join(counting.workspace(t), "jars.txt"), []byte("three jars\n"), 0o600); err != nil {
 			t.Fatal(err)

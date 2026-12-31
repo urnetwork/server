@@ -666,6 +666,11 @@ func teamSeatMonthGrantRef(start time.Time) string {
 	return start.UTC().Format(time.RFC3339Nano)
 }
 
+// The revenue of the month from start to end of the seat's paid period.
+func teamSeatMonthRevenue(seat *TeamSeat, periodNetRevenue NanoCents, start time.Time, end time.Time) NanoCents {
+	return paidPeriodRevenue(periodNetRevenue, seat.PeriodStartTime, seat.PeriodEndTime, start, end)
+}
+
 // Grants the month of the seat's paid period that holds now, if it isn't yet, at the period's paid
 // revenue for that month. written is false outside the period, too.
 func GrantTeamSeatMonthInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, periodNetRevenue NanoCents, now time.Time) (grant *TeamGrant, written bool, returnErr error) {
@@ -673,7 +678,7 @@ func GrantTeamSeatMonthInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat,
 	if !ok {
 		return nil, false, nil
 	}
-	subsidyNetRevenue := paidPeriodRevenue(periodNetRevenue, seat.PeriodStartTime, seat.PeriodEndTime, start, end)
+	subsidyNetRevenue := teamSeatMonthRevenue(seat, periodNetRevenue, start, end)
 	balanceId, written, err := addTeamSeatGrantInTx(ctx, tx, seat, teamSeatMonthGrantRef(start), seat.SeatCount, start, end, subsidyNetRevenue)
 	if err != nil || !written {
 		return nil, false, err
@@ -820,7 +825,7 @@ func AdvanceTeamSeatPeriods(ctx context.Context, now time.Time) (grants []*TeamG
 				periodEnd := addProCycleMonths(periodStart, 1)
 				if seat.YearTerm {
 					// the month's share of the last year's, as each later month takes its own
-					paid = prorateNetRevenue(paid, periodEnd.Sub(periodStart), periodStart.Sub(seat.PeriodStartTime))
+					paid = paidRevenueShare(paid, periodEnd.Sub(periodStart), periodStart.Sub(seat.PeriodStartTime))
 				} else {
 					anchorDay := periodStart.Day()
 					if subscription := GetTeamSubscriptionInTx(ctx, tx, seat.NetworkId, seat.SubscriptionRef); subscription != nil {

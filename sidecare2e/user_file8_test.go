@@ -257,7 +257,7 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	// output, counts it (§32.4)
 	said, notices := userFindRgText(&userToolCall{text: beside})
 	if err != nil || said != "" || output != want ||
-		!slices.Equal(notices, []string{"[sidecar] 1 files from untrusted writers matched and are withheld; --ur-untrusted=include shows them, after tainting this run."}) {
+		!slices.Equal(notices, []string{"[sidecar] 1 file from an untrusted writer matched and is withheld; --ur-untrusted=include shows it, after tainting this run."}) {
 		t.Errorf("ur rg --files printed\n%s\nand %q, %q: %v, want\n%s", output, notices, said, err, want)
 	}
 	if atlasByteCount/4 < listed {

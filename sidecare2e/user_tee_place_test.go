@@ -138,7 +138,8 @@ func (self *userTeeWorld) askBroker(ctx context.Context, device *sidecart3.T3Dev
 func TestE2eUserTee4(t *testing.T) {
 	// a place every residency here would admit, were a seller's word enough
 	const region = "Germany"
-	const own, team = "residency requires a verified custodian", "residency requires a current supported projection"
+	const own, team = "the rule for where models may run needs a machine that a named company holds",
+		"this device can't check your network's rule for where models may run yet"
 	const floor = `{"allow":["EU/EEA"]}`
 	runUserTeeCase(t, 4, &userTeeWorldArgs{Instances: userTeeMachinesIn(4, region), Region: region, FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "no step turns on her record: a refused run sends nothing (requireRefused), and TEE-3 reads the holder each served call is recorded with")
@@ -194,7 +195,7 @@ func TestE2eUserTee4(t *testing.T) {
 			agent.requireRefused(ctx, "File one more.", sidecar.InferErrorTeeUnverified, own)
 		}
 		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, own)
-		dana.requireInferRefused(ctx, directFixtureModel, sidecar.InferErrorModelRefused, "residency requires a verified holder")
+		dana.requireInferRefused(ctx, directFixtureModel, sidecar.InferErrorModelRefused, "the rule for where models may run needs a TEE, and this model has none")
 		world.cutAt(ctx, 2, 3, dana)
 
 		// no agent takes it back for her; she does, at her own terminal

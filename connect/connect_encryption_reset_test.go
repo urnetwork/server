@@ -93,6 +93,9 @@ func newEncryptionResetPair(t testing.TB, ctx context.Context, settings *encrypt
 		clientSettings.WebRtcSettings.UseLoopbackOnlyIceInterfaces = true
 		clientSettings.ContractManagerSettings = connect.DefaultContractManagerSettingsNoNetworkEvents()
 		clientSettings.EncryptionSettings.Mode = connect.EncryptionModeRequired
+		// as a sidecar has it: what waits for a peer that lost its session goes out under the next one. By connect's
+		// default it ends with an error, and the next send starts anew
+		clientSettings.EncryptionSettings.KeepBacklogOnPeerSessionLoss = true
 		clientSettings.EncryptionSettings.EncryptionControlUseCompanion = false
 		// what waits is sealed again for a peer that lost its session, as the sidecar's channel has it, and doesn't end with an error
 		clientSettings.EncryptionSettings.KeepBacklogOnPeerSessionLoss = true
@@ -315,8 +318,8 @@ func TestEncryptionHandshakeResetOnResume(t *testing.T) {
 }
 
 // A receiver whose session ended while idle can't open what the sender still seals under it. It delivers none of it and
-// says so, and the sender starts a new handshake and seals the same messages again (connect's audit/EVIDENCE.md, section
-// 3.9), so each arrives once, under a session that the receiver holds.
+// says so, and the sender, which keeps what waits (KeepBacklogOnPeerSessionLoss), starts a new handshake and seals the same
+// messages again (connect's audit/EVIDENCE.md, section 3.9), so each arrives once, under a session that the receiver holds.
 func TestEncryptionReceiverThatForgotIsSealedToAgain(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping in short mode")

@@ -1705,7 +1705,7 @@ func TestE2eUserOvr9(t *testing.T) {
 		const asks = "SayGM charged past a budget: ur compute providers"
 		ana.checkPrints(ctx, []string{asks}, "status")
 		shown := ana.checkPrints(ctx, []string{
-			"SayGM (saygm)  in use  1 overruns in 30 days, $1.95 past budget",
+			"SayGM (saygm)  in use  1 overrun in 30 days, $1.95 past budget",
 			"$2.00 charged for build-helper, $1.95 past the reservation",
 			"served saygm-" + userOvrR2 + ", declared saygm-" + userOvrFlash,
 			"Keep using SayGM? Choose keep or stop.",
@@ -1788,7 +1788,7 @@ func TestE2eUserOvr9(t *testing.T) {
 		}
 		acme.follow(ctx, ana.phone.caller)
 		ana.checkOneState(ctx, "in use again")
-		ana.checkPrints(ctx, []string{"SayGM (saygm)  in use  1 overruns in 30 days, $1.95 past budget"}, "compute", "providers")
+		ana.checkPrints(ctx, []string{"SayGM (saygm)  in use  1 overrun in 30 days, $1.95 past budget"}, "compute", "providers")
 		cleo.runServed(ctx, cleo.open("harbor-notes", userOvrSaygmFlash), userOvrSaygmFlash, world.saygm, userOvrAnswer("The notes are sorted."))
 
 		// 5. The overrun stays on its charge.

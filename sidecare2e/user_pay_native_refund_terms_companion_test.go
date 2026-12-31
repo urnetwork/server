@@ -335,7 +335,7 @@ func checkPay2NativeRefundCutoff(ctx context.Context, world *computeLedgerStripe
 	if err != nil || before == nil {
 		t.Fatalf("read the independent wallet at the cutoff: %v", err)
 	}
-	if _, stderr, err := pay2NativeRefund(ctx, t, native, expired.LotId, "yes"); err == nil || !strings.Contains(stderr, "refused: not_refundable") {
+	if _, stderr, err := pay2NativeRefund(ctx, t, native, expired.LotId, "yes"); err == nil || !strings.Contains(stderr, "refused: nothing of this credit can be refunded now") {
 		t.Fatalf("refund at exactly 30 days did not give the native not_refundable refusal: %v", err)
 	}
 	if after, err := reader.Balance(ctx); err != nil || after == nil || after.Version != before.Version ||

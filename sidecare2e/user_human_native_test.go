@@ -37,7 +37,7 @@ func TestE2eUserHuman5NoEnclave(t *testing.T) {
 	}
 	requireLoopbackOnly(t, "HUMAN-5's native daemon")
 	closing := newCaseClose(t, "HUMAN-5", nil)
-	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: ur bash refuses the command before it asks for a value"
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: ur bash --enclave refuses the command before it asks for a value"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()

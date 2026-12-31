@@ -13,6 +13,7 @@ nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
 nightly stack - sidecare2e TestSaveWorldBaseLooksAgainWhereTheHeadMoved
 nightly stack - sidecare2e TestS5WaitGrowingEndsOnlyWhereNothingNewComes
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
+nightly stack - sidecare2e TestE2eNetworkStoreReturnsAtTheDeviceLimit
 nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseKnowsAPeerThatWentAway TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
@@ -67,6 +68,7 @@ full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_te
 
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
 full stack - sidecare2e TestE2eSitePageHarnessCarrier
+full stack - sidecare2e TestPairedProgramIsOfTheSourceBesideIt tags=sidecar_testhooks
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
 # Not scheduled: TestUserModelEngineFixture, for it is the model engine that a test starts as a process of its own.
 # Not scheduled: TestUserSpamModelFixture, for it is the model engine that a test starts as a process of its own.

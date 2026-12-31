@@ -29,7 +29,7 @@ const (
 	open10Exported    = 8
 	open10ToSheet     = 1
 	open10ToFolder    = 2
-	open10ExportsWarn = "Exported files are no longer protected by sidecar."
+	open10ExportsWarn = "Exported files are no longer protected by URnetwork."
 )
 
 // The platform's share sheet and folder picker, as the app hands ur's editor one. What the person picks

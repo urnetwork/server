@@ -72,7 +72,8 @@ func TestT3ApiKeepsAClientsDeadlineFromItsHandlers(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer a-service-token")
-		if response, err := t3Api.Transport().RoundTrip(request); err == nil {
+		response, err := t3Api.Transport().RoundTrip(request)
+		if err == nil {
 			response.Body.Close()
 		}
 		select {
@@ -84,7 +85,7 @@ func TestT3ApiKeepsAClientsDeadlineFromItsHandlers(t *testing.T) {
 				t.Errorf("%s was served under a request that ended with %v, which the server reports as an error of its own", call.path, call.err)
 			}
 		case <-ctx.Done():
-			t.Fatalf("GET %s reached no handler", url)
+			t.Fatalf("GET %s reached no handler: %v", url, err)
 		}
 	}
 }

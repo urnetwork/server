@@ -156,6 +156,8 @@ func (self *residentRecheckFixture) addResidents(parent context.Context, loops *
 		for _, resident := range added {
 			loops.Go(func() { self.exchange.runResidentRegistrationRefresh(resident) })
 		}
+		// a loop follows the rechecks that start once it runs
+		synctest.Wait()
 	}
 	return added
 }

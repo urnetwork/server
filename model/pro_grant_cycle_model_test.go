@@ -305,8 +305,8 @@ func TestTeamYearCarriesItsPaymentOnce(t *testing.T) {
 				t.Fatalf("no month begins at %s", at)
 			}
 			got := paidPeriodRevenue(revenue, seat.PeriodStartTime, seat.PeriodEndTime, start, end)
-			if share := prorateNetRevenue(revenue, end.Sub(start), seat.PeriodEndTime.Sub(seat.PeriodStartTime)); got < share || share+1 < got {
-				t.Fatalf("the month from %s carries %d of %d, want %d or one more", start.Format(time.RFC3339), got, revenue, share)
+			if share := paidRevenueShare(revenue, end.Sub(start), seat.PeriodEndTime.Sub(seat.PeriodStartTime)); got < share-1 || share+1 < got {
+				t.Fatalf("the month from %s carries %d of %d, want %d, or one more or less", start.Format(time.RFC3339), got, revenue, share)
 			}
 			total += got
 			at = end

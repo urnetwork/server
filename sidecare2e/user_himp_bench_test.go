@@ -517,7 +517,8 @@ func himpEdit(file, text string) harnessbench.ImprovementEdit {
 	return harnessbench.ImprovementEdit{File: file, Text: text}
 }
 
-// The two pitfall notes a search of these tasks drafts.
+// The two pitfall notes a search of these tasks drafts. The first matches how every refusal of edit begins, with or
+// without a nearest line.
 func himpNotes() (harnessbench.ImprovementEdit, harnessbench.ImprovementEdit) {
 	return himpEdit(himpEditNoteFile, "---\ntool: edit\nmatch: Nothing was changed\n---\n"+himpEditNote+"\n"),
 		himpEdit(himpWriteNoteFile, "---\ntool: write\nmatch: invalid character\n---\n"+himpWriteNote+"\n")
