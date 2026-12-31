@@ -26,6 +26,8 @@ type contractSettlementFunc func(ctx context.Context, tx server.PgTx, contractId
 
 // The settlement's first round trip (readSettlementHeadInTx).
 type settlementHead struct {
+	// the contract has its outcome already
+	closed     bool
 	asyncDebit bool
 	hasEscrow  bool
 	// a native close's escrow balances, in balance id order
@@ -59,7 +61,17 @@ func readSettlementHeadInTx(ctx context.Context, tx server.PgTx, contractId serv
 	// to them, a later one to the owner's statements
 	done := 0
 	batch := &pgx.Batch{}
-	batch.Queue(renderContractIdDays(settleEscrowContractLockSql, contractId), contractId).Exec(func(pgconn.CommandTag) error {
+	// a contract that is gone has no row here; the owner's read reports it
+	batch.Queue(renderContractIdDays(settleEscrowContractLockSql, contractId), contractId).Query(func(rows pgx.Rows) error {
+		if rows.Next() {
+			if err := rows.Scan(&head.closed); err != nil {
+				return err
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		done++
 		return nil
 	})

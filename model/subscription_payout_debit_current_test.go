@@ -56,6 +56,53 @@ func TestPayoutDebitCurrentPartialSettlementKeepsOriginalReservation(t *testing.
 	})
 }
 
+// The peer's close settles the contract, and its debit is applied, after this
+// close looked for the reservation and before it has the contract's lock. The
+// applied debit took the reservation away. This close finds the contract settled:
+// it reports no error and charges nothing more.
+func TestCloseAfterThePeersAppliedDebitChargesNothingMore(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := WithProviderWorkSessionSource(t.Context(), nil)
+		f := asyncPayoutRecoveryFixture(t, ctx)
+		escrow, err := CreateTransferEscrow(ctx, f.sourceNetworkId, f.sourceId, f.destinationNetworkId, f.destinationId, 64)
+		server.Raise(err)
+		server.Raise(CloseContract(ctx, escrow.ContractId, f.sourceId, 11, false))
+
+		peerSettlements := 0
+		settleAfterPeer := func(closeCtx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, inlineFinancial bool, wakeDebitFlush bool) ([]func() any, bool, error) {
+			peerSettlements++
+			server.Raise(SettleEscrow(ctx, contractId, outcome))
+			applied, released, busy, err := flushTransferDebitBalance(ctx, f.balanceId)
+			server.Raise(err)
+			if applied != 1 || released != 1 || busy {
+				t.Errorf("the peer's debit was not applied: applied=%d released=%d busy=%t", applied, released, busy)
+			}
+			requireTestContractRowGone(t, ctx, contractId)
+			return settleEscrowWithOptionsInTx(context.WithValue(closeCtx, contractSettlementTestKey{}, nil), tx, contractId, outcome, inlineFinancial, wakeDebitFlush)
+		}
+		closeCtx := context.WithValue(ctx, contractSettlementTestKey{}, contractSettlementFunc(settleAfterPeer))
+		if err := CloseContract(closeCtx, escrow.ContractId, f.destinationId, 11, false); err != nil {
+			t.Error("a close of a contract its peer had settled was refused:", err)
+		}
+		if peerSettlements != 1 {
+			t.Fatal("the peer's settlement did not come between", peerSettlements)
+		}
+
+		want := map[server.Id]contractPayoutTestAmount{f.destinationNetworkId: {byteCount: 11, payout: 11}}
+		if got := contractPayoutTestAmounts(t, ctx, escrow.ContractId); !maps.Equal(got, want) {
+			t.Error("the provider did not earn the contract once", got)
+		}
+		if credit, pending, applied := asyncDebitTestState(t, ctx, f.balanceId); credit != 1000-11 || pending != 0 || applied != 0 {
+			t.Error("the payer was not charged once", credit, pending, applied)
+		}
+		if reserved := Testing_NetEscrowByteCount(ctx, f.balanceId); reserved != 0 {
+			t.Error("the settled contract still reserves", reserved)
+		}
+	})
+}
+
 type currentPayoutDebitTestAmount struct {
 	reserved, consumed ByteCount
 }
