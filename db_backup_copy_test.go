@@ -17,6 +17,7 @@ var backupUserAndProviderReviewed = map[string]string{
 	"provider_client_verdict":     "emptied in the copy",
 	"st_payout_wallet_resolution": "a provider's own network and wallet",
 	"st_verified_wallet_consent":  "a provider's own network and wallet",
+	"provider_bandwidth_quota":    "client_id is the measured provider, and provider_bandwidth_quota_id the row's own id: no user",
 	"proxy_exit_assignment":       "a hosted proxy's fixed exit, which a restored proxy needs",
 	"proxy_device_config":         "a hosted proxy's settings, whose json names the provider it is pinned to",
 }
