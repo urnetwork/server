@@ -1,5 +1,5 @@
-// SITE-7's visitor: opens ur.io/cli, reads it, copies the install box, follows every link of its boxes, opens it once more
-// in each locale, and prints what it saw as one line of json, which the test judges.
+// SITE-7's visitor: opens ur.io/cli, reads it, copies the install box, follows its link to the docs and opens each command's
+// page there, opens the page once more in each locale, and prints what it saw as one line of json, which the test judges.
 //
 //   node visit.mjs node     <host:port of the site>                                         the pages with no browser
 //   node visit.mjs headless <host:port of the site> <playwright/index.mjs> <the browser>    in a browser
@@ -65,37 +65,33 @@ const words = (node) => node === undefined ? "" : (function read(at) {
 })(node).replace(/\s+/g, " ").trim();
 const links = (node) => tagged(node, "a").filter(({ attrs }) => attrs.href !== undefined).map((at) => ({ href: at.attrs.href, text: words(at) }));
 const under = (page, heading) => all(page, ({ tag, attrs }) => tag === "section" && attrs["aria-labelledby"] === heading)[0];
+// one command or address, whose marks for a line's end are no characters of it
+const codes = (node) => tagged(node, "code").map(textOf);
 
 function read(page) {
   const html = tagged(page, "html")[0];
-  const main = all(page, (node) => classed(node, "cli-preview"))[0];
-  if (!main) return { lang: html?.attrs.lang ?? "", dir: html?.attrs.dir ?? "", title: words(tagged(page, "h1")[0]), text: words(tagged(page, "body")[0]) };
-  const describes = (at) => words(at.attrs["aria-describedby"] ? byId(main, at.attrs["aria-describedby"]) : undefined);
-  // a card's sentence, beside the label over its title
-  const says = (at) => words(tagged(at, "p").find((node) => !classed(node, "cli-label")));
-  const label = (at) => words(tagged(at, "p").find((node) => classed(node, "cli-label")));
+  const said = { lang: html?.attrs.lang ?? "", dir: html?.attrs.dir ?? "" };
+  const main = all(page, (node) => classed(node, "pp") && classed(node, "cli"))[0];
+  if (!main) {
+    const body = tagged(page, "body")[0];
+    return { ...said, title: words(tagged(page, "h1")[0]), text: words(body), links: links(body) };
+  }
   const box = byId(main, "install-cli");
-  // an island fills in after the page is read, at a time of its own
-  const still = (node) => ({ ...node, kids: node.kids.flatMap((kid) => typeof kid === "string" ? [kid] : kid.tag === "astro-island" ? [] : [still(kid)]) });
+  const paragraphs = (at) => tagged(at, "p").map(words);
   return {
-    lang: html.attrs.lang, dir: html.attrs.dir, title: words(tagged(main, "h1")[0]), text: words(still(main)),
-    points: all(main, ({ attrs }) => attrs["data-cli-point"] !== undefined).map((at) => ({
-      key: at.attrs["data-cli-point"], title: words(tagged(at, "h2")[0]), text: says(at),
-      figure: at.attrs["data-cli-claim-figure"] ?? "", basis: at.attrs["data-cli-claim-basis"] ?? "", note: describes(at),
-    })),
-    works: all(under(main, "compatibility-title"), (node) => classed(node, "cli-works-row")).map((at) => ({
-      title: words(tagged(at, "h3")[0]), text: words(at), names: tagged(at, "li").map((name) => ({ text: words(name), note: describes(name) })),
-    })),
-    boxes: tagged(under(main, "features-title"), "li").map((at) => ({ label: label(at), title: words(tagged(at, "h3")[0]), text: says(at), links: links(at) })),
-    topics: tagged(under(main, "docs-title"), "ul").flatMap(links),
+    ...said, title: words(tagged(main, "h1")[0]), text: words(main), links: links(main),
+    arrows: all(main, ({ attrs }) => attrs["data-arrow"] !== undefined).map(words),
+    parts: all(main, ({ attrs }) => attrs["data-part"] !== undefined).map((at) => ({ name: at.attrs["data-part"], text: paragraphs(at)[0], commands: codes(at) })),
+    tools: tagged(under(main, "tools-title"), "article").map((at) => ({ name: words(tagged(at, "h4")[0]), text: paragraphs(at)[0], commands: codes(at) })),
+    agents: tagged(under(main, "agents-title"), "article").map((at) => ({ name: words(tagged(at, "h3")[0]), text: paragraphs(at).join(" "), commands: codes(at) })),
     notice: all(main, ({ attrs }) => attrs["data-cli-release-notice"] !== undefined).map(words).join(" "),
-    install: { text: words(box), commands: tagged(box, "code").map(textOf), links: links(box), copied: "", said: "" },
+    install: { commands: codes(box), copied: "", said: "" },
     honesty: all(main, ({ attrs }) => attrs["data-honesty-line"] !== undefined).map(words).join(" "),
   };
 }
 // a node's own characters, line breaks and all
 const textOf = (node) => node.kids.map((kid) => typeof kid === "string" ? kid : textOf(kid)).join("");
-const shell = (page) => all(page, ({ attrs }) => attrs["data-cli-shell"] !== undefined)[0];
+const copies = (page) => all(page, ({ attrs }) => attrs["data-cli-install"] !== undefined)[0].attrs["data-cli-install"];
 
 // one request to ur.io's Nginx, as the lb passes it on
 const fetched = (path, headers) => new Promise((resolve, reject) => {
@@ -109,12 +105,12 @@ const fetched = (path, headers) => new Promise((resolve, reject) => {
   sent.end();
 });
 
-const visitWithNode = async () => {
+const visitWithNode = () => {
   const open = async (path, locale) => {
     const { status, body } = await fetched(path, { "accept-language": locale ?? "en" });
     const seen = { status, path, ...read(parsed(body.toString("utf8"))) };
     // what the box's button copies
-    if (seen.install) seen.install.copied = shell(parsed(body.toString("utf8"))).attrs["data-commands"];
+    if (seen.install) seen.install.copied = copies(parsed(body.toString("utf8")));
     return seen;
   };
   return { open, follow: open, close: async () => {} };
@@ -150,9 +146,12 @@ const visitWithBrowser = async () => {
     open: (path, locale) => within(path, locale, async (page, answer) => {
       const found = await seen(page, answer.status());
       if (!locale) {
-        await page.locator('[data-cli-shell][data-copy-ready="true"] .md-codeblock-copy').click();
-        await page.waitForFunction(() => document.querySelector("[data-cli-copy-status]").textContent !== "");
-        found.install.said = await page.locator("[data-cli-copy-status]").textContent();
+        const button = page.locator("[data-cli-copy]");
+        const status = button.locator("[role=status]");
+        const before = await status.textContent();
+        await button.click();
+        await page.waitForFunction((was) => document.querySelector("[data-cli-copy] [role=status]").textContent !== was, before);
+        found.install.said = await status.textContent();
         found.install.copied = await page.evaluate(() => navigator.clipboard.readText());
       }
       return found;
@@ -160,7 +159,7 @@ const visitWithBrowser = async () => {
     follow: (href) => within(asked.page, undefined, async (page) => {
       const [answer] = await Promise.all([
         page.waitForResponse((response) => new URL(response.url()).pathname === href),
-        page.locator(`.cli-preview a[href="${href}"]`).first().click(),
+        page.locator(`.pp.cli a[href="${href}"]`).first().click(),
       ]);
       await page.waitForURL(origin + href);
       await page.waitForLoadState("load");
@@ -174,10 +173,13 @@ const visitor = await (mode === "headless" ? visitWithBrowser() : visitWithNode(
 try {
   const page = await visitor.open(asked.page);
   const followed = {};
-  if (page.boxes) {
-    // the install script is what the box's command fetches, no page to read
-    const guides = [...page.boxes.flatMap((box) => box.links), ...page.install.links, ...page.topics].filter(({ href }) => href.startsWith("/docs/"));
-    for (const { href } of guides) followed[href] ??= await visitor.follow(href);
+  // the page's one link away from itself, and from there each command's page
+  const { open } = visitWithNode();
+  for (const { href } of page.links.filter(({ href }) => href.startsWith("/docs/"))) {
+    followed[href] ??= await visitor.follow(href);
+    // every link of the docs, also those in a list that is closed
+    const { links: listed } = await open(href);
+    for (const { href: command } of listed.filter((link) => link.href.startsWith("/docs/cli/"))) followed[command] ??= await open(command);
   }
   const locales = {};
   for (const locale of asked.locales) locales[locale] = await visitor.open(asked.page, locale);
