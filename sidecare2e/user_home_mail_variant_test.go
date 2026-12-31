@@ -87,6 +87,8 @@ type userHome9 struct {
 	// what Sam's mailbox has to hold at the end, each once
 	subjects []string
 	letters  []*userHome9Letter
+	// the session of his account, beside each device's own
+	account *sdk.Api
 	// the messages of his the shop's MX has to take, each once
 	answered    []string
 	letterCount int
@@ -187,6 +189,9 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 		self.hearAppsLog(t)
 	}
 	self.SignUp(ctx, t)
+	account, closeAccount := userAccountSession(ctx, self.Space, self.Credential)
+	userVariantCleanup(t, closeAccount)
+	self.account = account
 	if err := worldAgeNetwork(ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
@@ -209,11 +214,7 @@ func (self *userHome9) open(t testing.TB, name string, hostClass string, receive
 // What Sam's account answers the app, over the app's own session of it: a device's session does not administer it.
 func userHome9Account[R any](t testing.TB, home *userHome9, what string, call func(api *sdk.Api, callback connect.ApiCallback[R])) R {
 	t.Helper()
-	api := home.Space.GetApi()
-	previous := api.GetByJwt()
-	api.SetByJwt(home.Credential)
-	defer api.SetByJwt(previous)
-	return userHomeAnswer(home.ctx, t, what, func(callback connect.ApiCallback[R]) { call(api, callback) })
+	return userHomeAnswer(home.ctx, t, what, func(callback connect.ApiCallback[R]) { call(home.account, callback) })
 }
 
 // The devices of Sam's account.
