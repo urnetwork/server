@@ -39,6 +39,14 @@ func TestPgReadOnlyBoundsAreStartupParametersOfAReadOnlyProcess(t *testing.T) {
 				t.Fatalf("a read-only process's %s session carries %s = %q, want %q", pool.vaultResourceName, name, params[name], want)
 			}
 		}
+		if value, ok := params["jit"]; ok {
+			t.Fatalf("a read-only process's %s session carries jit = %s unasked", pool.vaultResourceName, value)
+		}
+	}
+	bounds.NoJit = true
+	SetPgReadOnlyBounds(bounds)
+	if value := safeMaintenancePool.open().Config().ConnConfig.RuntimeParams["jit"]; value != "off" {
+		t.Fatalf("without jit a read-only process's session carries jit = %q", value)
 	}
 
 	Testing_ReleasePgReadOnly()

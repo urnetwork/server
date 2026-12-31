@@ -30,6 +30,9 @@ type PgReadOnlyBounds struct {
 	// idle_in_transaction_session_timeout: the longest a session may sit idle
 	// inside a transaction.
 	IdleInTransactionTimeout time.Duration
+	// Turns jit off, for a process that runs many short statements with large
+	// plans: compiling each plan would cost more than it saves.
+	NoJit bool
 }
 
 var pgReadOnlyBounds atomic.Pointer[PgReadOnlyBounds]
@@ -59,6 +62,10 @@ func configurePgPoolReadOnlyBounds(config *pgxpool.Config) {
 	set("statement_timeout", bounds.StatementTimeout)
 	set("transaction_timeout", bounds.TransactionTimeout)
 	set("idle_in_transaction_session_timeout", bounds.IdleInTransactionTimeout)
+	if bounds.NoJit {
+		config.ConnConfig.RuntimeParams["jit"] = "off"
+		glog.Infof("[db]read-only process: jit = off\n")
+	}
 }
 
 // PgReadOnly reports whether this process is read only (RequirePgReadOnly), so

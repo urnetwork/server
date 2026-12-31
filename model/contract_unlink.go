@@ -45,10 +45,18 @@ type contractUnlink struct {
 
 // The unlink of a close with these provider shares and this answer, nil when it
 // has none.
-func contractUnlinkInTx(ctx context.Context, tx server.PgTx, providers []contractProviderUsage, answer *contractUsageAnswer) (unlink contractUnlink) {
+func contractUnlinkInTx(ctx context.Context, tx server.PgTx, providers []contractProviderUsage, answer *contractUsageAnswer) contractUnlink {
 	if !contractUserCuts.get(ctx, tx).UnlinkAtClose || keepsProviderWorkOriginals(ctx) {
-		return
+		return contractUnlink{}
 	}
+	return contractUnlinkOf(providers, answer, func() StPlatformEndpointSet {
+		return contractPlatformEndpoints.get(ctx, tx)
+	})
+}
+
+// contractUnlinkInTx with the unlink on. platformEndpoints is asked only for a
+// contract whose payer a platform endpoint's share could keep. Pure.
+func contractUnlinkOf(providers []contractProviderUsage, answer *contractUsageAnswer, platformEndpoints func() StPlatformEndpointSet) (unlink contractUnlink) {
 	if answer == nil {
 		for _, provider := range providers {
 			if provider.ByteCount != 0 {
@@ -61,7 +69,7 @@ func contractUnlinkInTx(ctx context.Context, tx server.PgTx, providers []contrac
 	}
 	unlink.user = true
 	if answer.funding == contractUsageFunded && answer.ownShares == 0 {
-		endpoints := contractPlatformEndpoints.get(ctx, tx)
+		endpoints := platformEndpoints()
 		for _, provider := range providers {
 			if 0 < len(endpoints[provider.ClientId]) {
 				unlink.keepPayer = true
