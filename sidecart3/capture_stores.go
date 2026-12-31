@@ -116,6 +116,8 @@ type CaptureStoresReport struct {
 	rowCount    int
 	// tables no group this binary links has made
 	tablesNotRead []string
+	// what the database held in their place as the scan looked (tableLookup), one for each
+	tablesNotReadNotes []string
 	// what a store answered when asked
 	errs []error
 }
@@ -125,6 +127,7 @@ func (self *CaptureStoresReport) reset() {
 	defer self.stateLock.Unlock()
 	self.objectCount, self.redisCount, self.rowCount = 0, 0, 0
 	self.tablesNotRead = nil
+	self.tablesNotReadNotes = nil
 	self.errs = nil
 }
 
@@ -146,6 +149,13 @@ func (self *CaptureStoresReport) TablesNotRead() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.tablesNotRead)
+}
+
+// Those tables again, each with what the database held in its place as the scan looked.
+func (self *CaptureStoresReport) TablesNotReadNotes() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.tablesNotReadNotes)
 }
 
 // What a store failed to answer at the last scan: a store not read is a scan that passed on nothing.
@@ -547,6 +557,22 @@ func captureRedisKeyParts(ctx context.Context, client server.RedisClient, key st
 	}
 }
 
+// Why a table was not found: the database that was asked, how many relations of the name its catalog lists, in which
+// schemas the session looks, and what a second look answers. A database that lacks its newest table alone was copied
+// before its template was whole, and one that finds it at the second look has it.
+func tableLookup(ctx context.Context, reader *postgresReader, table string) string {
+	rows, err := reader.Rows(ctx, `SELECT current_database()::text, (SELECT count(*) FROM pg_class WHERE relname::text = $1),
+		array_to_string(current_schemas(false), ','), to_regclass($1) IS NOT NULL, (SELECT count(*) FROM pg_class WHERE relkind = 'r')`, table)
+	if err != nil {
+		return fmt.Sprintf("a second look failed: %v", err)
+	}
+	if len(rows) != 1 || len(rows[0]) != 5 {
+		return fmt.Sprintf("a second look answered %d rows", len(rows))
+	}
+	return fmt.Sprintf("database %v lists %v of the name among %v tables, schemas %v, found at a second look: %v",
+		rows[0][0], rows[0][1], rows[0][4], rows[0][2], rows[0][3])
+}
+
 // Every row of each table, each table an item of Postgres's JSON text of its rows, read a page at a time as the scan
 // reaches it.
 func capturePostgres(ctx context.Context, tables []string, settings *CaptureStoresSettings, report *CaptureStoresReport) []*sidecartest.PrivacyItem {
@@ -562,8 +588,10 @@ func capturePostgres(ctx context.Context, tables []string, settings *CaptureStor
 		if len(rows) == 1 && rows[0][0] == true {
 			present = append(present, table)
 		} else {
+			note := table + " (" + tableLookup(ctx, reader, table) + ")"
 			report.stateLock.Lock()
 			report.tablesNotRead = append(report.tablesNotRead, table)
+			report.tablesNotReadNotes = append(report.tablesNotReadNotes, note)
 			report.stateLock.Unlock()
 		}
 	}
