@@ -130,9 +130,12 @@ cycle.
   end of the paid year.
 - A billing-grace hold, or the 30-day manual-payment grace of a period paid
   through Stripe, the crypto rails or gamma, keeps Pro through the period's
-  marker but starts no cycle. A Stripe period no payment paid for (the yearly
-  plan's trial) runs a day past its end instead, and ends when Stripe cancels
-  it for non-payment (owner, 2026-11-13; controller/subscription_stripe_grace.go).
+  marker but starts no cycle. A Stripe year credited before that grace ran 30
+  days gets it, and its paid end, when its renewal fails
+  (model/stripe_paid_year_grace_model.go). A Stripe period no payment paid
+  for (the yearly plan's trial) runs a day past its end instead, and ends when
+  Stripe cancels it for non-payment (owner, 2026-11-13;
+  controller/subscription_stripe_grace.go).
   The last cycle's grant expires a day after the cycle. The
   renewal that recovers the charge starts the next cycle. (Before, a network
   in grace on the 1st got a new 10 TiB.) From that expiry until the charge
