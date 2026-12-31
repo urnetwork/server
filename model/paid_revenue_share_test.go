@@ -83,6 +83,19 @@ func TestProCyclesAddUpToThePeriodsRevenue(t *testing.T) {
 	if got := proCycleSubsidyNetRevenue(periods, cycle); got != 4_500 {
 		t.Errorf("a cycle over parts of two periods has %d, want 4500", got)
 	}
+
+	// a refund cut the App Store's month short, so the cycle from the refund on has the Stripe months' parts alone
+	paidEnd, refundedAt := cycleTime("2026-12-01T00:00:00Z"), cycleTime("2026-11-20T00:00:00Z")
+	stripeEnd, stripeNextEnd := cycleTime("2026-12-05T00:00:00Z"), cycleTime("2027-01-05T00:00:00Z")
+	periods = proPaidPeriods([]proRenewalRow{
+		{startTime: cycleTime("2026-11-01T00:00:00Z"), endTime: refundedAt, paidEndTime: &paidEnd, market: SubscriptionMarketApple, netRevenue: 3_992_000_000},
+		{startTime: cycleTime("2026-11-05T00:00:00Z"), endTime: stripeEnd, paidEndTime: &stripeEnd, market: SubscriptionMarketStripe, netRevenue: 3_500_000_000},
+		{startTime: stripeEnd, endTime: stripeNextEnd, paidEndTime: &stripeNextEnd, market: SubscriptionMarketStripe, netRevenue: 3_500_000_000},
+	})
+	cycle = ProCycle{StartTime: refundedAt, EndTime: cycleTime("2026-12-20T00:00:00Z")}
+	if got, want := proCycleSubsidyNetRevenue(periods, cycle), NanoCents(1_750_000_000+1_693_548_387); got != want {
+		t.Errorf("a cycle after a refund has %d, want %d", got, want)
+	}
 }
 
 // The months of a paid period add up to its revenue, each within a nano cent of its own share.
