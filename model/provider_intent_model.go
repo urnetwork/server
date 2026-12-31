@@ -66,6 +66,10 @@
 // score over the rest of the window. Probes and the client's own time are
 // judged as before, so an untested or unreliable provider stays held.
 //
+// An outage of the provider's own is left out of the window in the same way, for
+// a client whose last judgment before it was a pass, and once in seven days
+// (provider_intent_outage.go). A client that had failed gets nothing from it.
+//
 // The state lives in redis under the network's peer hash tag, next to the
 // connected zsets it is counted against, so one script can decide a slot
 // atomically: a failed client's exemption against its address group's entries
@@ -302,6 +306,8 @@ func init() {
 		providerIntentEventRecheckFailed,
 		providerIntentEventStopped,
 		providerIntentEventHoldExcused,
+		providerIntentEventOutageExcused,
+		providerIntentEventOutageAwaited,
 		providerIntentEventFailedDns,
 		providerIntentEventDnsBackedOff,
 		providerIntentEventDnsBackoffPassed,
@@ -337,6 +343,13 @@ const (
 	// a judgment passed the reliability floor that the score alone would have
 	// failed, because the limit's holds were taken out of its window
 	providerIntentEventHoldExcused = "hold_excused"
+	// a judgment passed the reliability floor only because an outage was taken
+	// out of its window: a use of the rule, or a later judgment of the same use
+	// (provider_intent_outage.go)
+	providerIntentEventOutageExcused = "outage_excused"
+	// a trial after an outage whose checks passed waits for enough time to judge
+	// the floor on
+	providerIntentEventOutageAwaited = "outage_awaited"
 	// a failed trial whose every measured URL probe failed at the DNS step,
 	// counted as failed as well
 	providerIntentEventFailedDns = "failed_dns"
@@ -427,6 +440,21 @@ type ProviderIntentState struct {
 	// client that has not failed. For the provider status only: no decision
 	// reads it. A record written by a release without it reads as unknown.
 	FailCause string `json:"fail_cause,omitempty"`
+	// The outages the client came back from, oldest first and disjoint, each noted
+	// while its last judgment was a pass, and kept while a reliability window can
+	// reach them. Every state the client moves to carries them. Noted is not
+	// excused: see provider_intent_outage.go, also for the next three fields.
+	Outages []ProviderIntentOutage `json:"outages,omitempty"`
+	// The client's last judgment was a pass, for a trial that follows an outage: a
+	// qualified status tells it by itself, and a failed judgment clears it. The
+	// redis scripts read it from the json (providerIntentPassedBeforeMarker).
+	PassedBefore bool `json:"passed_before,omitempty"`
+	// the last use of the outage rule: the end of the earliest outage it took out
+	// of a judgment's window. Zero for none.
+	OutageExcuseTime time.Time `json:"outage_excuse_time,omitzero"`
+	// Set by a write that stores the record past its expiry for its outages: from
+	// then on the record is in force no more, and only its outages count.
+	ExpireTime time.Time `json:"expire_time,omitzero"`
 }
 
 // Whether the client is exempt from the client limit by its record: in its
@@ -612,11 +640,14 @@ func newProviderIntentAttempt(now time.Time) *ProviderIntentState {
 	}
 }
 
-// The client's next attempt at `now`: it keeps the client's holds, its run of
-// DNS-only trials, its app version, its address group and its connect group.
+// The client's next attempt at `now`: it keeps the client's holds, its outages,
+// its run of DNS-only trials, its app version, its address group and its connect
+// group.
 func (self *ProviderIntentState) nextAttempt(now time.Time) *ProviderIntentState {
 	next := newProviderIntentAttempt(now)
 	next.LimitHolds = self.LimitHolds
+	next.Outages = self.Outages
+	next.OutageExcuseTime = self.OutageExcuseTime
 	next.DnsFailureCount = self.DnsFailureCount
 	next.AppVersion = self.AppVersion
 	next.AddressGroup = self.AddressGroup
@@ -713,6 +744,16 @@ type providerIntentEvidence struct {
 	ReliabilityMaxBlockNumber  int64
 	// the blocks of the score's window in which the limit held the client off
 	ReliabilityHeldBlockCount int64
+	// The floor failed and passes without the outages the rule leaves out
+	// (judgeOutages), and the use of the rule they belong to.
+	OutageExcused    bool
+	OutageExcuseTime time.Time
+	// the floor failed, and without the outages too few blocks are left to judge
+	OutageUnjudged bool
+	// with either: the end of the client's latest outage, and whether an egress
+	// probe passed since
+	OutageReturnTime        time.Time
+	OutageReturnProbePassed bool
 	// the provider's egress URL probe cycle is admitted, so the probe system
 	// will claim it without further checks in the grace
 	ProbeCycleReady bool
@@ -722,7 +763,8 @@ type providerIntentEvidence struct {
 // neutral here, though serving holds a provider until its first completed check
 // (providerReliabilityUncheckedSql). The floor judges the weight of the blocks
 // in which the limit did not hold the client off; a client held off for the
-// whole window has no history to judge.
+// whole window has no history to judge. A floor that fails so passes when the
+// outage rule excuses it.
 func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if self.ClientCreateTime.IsZero() || now.Sub(self.ClientCreateTime) < providerIntentReliabilityHistory {
 		return true
@@ -734,7 +776,7 @@ func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if !judged {
 		return true
 	}
-	return self.ReliabilityMinimum <= weight
+	return self.ReliabilityMinimum <= weight || self.OutageExcused
 }
 
 // Whether the floor passes only because the limit's holds were taken out of the
@@ -780,7 +822,7 @@ func (self *providerIntentEvidence) needsAnotherProbe(now time.Time, settings *P
 	return self.PublicProvider &&
 		!self.ProbePassed &&
 		self.ProbeAttemptCount < settings.ProbeMinimum &&
-		self.reliabilityPasses(now)
+		(self.reliabilityPasses(now) || self.OutageUnjudged)
 }
 
 // A re-check with no probe attempted in its window keeps the earlier judgment
@@ -846,8 +888,8 @@ func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (sin
 
 // One check of the qualification state machine. `decideSlot` means the next
 // state failed and needs a slot decision (exempt in its address group, else
-// normal, else over limit). Every next state keeps the client's holds, its app
-// version and its address group. A failed
+// normal, else over limit). Every next state keeps the client's holds, its
+// outages, its app version and its address group. A failed
 // trial whose every measured URL probe failed at the DNS step adds one to the
 // client's run of them (ProviderIntentState.DnsFailureCount), which a new
 // attempt carries; any other judgment, and a pass seen while the client
@@ -888,6 +930,11 @@ func nextProviderIntentCheckState(
 			}
 			return &next, providerIntentEventGraceExtended, false
 		}
+		if evidence.PublicProvider && evidence.ProbePassed && evidence.OutageUnjudged {
+			next := *state
+			next.CheckTime = now.Add(ProviderIntentGraceExtendTimeout)
+			return &next, providerIntentEventOutageAwaited, false
+		}
 		if evidence.qualifies(now) {
 			return &ProviderIntentState{
 				Status:       ProviderIntentStatusQualified,
@@ -898,6 +945,9 @@ func nextProviderIntentCheckState(
 				AppVersion:   state.AppVersion,
 				AddressGroup: state.AddressGroup,
 				ConnectGroup: state.ConnectGroup,
+
+				Outages:          state.Outages,
+				OutageExcuseTime: evidence.outageExcuseTime(state),
 			}, providerIntentEventQualified, false
 		}
 		failed := &ProviderIntentState{
@@ -910,17 +960,24 @@ func nextProviderIntentCheckState(
 			AddressGroup: state.AddressGroup,
 			ConnectGroup: state.ConnectGroup,
 			FailCause:    evidence.failCause(now),
+
+			Outages:          state.Outages,
+			OutageExcuseTime: state.OutageExcuseTime,
 		}
 		if evidence.dnsFailureOnly() {
 			failed.DnsFailureCount = state.DnsFailureCount + 1
 		}
 		return failed, providerIntentEventFailed, true
 	case ProviderIntentStatusQualified:
+		if evidence.needsReturnTrial() {
+			return state.returnTrial(evidence.OutageReturnTime, now), providerIntentEventStarted, false
+		}
 		extended := !state.RecheckTime.IsZero()
 		if evidence.qualifies(now) || !extended && evidence.requalifies(now) {
 			next := *state
 			next.RecheckTime = time.Time{}
 			next.CheckTime = now.Add(providerIntentRecheckTimeout)
+			next.OutageExcuseTime = evidence.outageExcuseTime(state)
 			return &next, providerIntentEventRecheckPassed, false
 		}
 		if !extended && evidence.needsAnotherProbe(now, settings) {
@@ -945,6 +1002,9 @@ func nextProviderIntentCheckState(
 			AddressGroup: state.AddressGroup,
 			ConnectGroup: state.ConnectGroup,
 			FailCause:    evidence.failCause(now),
+
+			Outages:          state.Outages,
+			OutageExcuseTime: state.OutageExcuseTime,
 		}, providerIntentEventRecheckFailed, true
 	default:
 		next := *state
@@ -1007,13 +1067,22 @@ func providerIntentKeys(networkId server.Id) []string {
 
 // The keys of providerIntentApplyLua, in its KEYS order: the scripts' keys, the
 // address group's key (providerIntentGroupKey), which a record without a group
-// names too, and the network's kept slots.
+// names too, the network's kept slots, the clients that went away and the uses
+// of the outage rule.
 func providerIntentApplyKeys(networkId server.Id, addressGroup string) []string {
 	return append(
 		providerIntentKeys(networkId),
 		providerIntentGroupKey(networkId, addressGroup),
 		providerIntentKeptSlotKey(networkId),
+		providerIntentAwayKey(networkId),
+		providerIntentOutageExcuseKey(networkId),
 	)
+}
+
+// The keys of providerIntentObserveLua, in its KEYS order: the scripts' keys and
+// the away entries, one of which ends with its client's presence.
+func providerIntentObserveKeys(networkId server.Id) []string {
+	return append(providerIntentKeys(networkId), providerIntentAwayKey(networkId))
 }
 
 // Counts the live connected top-level clients of a network, except
@@ -1096,12 +1165,16 @@ end
 // bounded batch per call. The client's exempt index entries and its address
 // group entry follow every write: the entry is kept while the written record
 // is group exempt, and removed otherwise.
+// A client that had passed is noted as away when its ended presence is dropped
+// (note_away), and is so no longer once a presence of it is written. A use of the
+// outage rule (`outage_excuse_ms`, 0 for none) is recorded with every write.
 // Returns {chosen, record, count_path, kept}: chosen 0 when the comparison
 // failed (record is the current one, and there is nothing after it), 1 for the
 // next record, 2 for the over limit record and 3 for the group exempt record;
 // count_path is 0 without a count of the network, else count_clients' path;
 // kept is 1 when a connection found a slot kept for its client.
 var providerIntentApplyLua = fmt.Sprintf(`%s
+%s
 %s
 %s
 local pi_key = KEYS[1]
@@ -1113,6 +1186,8 @@ local provider_key = KEYS[6]
 local index_key = KEYS[7]
 local group_key = KEYS[8]
 local kept_key = KEYS[9]
+local away_key = KEYS[10]
+local outage_excuse_key = KEYS[11]
 
 local member = ARGV[1]
 local expected_record = ARGV[2]
@@ -1130,10 +1205,16 @@ local group_exempt_record = ARGV[13]
 local group_marker = ARGV[14]
 local group_limit = tonumber(ARGV[15])
 local group_scan_limit = tonumber(ARGV[16])
+local state_ttl_seconds = ARGV[17]
+local away_min = ARGV[18]
+local outage_excuse_ms = ARGV[19]
+local outage_excuse_min = ARGV[20]
+local outage_excuse_ttl_seconds = ARGV[21]
 local now_ms = tonumber(now)
 
 local expired = redis.call('ZRANGEBYSCORE', expire_key, '-inf', now, 'LIMIT', 0, prune_limit)
 for _, expired_member in ipairs(expired) do
+	note_away(pi_key, present_key, away_key, expired_member, now_ms, state_ttl_seconds)
 	redis.call('HDEL', pi_key, expired_member)
 	redis.call('ZREM', expire_key, expired_member)
 	redis.call('ZREM', present_key, expired_member)
@@ -1141,8 +1222,13 @@ for _, expired_member in ipairs(expired) do
 end
 local expired_presences = redis.call('ZRANGEBYSCORE', present_key, '-inf', now, 'LIMIT', 0, prune_limit)
 for _, expired_member in ipairs(expired_presences) do
+	note_away(pi_key, present_key, away_key, expired_member, now_ms, state_ttl_seconds)
 	redis.call('ZREM', present_key, expired_member)
 	redis.call('ZREM', index_key, 'c' .. expired_member, 'p' .. expired_member)
+end
+local stale_aways = redis.call('ZRANGEBYSCORE', away_key, '-inf', away_min, 'LIMIT', 0, prune_limit)
+if 0 < #stale_aways then
+	redis.call('ZREM', away_key, unpack(stale_aways))
 end
 
 local current_record = redis.call('HGET', pi_key, member)
@@ -1179,6 +1265,7 @@ redis.call('ZADD', expire_key, record_expiry_ms, member)
 local kept = 0
 if presence_expiry_ms ~= '0' then
 	redis.call('ZADD', present_key, presence_expiry_ms, member)
+	redis.call('ZREM', away_key, member)
 	local kept_until = redis.call('ZSCORE', kept_key, member)
 	if kept_until ~= false then
 		if tonumber(live_min) <= tonumber(kept_until) then
@@ -1194,9 +1281,17 @@ if presence_expiry_ms ~= '0' then
 		end
 	end
 end
-redis.call('EXPIRE', pi_key, key_ttl_seconds)
-redis.call('EXPIRE', present_key, key_ttl_seconds)
-redis.call('EXPIRE', expire_key, key_ttl_seconds)
+if outage_excuse_ms ~= '0' then
+	redis.call('ZADD', outage_excuse_key, outage_excuse_ms, member)
+	redis.call('EXPIRE', outage_excuse_key, outage_excuse_ttl_seconds)
+	local ended_excuses = redis.call('ZRANGEBYSCORE', outage_excuse_key, '-inf', outage_excuse_min, 'LIMIT', 0, prune_limit)
+	if 0 < #ended_excuses then
+		redis.call('ZREM', outage_excuse_key, unpack(ended_excuses))
+	end
+end
+redis.call('EXPIRE', pi_key, state_ttl_seconds)
+redis.call('EXPIRE', present_key, state_ttl_seconds)
+redis.call('EXPIRE', expire_key, state_ttl_seconds)
 if string.match(record, '^(%%S+)') == '%s' then
 	redis.call('ZADD', group_key, record_expiry_ms, member)
 	redis.call('EXPIRE', group_key, key_ttl_seconds)
@@ -1206,7 +1301,7 @@ end
 sync_exempt_index(index_key, 'c', connected_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 sync_exempt_index(index_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 return {chosen, record, count_path, kept}
-`, providerIntentCountLua, providerIntentGroupExemptCountLua, providerIntentKeptSlotCountLua, providerIntentGroupExemptToken)
+`, providerIntentCountLua, providerIntentGroupExemptCountLua, providerIntentKeptSlotCountLua, providerIntentAwayLua, providerIntentGroupExemptToken)
 
 // The provider intent scripts run by sha: their bodies carry the exempt index
 // library (several KB), which EVAL would send and hash on every call.
@@ -1224,7 +1319,9 @@ return {normal_count, exempt_count, count_path}
 
 // Refreshes the presence of a client with a live record and returns the
 // record, or false when the client has no live record. The client's exempt
-// index entries follow the presence.
+// index entries follow the presence. An away entry goes with it: another
+// client's write can have noted this one as away while its refreshes failed, and
+// the entry would later tell of an outage that never was.
 var providerIntentObserveLua = fmt.Sprintf(`%s
 local pi_key = KEYS[1]
 local present_key = KEYS[2]
@@ -1232,11 +1329,13 @@ local expire_key = KEYS[3]
 local connected_key = KEYS[4]
 local provider_key = KEYS[6]
 local index_key = KEYS[7]
+local away_key = KEYS[8]
 
 local member = ARGV[1]
 local now_ms = tonumber(ARGV[2])
 local presence_expiry_ms = ARGV[3]
 local key_ttl_seconds = ARGV[4]
+local state_ttl_seconds = ARGV[5]
 
 local record = redis.call('HGET', pi_key, member)
 local expire = redis.call('ZSCORE', expire_key, member)
@@ -1244,7 +1343,8 @@ if record == false or expire == false or tonumber(expire) <= now_ms then
 	return false
 end
 redis.call('ZADD', present_key, presence_expiry_ms, member)
-redis.call('EXPIRE', present_key, key_ttl_seconds)
+redis.call('ZREM', away_key, member)
+redis.call('EXPIRE', present_key, state_ttl_seconds)
 sync_exempt_index(index_key, 'c', connected_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 sync_exempt_index(index_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 return record
@@ -1297,6 +1397,7 @@ func applyProviderIntentState(
 	// every write keeps only the holds a reliability window can still reach
 	nextState := *next
 	nextState.LimitHolds = pruneProviderIntentLimitHolds(next.LimitHolds, now)
+	nextState.storeOutages(now, settings)
 	groupExemptRecord := ""
 	overLimitRecord := ""
 	if decideSlot {
@@ -1379,6 +1480,10 @@ func providerIntentApplyArgs(
 	if !presenceExpireTime.IsZero() {
 		presenceExpiryMs = presenceExpireTime.UnixMilli()
 	}
+	outageExcuseMs := int64(0)
+	if !next.OutageExcuseTime.IsZero() {
+		outageExcuseMs = next.OutageExcuseTime.UnixMilli()
+	}
 	return []any{
 		string(clientId.Bytes()),
 		expectedRecord,
@@ -1388,7 +1493,7 @@ func providerIntentApplyArgs(
 		now.UnixMilli(),
 		// count only entries whose expiry is still in the future
 		now.UnixMilli() + 1,
-		next.expireTime(now, settings).UnixMilli(),
+		next.keepTime(now, settings).UnixMilli(),
 		presenceExpiryMs,
 		int64(networkPeerKeyTtl / time.Second),
 		providerIntentPruneLimit,
@@ -1397,6 +1502,11 @@ func providerIntentApplyArgs(
 		providerIntentGroupMarker(next.AddressGroup),
 		providerIntentFailedExemptPerAddressGroup,
 		providerIntentGroupScanLimit,
+		int64(providerIntentStateKeyTtl / time.Second),
+		now.Add(-providerIntentOutageMaxDuration).UnixMilli(),
+		outageExcuseMs,
+		now.Add(-providerIntentOutageExcuseRetention).UnixMilli(),
+		int64(providerIntentOutageExcuseRetention / time.Second),
 	}
 }
 
@@ -1421,39 +1531,11 @@ func waitProviderIntentMutationRetry(ctx context.Context) bool {
 	}
 }
 
-// Reads the client's live record. An expired record reads as none.
+// Reads the client's live record and its state. An expired record reads as none,
+// and a record stored only for its outages has no state.
 func getProviderIntentRecord(ctx context.Context, networkId server.Id, clientId server.Id, now time.Time) (record string, state *ProviderIntentState) {
-	member := string(clientId.Bytes())
-	server.Redis(ctx, func(r server.RedisClient) {
-		pipe := r.Pipeline()
-		recordCmd := pipe.HGet(ctx, providerIntentKey(networkId), member)
-		expireCmd := pipe.ZScore(ctx, providerIntentExpireKey(networkId), member)
-		_, err := pipe.Exec(ctx)
-		if err != nil && err != server.RedisNil {
-			panic(err)
-		}
-		record_, err := recordCmd.Result()
-		if err == server.RedisNil {
-			return
-		}
-		if err != nil {
-			panic(err)
-		}
-		expiryMs, err := expireCmd.Result()
-		if err == server.RedisNil || (err == nil && int64(expiryMs) <= now.UnixMilli()) {
-			return
-		}
-		if err != nil {
-			panic(err)
-		}
-		record = record_
-	})
-	state, err := parseProviderIntentRecord(record)
-	if err != nil {
-		// an unreadable record is replaced by the next write
-		return record, nil
-	}
-	return record, state
+	stored := readProviderIntentStored(ctx, networkId, clientId, now)
+	return stored.record, stored.state
 }
 
 // Reads a client's live provider intent state, or nil.
@@ -1543,7 +1625,8 @@ func connectProviderIntent(
 	normalLimit := 0
 	normalLimitLoaded := false
 	for attemptIndex := 0; attemptIndex < providerIntentMutationMaxAttempts; attemptIndex += 1 {
-		record, state := getProviderIntentRecord(ctx, networkId, clientId, now)
+		stored := readProviderIntentStored(ctx, networkId, clientId, now)
+		record, state := stored.record, stored.state
 		present := false
 		if state != nil && state.groupExempt() && addressGroup != "" && addressGroup != state.AddressGroup {
 			// a client exempt in another group keeps it while another intent
@@ -1551,6 +1634,7 @@ func connectProviderIntent(
 			present = providerIntentPresent(ctx, networkId, clientId, now)
 		}
 		next, started, versionReset := nextProviderIntentConnectState(state, appVersion, addressGroup, connectGroup, present, now, settings)
+		next = stored.returnState(next, presenceTimeout, now)
 		decideSlot := !started && next.Status.Failed() && providerIntentDecideSlotNow()
 		if decideSlot && !normalLimitLoaded {
 			normalLimit = networkNormalClientLimit(ctx, networkId)
@@ -1632,7 +1716,8 @@ const providerIntentStateReadTimeout = 5 * time.Second
 // the provider status, which stands without them: a read that fails names none.
 func getProviderIntentStates(ctx context.Context, networkId server.Id, clientIds []server.Id) map[server.Id]*ProviderIntentState {
 	states := map[server.Id]*ProviderIntentState{}
-	nowMs := server.NowUtc().UnixMilli()
+	now := server.NowUtc()
+	nowMs := now.UnixMilli()
 	for clientIdsPart := range slices.Chunk(clientIds, providerIntentStateReadCount) {
 		members := make([]string, len(clientIdsPart))
 		for i, clientId := range clientIdsPart {
@@ -1655,7 +1740,7 @@ func getProviderIntentStates(ctx context.Context, networkId server.Id, clientIds
 				}
 				record, _ := records[i].(string)
 				state, err := parseProviderIntentRecord(record)
-				if err == nil && state != nil {
+				if err == nil && state != nil && !state.lapsed(now) {
 					states[clientId] = state
 				}
 			}
@@ -1711,11 +1796,12 @@ func observeProviderIntentAt(
 		value, err := providerIntentObserveScript.Run(
 			ctx,
 			r,
-			providerIntentKeys(networkId),
+			providerIntentObserveKeys(networkId),
 			string(clientId.Bytes()),
 			now.UnixMilli(),
 			now.Add(presenceTimeout).UnixMilli(),
 			int64(networkPeerKeyTtl/time.Second),
+			int64(providerIntentStateKeyTtl/time.Second),
 		).Text()
 		if err == server.RedisNil {
 			return
@@ -1726,7 +1812,7 @@ func observeProviderIntentAt(
 		record = value
 	})
 	state, err := parseProviderIntentRecord(record)
-	if err != nil || state == nil {
+	if err != nil || state == nil || state.lapsed(now) {
 		// no live record (an empty record parses as nil)
 		return nil
 	}
@@ -1835,6 +1921,9 @@ func checkProviderIntent(ctx context.Context, networkId server.Id, clientId serv
 				evidence.ReliabilityMaxBlockNumber,
 			)
 			holdExcused = evidence.reliabilityHoldExcused(now)
+			if !state.Status.Failed() && !evidence.reliabilityPasses(now) {
+				state.judgeOutages(ctx, clientId, evidence, now)
+			}
 		}
 		if state.Status == ProviderIntentStatusPending {
 			// the grace is judged on probes: get one within the hour. A new
@@ -1870,6 +1959,9 @@ func checkProviderIntent(ctx context.Context, networkId server.Id, clientId serv
 		}
 		if holdExcused && (event == providerIntentEventQualified || event == providerIntentEventRecheckPassed) {
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventHoldExcused).Inc()
+		}
+		if evidence.OutageExcused && (event == providerIntentEventQualified || event == providerIntentEventRecheckPassed) {
+			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventOutageExcused).Inc()
 		}
 		if event == providerIntentEventFailed && 0 < next.DnsFailureCount {
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventFailedDns).Inc()
