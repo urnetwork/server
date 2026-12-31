@@ -98,6 +98,11 @@ func networkEmbedRequestText(record *model.NetworkEmbedRequestRecord) string {
 	request := record.Request
 	fmt.Fprintf(b, "network %s %q (%s): %s, requested %s\n", record.NetworkId, record.NetworkName, account, record.Status, networkEmbedDecisionFormatTime(request.RequestedAt))
 	fmt.Fprintf(b, "  app %q, website %s\n", request.AppName, request.Website)
+	contactEmail := request.ContactEmail
+	if contactEmail == "" {
+		contactEmail = "not given"
+	}
+	fmt.Fprintf(b, "  country: %s, contact email: %s\n", model.EmbedRequestCountryText(request.CountryCode), contactEmail)
 	fmt.Fprintf(b, "  expected %d monthly users and %s a month\n", request.ExpectedMonthlyUsers, networkEmbedDecisionFormatBytes(request.ExpectedMonthlyBytes))
 	fmt.Fprintf(b, "  use case: %s\n", strings.Join(strings.Fields(request.UseCase), " "))
 	if record.Offer != nil {

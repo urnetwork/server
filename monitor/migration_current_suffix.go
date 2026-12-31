@@ -1324,6 +1324,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{backupCopyMigrationContract()},
 		// the key columns without planner statistics, versioned by its position
 		[]snMainnetMigrationContract{keyColumnStatisticsMigrationContract()},
+		// the country and contact email of an Embed request, versioned by its
+		// position
+		[]snMainnetMigrationContract{embedRequestContactMigrationContract()},
 	))
 })
 

@@ -12626,6 +12626,13 @@ var migrations = []any{
 	// Apply before the backup that reads it.
 	newSqlMigration(backupCopySchemaSql),
 
+	// The country and contact email of a self-serve Embed request
+	// (embed_request_contact_schema.go): two columns with a constant default on
+	// the request and on its history, a catalog change only, under a five-second
+	// lock bound. The running release names its columns and never reads these.
+	// Apply before deploying the api, the taskworker and bringyourctl that do.
+	newSqlMigration(embedRequestContactSchemaSql),
+
 	// No planner statistics for the key columns of verify_egress_epoch_key and
 	// extender_release_epoch_key (key_column_statistics_schema.go): a statistics
 	// target of zero and no statistics row. Catalog changes under a two-second

@@ -53,6 +53,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 			ExpectedMonthlyUsers: 40_000,
 			ExpectedMonthlyBytes: 2_000_000_000_000,
 			RequestTime:          server.NowUtc(),
+			CountryCode:          "de",
+			ContactEmail:         "owner@app.synthetic.example",
 		}}, false},
 		{&EpochEarningsTemplate{
 			Epoch:          42,

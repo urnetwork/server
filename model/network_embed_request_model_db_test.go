@@ -387,6 +387,8 @@ func TestNetworkEmbedRequestAgainAfterTheDeclineCooldown(t *testing.T) {
 
 		again := testingEmbedRequestArgs()
 		again.AppName = "Synthetic App Again"
+		again.CountryCode = "fr"
+		again.ContactEmail = "again@app.synthetic.example"
 		embed = networkEmbedRequestTestRefused(t, network.requestAt(t, again, settings, againAt.Add(-time.Nanosecond)), NetworkEmbedErrorDeclineCooldown)
 		connect.AssertEqual(t, embed.Status, NetworkEmbedStatusDeclined)
 		connect.AssertEqual(t, *embed.RequestAgainAt, againAt)
@@ -405,6 +407,20 @@ func TestNetworkEmbedRequestAgainAfterTheDeclineCooldown(t *testing.T) {
 		connect.AssertEqual(t, histories[0].status, EmbedRequestDeclined)
 		connect.AssertEqual(t, *histories[0].decisionTime, declineTime)
 		connect.AssertEqual(t, histories[0].archiveTime, againAt)
+		// the replaced request keeps its own country and contact email
+		connect.AssertEqual(t, embed.Request.CountryCode, "fr")
+		connect.AssertEqual(t, embed.Request.ContactEmail, "again@app.synthetic.example")
+		server.Db(ctx, func(conn server.PgConn) {
+			var countryCode string
+			var contactEmail string
+			server.Raise(conn.QueryRow(
+				ctx,
+				`SELECT country_code, contact_email FROM embed_request_history WHERE network_id = $1`,
+				network.networkId,
+			).Scan(&countryCode, &contactEmail))
+			connect.AssertEqual(t, countryCode, "de")
+			connect.AssertEqual(t, contactEmail, "owner@app.synthetic.example")
+		})
 		connect.AssertEqual(t, networkEmbedRequestTestNotices(t, ctx, network.networkId), 2)
 		found := false
 		for _, record := range ListNetworkEmbedRequests(ctx, EmbedRequestPending) {
@@ -522,5 +538,52 @@ func TestNetworkEmbedRequestTakesOnlyTheSignInToken(t *testing.T) {
 		connect.AssertEqual(t, networkEmbedRequestTestRefused(t, status, NetworkEmbedErrorNotNetworkToken) == nil, true)
 		connect.AssertEqual(t, network.embed(t, ctx).Status, NetworkEmbedStatusNone)
 		connect.AssertEqual(t, networkEmbedRequestTestNotices(t, ctx, network.networkId), 0)
+	})
+}
+
+// A request made before the country and the contact email reads back with
+// both empty and can't be approved; an edit must name them, and then it can.
+func TestNetworkEmbedRequestWithoutACountryStaysReadable(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		network := newNetworkEmbedRequestTestNetwork(t, ctx, "embed-request-earlier")
+		networkEmbedRequestTestStored(t, network.request(t, testingEmbedRequestArgs()))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE embed_request SET country_code = '', contact_email = '' WHERE network_id = $1`,
+				network.networkId,
+			))
+		})
+
+		embed := network.embed(t, ctx)
+		connect.AssertEqual(t, embed.Status, NetworkEmbedStatusRequested)
+		connect.AssertEqual(t, embed.Request.AppName, "Synthetic App")
+		connect.AssertEqual(t, embed.Request.CountryCode, "")
+		connect.AssertEqual(t, embed.Request.ContactEmail, "")
+		connect.AssertEqual(t, GetNetworkEmbedRequestCountryCode(ctx, network.networkId), "")
+		approve := NetworkEmbedDecisionArgs{
+			NetworkId:        network.networkId,
+			Action:           NetworkEmbedDecisionApprove,
+			ClientLimit:      DefaultEmbedOfferClientLimit,
+			MonthlyByteCount: DefaultEmbedOfferMonthlyByteCount,
+			Months:           DefaultEmbedOfferMonths,
+		}
+		plan := PlanNetworkEmbedDecisionAt(ctx, approve, server.NowUtc())
+		connect.AssertEqual(t, len(plan.Refusals), 1)
+		connect.AssertEqual(t, plan.Digest, "")
+
+		old := testingEmbedRequestArgs()
+		old.CountryCode = ""
+		old.ContactEmail = ""
+		result := network.request(t, old)
+		networkEmbedRequestTestRefused(t, result, NetworkEmbedErrorInvalidField)
+		connect.AssertEqual(t, result.Error.Field, "country_code")
+
+		embed = networkEmbedRequestTestStored(t, network.request(t, testingEmbedRequestArgs()))
+		connect.AssertEqual(t, embed.Request.CountryCode, "de")
+		connect.AssertEqual(t, embed.Request.ContactEmail, "owner@app.synthetic.example")
+		connect.AssertEqual(t, GetNetworkEmbedRequestCountryCode(ctx, network.networkId), "de")
+		networkEmbedRequestTestApprove(t, ctx, network.networkId)
 	})
 }

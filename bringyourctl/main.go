@@ -2424,7 +2424,21 @@ func networkEmbed(opts docopt.Opts) {
 		}
 	}
 
-	fmt.Println(networkEmbedStatusLine(networkId, model.GetNetworkEmbed(ctx, networkId)))
+	embed := model.GetNetworkEmbed(ctx, networkId)
+	fmt.Println(networkEmbedStatusLine(networkId, embed))
+	if embed.Enabled {
+		fmt.Print(networkEmbedNoCountryText(model.GetNetworkEmbedRequestCountryCode(ctx, networkId)))
+	}
+}
+
+// The line `network embed` and `network embed-starter` add for a network
+// whose request names no country, or that made none: Embed switched on by
+// hand asks for none.
+func networkEmbedNoCountryText(countryCode string) string {
+	if countryCode != "" {
+		return ""
+	}
+	return "  country: not given\n"
 }
 
 // networkEmbedStatusLine is the line `network embed` prints. A network that was
