@@ -62,8 +62,8 @@ func TestE2eUserDue1(t *testing.T) {
 		}
 		bare.stall.Release()
 		refused = dueTail(script.request(ctx, t, first))
-		if !strings.Contains(refused, "work_plan's goal, done, first_pass and deadline") {
-			t.Fatalf("a plan with no first pass released a write:\n%s", refused)
+		if !strings.Contains(refused, "your plan still needs first_pass, so send work_plan again, whole") {
+			t.Fatalf("a write after a plan with no first pass was answered:\n%s", refused)
 		}
 		agent.workspaceHolds(t, dueLoginPath, dueLoginBroken)
 
