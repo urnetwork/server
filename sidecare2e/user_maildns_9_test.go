@@ -154,7 +154,9 @@ func TestE2eUserMaildns9(t *testing.T) {
 			fix.awaitServed(ctx, t, own.Owner, own.Value)
 		}
 
-		// 3. Another key stands at the laptop's selector. The laptop says so at once, and holds what it would sign.
+		// 3. Another key stands at the laptop's selector. The laptop says so unasked, and holds what it would sign. The zone's
+		// own notice can reach it before the name servers serve the write, and its look then finds its own key; the server's
+		// check, which finds the other one, hints it to look again.
 		var recordEvents, alarmEvents atomic.Int32
 		defer sam.laptop.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
 			switch {
@@ -167,6 +169,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 		other := maildnsFixOtherKey(t)
 		sam.fault(ctx, t, own.Owner, dns.TypeTXT, maildnsFixTxt(other))
 		fix.awaitServed(ctx, t, own.Owner, other)
+		fix.checkAfter(ctx, t, maildnsFixRetry, samId)
 		userRecoveryWait(ctx, t, "the laptop's word of the key that is not its own", func() (bool, error) {
 			return 0 < recordEvents.Load() && 0 < alarmEvents.Load(), nil
 		})
