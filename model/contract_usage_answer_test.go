@@ -93,6 +93,11 @@ func TestContractUsageAnswerIsNotGiven(t *testing.T) {
 	if answer := newContractUsageAnswer(&contractUsageOrigin{networkId: payer, payerNetworkId: &payer}, slices.Repeat([]contractProviderUsage{provider}, contractUsageAnswerMaxProviders), nil); answer == nil {
 		t.Error("the most providers an answer holds have no answer")
 	}
+	// an open contract of a restored backup has neither its user nor a payer
+	restored := newContractUsageAnswer(&contractUsageOrigin{}, []contractProviderUsage{provider}, nil)
+	if restored == nil || *restored != (contractUsageAnswer{funding: contractUsageUnfunded}) {
+		t.Errorf("a contract without its user's side is answered %+v", restored)
+	}
 }
 
 // The answer stands beside the snapshot, never in it: validators and older

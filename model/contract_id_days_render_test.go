@@ -25,6 +25,7 @@ func contractDaysRenderTestStatements() map[string]string {
 	return map[string]string{
 		"admitContractCloseReportLegacySql":        admitContractCloseReportLegacySql,
 		"admitContractCloseReportLockSql":          admitContractCloseReportLockSql,
+		"contractCloseReportEvidenceSql":           contractCloseReportEvidenceSql,
 		"applyLockedContractCloseReportSql":        applyLockedContractCloseReportSql,
 		"claimContractOutcomeSql":                  claimContractOutcomeSql,
 		"claimRetiredContractOutcomeSql":           claimRetiredContractOutcomeSql,

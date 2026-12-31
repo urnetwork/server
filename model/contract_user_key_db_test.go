@@ -55,7 +55,7 @@ func readTestContractUserKeys(t testing.TB, ctx context.Context) (keys []*contra
 func readTestContractUserKeyFile(t testing.TB, ctx context.Context) (file int64) {
 	t.Helper()
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT pg_relation_filenode('contract_user_key')`).Scan(&file))
+		server.Raise(conn.QueryRow(ctx, `SELECT pg_relation_filenode('contract_user_key')::bigint`).Scan(&file))
 	})
 	return
 }

@@ -119,9 +119,14 @@ func TestContractCloseTakesTheUserOutOfItsRow(t *testing.T) {
 		}},
 		{name: "a resolved dispute", destination: true, close: func(t testing.TB, ctx context.Context, p *contractUnlinkTestParties) server.Id {
 			contractId := p.create(t, ctx)
-			contractUnlinkTestReport(t, ctx, contractId, true, map[server.Id]ByteCount{p.userId: 100, p.providerId: 9000})
-			SetContractDispute(ctx, contractId, true)
+			// two finals too far apart open it
+			contractUnlinkTestReport(t, ctx, contractId, false, map[server.Id]ByteCount{p.userId: 100, p.providerId: 101 + AcceptableTransfersByteDifference})
 			server.Db(ctx, func(conn server.PgConn) {
+				var disputed bool
+				server.Raise(conn.QueryRow(ctx, `SELECT dispute AND outcome IS NULL FROM transfer_contract WHERE contract_id = $1`, contractId).Scan(&disputed))
+				if !disputed {
+					t.Fatal("two finals far apart opened no dispute")
+				}
 				var sourceId server.Id
 				server.Raise(conn.QueryRow(ctx, `SELECT source_id FROM transfer_contract WHERE contract_id = $1`, contractId).Scan(&sourceId))
 				if sourceId != p.userId {
@@ -200,10 +205,14 @@ func TestContractCloseTakesTheUserOutOfItsRow(t *testing.T) {
 					// nor does anything else beside the return list, whose rows go
 					// at the contract's deadline
 					// between two devices of one user, the usage names the other as the
-					// provider, with its network, and the sweep its earnings
+					// provider, with its network; it earns nothing
 					wantNaming := []string(nil)
 					if !c.source && !c.destination {
-						wantNaming = []string{"transfer_contract", "transfer_escrow_sweep"}
+						wantNaming = []string{"transfer_contract"}
+					}
+					if i == len(closings)-1 {
+						// its debit waits, and will: this test took the balance away
+						wantNaming = []string{"transfer_debit_journal", "transfer_escrow"}
 					}
 					naming := slices.DeleteFunc(contractTablesNaming(t, ctx, parties.userId, parties.userNetworkId, parties.balance.BalanceId), func(table string) bool {
 						return table == "contract_origin_linger"
@@ -283,7 +292,9 @@ func TestReturnTrafficFindsAContractWithoutItsUser(t *testing.T) {
 				t.Fatal("a stranger's return contract was anchored")
 			}
 
-			// past its deadline the list says nothing more
+			// once all are closed and past their deadlines the list says nothing more
+			contractUnlinkTestReport(t, ctx, replyId, false, map[server.Id]ByteCount{p.userId: 200, p.providerId: 200})
+			flushContractUserCutTestDebits(t, ctx, p.balance.BalanceId)
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE contract_origin_linger SET prune_time = (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 second'`))
 			})
@@ -294,10 +305,7 @@ func TestReturnTrafficFindsAContractWithoutItsUser(t *testing.T) {
 				t.Fatalf("the return list was not swept: %v", err)
 			}
 			if unlink == ContractUserCutOn {
-				if naming := contractTablesNaming(t, ctx, p.userId, p.userNetworkId); !slices.Equal(slices.DeleteFunc(naming, func(table string) bool {
-					// the reply is still open, and its reservation with it
-					return table == "transfer_contract" || table == "transfer_escrow"
-				}), nil) {
+				if naming := contractTablesNaming(t, ctx, p.userId, p.userNetworkId); len(naming) != 0 {
 					t.Fatalf("%v still name the user", naming)
 				}
 			}
@@ -318,21 +326,29 @@ func TestContractUnlinkKeepsThePayersItMust(t *testing.T) {
 		endpointClientId := contractPayoutTestId(210)
 		addContractPayoutTestClients(ctx, map[server.Id]server.Id{endpointClientId: contractPayoutTestId(211)})
 		now := server.NowUtc()
+		// no contract is opened for a run that is over
+		closedRun := func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO prober_shard_run (task_id, epoch, shard_index, shard_count, network_id, user_id, client_id, device_id, balance_id, state, create_time, deadline, next_cleanup_time, close_time)
+					VALUES ($1, $2, 0, 1, $3, $4, $5, $6, $7, 'closed', $8, $8, $8, $8)
+				`, server.NewId(), server.NewId(), prober.userNetworkId, server.NewId(), prober.userId, server.NewId(), prober.balance.BalanceId, now))
+			})
+		}
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `
-				INSERT INTO prober_shard_run (task_id, epoch, shard_index, shard_count, network_id, user_id, client_id, device_id, balance_id, state, create_time, deadline, next_cleanup_time, close_time)
-				VALUES ($1, $2, 0, 1, $3, $4, $5, $6, $7, 'closed', $8, $8, $8, $8)
-			`, server.NewId(), server.NewId(), prober.userNetworkId, server.NewId(), prober.userId, server.NewId(), prober.balance.BalanceId, now))
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO st_platform_endpoint (client_id, network_id, kind, register_time, registered_by) VALUES ($1, $2, $3, $4, 'test')
 			`, endpointClientId, contractPayoutTestId(211), string(StPlatformEndpointTlsEdge), now.Add(-time.Hour)))
 		})
 		contractPlatformEndpoints.forget()
-		payerOf := func(name string, p *contractUnlinkTestParties, providerNetworkId server.Id, providerId server.Id, want server.Id) {
+		payerOf := func(name string, p *contractUnlinkTestParties, providerNetworkId server.Id, providerId server.Id, want server.Id, opened func()) {
 			t.Helper()
 			escrow, err := CreateTransferEscrow(ctx, p.userNetworkId, p.userId, providerNetworkId, providerId, 10_000)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if opened != nil {
+				opened()
 			}
 			contractUnlinkTestReport(t, ctx, escrow.ContractId, false, map[server.Id]ByteCount{p.userId: 500, providerId: 500})
 			var source, payer server.Id
@@ -343,9 +359,9 @@ func TestContractUnlinkKeepsThePayersItMust(t *testing.T) {
 				t.Errorf("%s: names %s, paid by %s, want %s", name, source, payer, want)
 			}
 		}
-		payerOf("an ordinary contract", ordinary, ordinary.providerNetworkId, ordinary.providerId, server.Id{})
-		payerOf("the prober's", prober, prober.providerNetworkId, prober.providerId, prober.userNetworkId)
-		payerOf("one with a platform endpoint", ordinary, contractPayoutTestId(211), endpointClientId, ordinary.userNetworkId)
+		payerOf("an ordinary contract", ordinary, ordinary.providerNetworkId, ordinary.providerId, server.Id{}, nil)
+		payerOf("the prober's", prober, prober.providerNetworkId, prober.providerId, prober.userNetworkId, closedRun)
+		payerOf("one with a platform endpoint", ordinary, contractPayoutTestId(211), endpointClientId, ordinary.userNetworkId, nil)
 	})
 }
 
@@ -379,6 +395,7 @@ func TestContractUnlinkLeavesTheRowWholeBesideSignedWork(t *testing.T) {
 			if userId, _ := userOf(reported); (userId == p.userId) != whole {
 				t.Errorf("signed work %t, two reports: the row names the user: %t", whole, userId == p.userId)
 			}
+			flushContractUserCutTestDebits(t, ctx, p.balance.BalanceId)
 			forced := p.create(t, ctx)
 			contractUnlinkTestReport(t, ctx, forced, true, map[server.Id]ByteCount{p.userId: 711, p.providerId: 711})
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -419,9 +436,9 @@ func TestContractNoRecordStatesWithoutTheUser(t *testing.T) {
 	})
 }
 
-// A reservation token that Redis brings back after its contract closed, was
-// charged and lost its escrow row belongs to nothing, and the recovery releases
-// it instead of holding the user's credit until the lease ends.
+// A reservation token that Redis brings back, with its writer's marker, after its
+// contract closed, was charged and lost its escrow row belongs to nothing, and the
+// recovery releases it instead of holding the user's credit until the lease ends.
 func TestRedisRecoveryReleasesAChargedContractsToken(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -438,7 +455,7 @@ func TestRedisRecoveryReleasesAChargedContractsToken(t *testing.T) {
 		if reserved() != 0 {
 			t.Fatalf("%d bytes are reserved after the charge", reserved())
 		}
-		if _, err := redisContractReservation(ctx, "restore", p.balance.BalanceId, contractId, 10_000, 10_000, time.Hour); err != nil {
+		if _, err := redisContractReservation(ctx, "reserve-owned", p.balance.BalanceId, contractId, 1_000_000, 10_000, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if reserved() == 0 {

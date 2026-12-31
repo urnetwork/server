@@ -350,8 +350,66 @@ func TestContractCloseCensusPresentsOneReporterASide(t *testing.T) {
 		if body.Count != 4 || acked["source"] != 600 || acked["destination"] != 600 {
 			t.Fatalf("%d reports with %v bytes", body.Count, acked)
 		}
+		server.Db(ctx, func(conn server.PgConn) {
+			for _, party := range []ContractParty{ContractPartySource, ContractPartyDestination} {
+				var id server.Id
+				server.Raise(conn.QueryRow(ctx, `SELECT `+contractNamelessIdSql(contractNamelessReporterUse, "$1::uuid", "$2::text"), contractId, string(party)).Scan(&id))
+				if want := contractNamelessReporterId(contractId, party); id != want {
+					t.Fatalf("a statement makes %s of the %s, the code %s", id, party, want)
+				}
+			}
+		})
 		if len(clients["source"]) != 1 || !clients["source"][contractNamelessReporterId(contractId, ContractPartySource).String()] || len(clients["destination"]) != 1 || !clients["destination"][providerId.String()] {
 			t.Fatalf("the census names %v", clients)
+		}
+	})
+}
+
+// The user's report is kept without the device. While the contract names its ends, it
+// answers for the user alone: the provider's report under the same id and with the
+// same amounts is counted as the provider's, and a stranger is refused. Once the close
+// took the user out, a repeat from either side is known, and nothing counts again.
+func TestContractReportWithoutTheDeviceIsTheUsersAlone(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		setContractUnlinkTest(t, ctx, ContractUserCutOn)
+		p := newContractUnlinkTestParties(ctx, 1)
+		contractId := p.create(t, ctx)
+		report := func(clientId server.Id) ContractCloseReport {
+			return ContractCloseReport{ContractId: contractId, ReportId: contractPayoutTestId(77), ClientId: clientId, AckedByteCount: 600}
+		}
+		used := func() (source ByteCount, destination ByteCount) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT coalesce(sum(used_transfer_byte_count) FILTER (WHERE party = 'source'), 0)::bigint,
+						coalesce(sum(used_transfer_byte_count) FILTER (WHERE party = 'destination'), 0)::bigint
+					FROM contract_close WHERE contract_id = $1
+				`, contractId).Scan(&source, &destination))
+			})
+			return
+		}
+		if applied, err := CloseContractWithReport(ctx, report(p.userId)); err != nil || !applied {
+			t.Fatal(applied, err)
+		}
+		if applied, err := CloseContractWithReport(ctx, report(server.NewId())); applied || err == nil || !strings.Contains(err.Error(), "Client is not a party") {
+			t.Fatalf("a stranger with the user's report: applied %t, %v", applied, err)
+		}
+		if applied, err := CloseContractWithReport(ctx, report(p.providerId)); err != nil || !applied {
+			t.Fatalf("the provider's report under the user's id: applied %t, %v", applied, err)
+		}
+		if source, destination := used(); source != 600 || destination != 600 {
+			t.Fatalf("the sides count %d and %d bytes", source, destination)
+		}
+		// the second final settled the contract, and its row names the user no more
+		for _, clientId := range []server.Id{p.userId, p.providerId} {
+			if applied, err := CloseContractWithReport(ctx, report(clientId)); applied || err != nil {
+				t.Errorf("a repeat after the close: applied %t, %v", applied, err)
+			}
+		}
+		if source, destination := used(); source != 600 || destination != 600 {
+			t.Fatalf("after the repeats the sides count %d and %d bytes", source, destination)
 		}
 	})
 }
@@ -488,6 +546,8 @@ func TestZeroCarryJudgeReadsTheAnswersAlone(t *testing.T) {
 			}
 			return
 		}
+		// the judge reads the providers that a pass has measured
+		egressTestPasses(ctx, t)
 		JudgeProviderZeroCarry(ctx, server.NowUtc(), server.Id{}, zeroCarryTestSettings())
 		if got := held(); !slices.Equal(got, []bool{true, true, false, false, false, false}) {
 			t.Fatalf("by the names: %v", got)

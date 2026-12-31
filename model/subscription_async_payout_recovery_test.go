@@ -158,8 +158,9 @@ func TestRedisSettlementCrashRetainsEarnedPayoutAndProjection(t *testing.T) {
 		var settled bool
 		var consumption ByteCount
 		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT settled,payout_byte_count FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2`, contract.ContractId, f.balanceId).Scan(&settled, &consumption))
+			server.Raise(conn.QueryRow(ctx, `SELECT `+contractTestChargedSql+`,`+contractTestChargeByteCountSql, contract.ContractId).Scan(&settled, &consumption))
 		})
+		requireTestContractRowGone(t, ctx, contract.ContractId)
 		if credit != 989 || pending+applied != 0 || !settled || consumption != 11 || Testing_NetEscrowByteCount(ctx, f.balanceId) != 37 {
 			t.Fatal("restart lost consumption, metadata, or the healthy reservation")
 		}

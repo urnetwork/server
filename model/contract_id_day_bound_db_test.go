@@ -58,6 +58,9 @@ func contractIdDayStatements() []contractIdDayStatement {
 				contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint, contractSenderZeroFinalUnreported, true}
 		}},
 		{"close report pending", contractCloseReportPendingSql, contract},
+		{"close report evidence", contractCloseReportEvidenceSql, func(f contractIdDayFixture) []any {
+			return []any{[]server.Id{f.sourceId}, f.reportId, f.contractId}
+		}},
 		{"close report admission lock", admitContractCloseReportLockSql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, []server.Id{f.sourceId}, f.reportId}
 		}},
@@ -137,6 +140,7 @@ var contractIdDayBoundColumns = []string{
 	"e.contract_id",
 	"j.contract_id",
 	"escrow.contract_id",
+	"named.contract_id",
 }
 
 // The statement as it ran before its days: each bound is true.
