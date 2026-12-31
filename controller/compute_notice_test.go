@@ -25,9 +25,18 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// A network's plan as computeNoticeOverrunPlans gives this build's, and whether an overrun's hint reads its roles.
+type computeNoticeOverrunPlan struct {
+	name       string
+	pro        bool
+	compute    bool
+	team       bool
+	readsRoles bool
+}
+
 // An overrun's hint reads the roles of the network's verified state where api holds its log, and only wakes the devices
 // of a network that keeps its own storage, which holds no state at api to read them from: Community's, and Pro's
-// without a compute plan. With Community's rules off every network's roles are read.
+// without a compute plan. A binary without the plans' tables hosts every Pro network's log, and reads its roles.
 func TestComputeNoticeHintOverrunOnEveryPlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -36,17 +45,7 @@ func TestComputeNoticeHintOverrunOnEveryPlan(t *testing.T) {
 		notifier.projection = sidecar.NewAclGateCache(ctx, nil, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), nil)
 		defer notifier.projection.Close()
 		start := server.NowUtc().Add(-time.Hour)
-		for _, plan := range []struct {
-			name    string
-			pro     bool
-			compute bool
-			team    bool
-		}{
-			{name: "Community"},
-			{name: "Pro", pro: true},
-			{name: "a compute plan", pro: true, compute: true},
-			{name: "Team", pro: true, team: true},
-		} {
+		for _, plan := range computeNoticeOverrunPlans {
 			networkId := server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, "overrun-"+networkId.String(), server.NewId())
 			if plan.pro {
@@ -68,8 +67,7 @@ func TestComputeNoticeHintOverrunOnEveryPlan(t *testing.T) {
 				})
 			}
 			err := notifier.HintOverrun(nil, ctx, networkId, nil)
-			readsRoles := plan.compute || plan.team
-			if readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !readsRoles && err != nil {
+			if plan.readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !plan.readsRoles && err != nil {
 				t.Errorf("%s: %v", plan.name, err)
 			}
 		}

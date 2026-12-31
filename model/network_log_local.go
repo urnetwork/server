@@ -76,8 +76,19 @@ func NewConfigLogLocalStoreError(text string) *ConfigLogError {
 // Whether the network's log is local, and whether api still serves its copy through a downgrade's grace: never local
 // while api holds it and the person has not moved it home; else local when the network keeps its own storage, or is
 // hosted with no entry 0 at api and a sidecar enrolled while it kept its own, or with its log on its way here and not
-// here whole; in grace when it keeps its own and a network_acl_head row stands.
+// here whole; in grace when it keeps its own and a network_acl_head row stands. A read that fails is an error and never
+// a raise, so that whoever asks answers that it cannot say now.
 func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGrace bool, returnErr error) {
+	if r := server.HandleError(func() {
+		local, inGrace, returnErr = networkLogLocal(ctx, networkId)
+	}); r != nil {
+		return false, false, errors.New("where the network's log is did not read")
+	}
+	return
+}
+
+// NetworkLogLocal, whose reads of the plan raise where they fail.
+func networkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGrace bool, returnErr error) {
 	if stays, err := networkLogStays(ctx, networkId); err != nil || stays {
 		return false, false, err
 	}

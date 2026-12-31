@@ -91,8 +91,11 @@ func TestComputeTiersCacheOnlyTheAnonymousFeed(t *testing.T) {
 
 // The public plans carry pro.yml's prices, as the checkouts charge them: a changed pro.yml
 // changes the next answer, a price it lacks is left out and never replaced, and the answer
-// still holds the plans and the price list alone (QD-1955). It reads no network.
+// still holds the plans and the price list alone (QD-1955). It reads no network, and no table
+// of the ledger, whose link a binary without it answers for
+// (TestComputeApiMountAnswersUnavailableWithoutTheLedger).
 func TestComputeTiersPlansAtProYmlsPrices(t *testing.T) {
+	setComputeApiRead(t, &computeApiLedgerLinked, func() bool { return true })
 	setComputeApiRead(t, &computeApiNetworkBilling, func(context.Context, server.Id) model.ComputeNetworkBilling {
 		t.Fatal("read a network on the public feed")
 		return model.ComputeNetworkBilling{}

@@ -4,9 +4,9 @@ package api
 // route table and the gates every route has (applyRouteAccess): a host's bearer, which those gates read as no
 // URnetwork credential, reaches the handler, and every other request is refused 403 by it before a read. This build
 // links no MG2, so the over-limit read past the bearer answers 503 from the model without reaching Postgres;
-// quota_service_handlers_db_test.go has the answers on Postgres. The process holds no first metadata cluster here,
-// so a projection read past connect's bearer answers 503; internal_gate_projection_handlers_test.go has the answers
-// on a sequencer.
+// quota_service_handlers_db_test.go has the answers on Postgres. There is no database here to say where a network's log
+// is, and the process holds no first metadata cluster, so a projection read past connect's bearer answers 503, never
+// 500 (model.NetworkLogLocal); internal_gate_projection_handlers_test.go has the answers on a sequencer.
 
 import (
 	"context"
@@ -54,7 +54,7 @@ func TestInternalGateRoutesReachTheirHandlerOnlyWithAHostsBearer(t *testing.T) {
 		{method: "GET", path: "/internal/gate/over-limit", evsCode: http.StatusServiceUnavailable, connectCode: http.StatusForbidden},
 		{method: "GET", path: "/internal/gate/draw-order/" + networkId, evsCode: http.StatusForbidden, connectCode: http.StatusForbidden},
 		{method: "POST", path: "/internal/gate/spent/" + networkId, evsCode: http.StatusForbidden, connectCode: http.StatusForbidden},
-		// evs reads the log from the store itself, and this process holds no first metadata cluster
+		// evs reads the log from the store itself, and this process has no database and no first metadata cluster
 		{method: "GET", path: "/internal/gate/projection/" + networkId + "?after=0", evsCode: http.StatusForbidden, connectCode: http.StatusServiceUnavailable},
 		{method: "GET", path: "/internal/gate/rows/" + networkId + "/" + hex.EncodeToString(rowsSha256[:]), evsCode: http.StatusForbidden, connectCode: http.StatusServiceUnavailable},
 		// an edge block's client mint takes the edge class alone (QD-812)
