@@ -385,7 +385,7 @@ func (self *rec6Session) open(ctx context.Context) (*rec6Reply, error) {
 		}
 		if notice := rec6SystemMessage([]byte(hook.Printed)); notice != "" && notice == self.start.Notice && shown == "" {
 			shown = notice
-		} else if !userRecordSessionContext([]byte(hook.Printed)) {
+		} else if !userRecordSessionContext([]byte(hook.Printed), self.harness.wire.start.fields["source"]) {
 			return reply, fmt.Errorf("the %s hook of %s answered %q", hook.Event, hook.File, hook.Printed)
 		}
 		reply.Printed = append(reply.Printed, hook.Printed)
