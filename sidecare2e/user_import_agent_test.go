@@ -127,7 +127,7 @@ func TestE2eUserImp6(t *testing.T) {
 		rooms := len(world.enclaves.rooms.all())
 		// 5. an import takes no model of her plan, though her desk does
 		if output, errorOutput, err := world.desk.run(ctx, "import", source, "--dry-run", "--harness", "codex", "--model", cache21DeskPlanLow); err == nil ||
-			!strings.Contains(errorOutput, sidecar.ErrProgramImportChanged.Error()) {
+			!strings.Contains(errorOutput, sidecar.ErrProgramImportModel.Error()) {
 			t.Fatalf("an import's review on a plan's model: %v\n%s%s", err, output, errorOutput)
 		}
 		for harness, says := range map[string]string{

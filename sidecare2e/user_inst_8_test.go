@@ -297,7 +297,7 @@ func TestE2eUserInst8(t *testing.T) {
 		laptop.Expect(ctx, t, terminal, inst8StepTwo)
 		checklist, preview, rest := laptop.approveChecklist(ctx, t, terminal)
 		rows := inst1Rows(checklist)
-		if !strings.Contains(checklist, "ur install found 1 harnesses on this computer. Pick the ones to set up:") || len(rows) != 1 ||
+		if !strings.Contains(checklist, "ur install found 1 harness on this computer. Pick the ones to set up:") || len(rows) != 1 ||
 			rows[0].Name != inst1Claude || !rows[0].Checked || !strings.Contains(rows[0].Label, "not set up") {
 			t.Errorf("the checklist does not offer Claude Code alone: %+v\n%s", rows, checklist)
 		}

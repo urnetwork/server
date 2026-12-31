@@ -240,7 +240,7 @@ func TestE2eUserInst9(t *testing.T) {
 		if err := desktop.home.Install(inst7Codex()); err != nil {
 			t.Fatal(err)
 		}
-		unread := "network " + sidecar.Id(team.NetworkId).String() + ": record_required is not known here, since this device opens no config head yet; run ur install again once it does"
+		unread := "network " + sidecar.Id(team.NetworkId).String() + ": this device can't read yet whether it requires recording. Run ur install again once the device is approved there."
 		terminal = desktop.Terminal(ctx, t, "setup")
 		terminal.Await(strings.ReplaceAll(inst9Skipped(ctx, t, side), "\n", "\r\n") + inst8StepTwo)
 		if _, preview := desktop.approveChecklist(t, terminal); !strings.Contains(preview, unread) {

@@ -296,7 +296,7 @@ func (self *hstr19Dana) shows(ctx context.Context, t testing.TB, model string, a
 	if measuredOn != "" {
 		day = "measured " + measuredOn
 		of := map[bool]string{true: "on", false: "off"}
-		lines = append(lines, "settings measured "+measuredOn+":", hstr19Gates+"="+of[arm.gates], hstr19Reminders+"="+of[arm.reminders])
+		lines = append(lines, "settings measured "+measuredOn+":", "refuse edits that break a file: "+of[arm.gates], "remind it to do steps together: "+of[arm.reminders])
 	} else if strings.Contains(string(output), "settings measured") {
 		t.Errorf("ur models show gives %s, never measured, settings:\n%s", model, output)
 	}

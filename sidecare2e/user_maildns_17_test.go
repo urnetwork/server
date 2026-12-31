@@ -102,15 +102,14 @@ func maildns17Listing(output string) map[string]*maildns17Section {
 	sections := map[string]*maildns17Section{}
 	var section *maildns17Section
 	for line := range strings.Lines(output) {
-		fields := strings.Fields(line)
 		if strings.HasPrefix(line, "  ") {
 			if name, state, _, ok := userMailRecordLine(line); section != nil && ok {
 				owner, kind, _ := strings.Cut(name, " ")
 				section.states[kind+" "+owner] = state
 			}
-		} else if 2 <= len(fields) {
-			section = &maildns17Section{prompt: fields[1], states: map[string]string{}}
-			sections[fields[0]] = section
+		} else if domain, prompt, ok := strings.Cut(strings.TrimRight(line, "\n"), "  "); ok {
+			section = &maildns17Section{prompt: prompt, states: map[string]string{}}
+			sections[domain] = section
 		}
 	}
 	return sections
@@ -363,7 +362,7 @@ func TestE2eUserMaildns17(t *testing.T) {
 		keyRecord := "TXT " + sam.key.Owner
 		if label := sections[sam.domain]; code != 0 || label == nil || sections[alias] == nil || len(sections[alias].states) == 0 {
 			t.Fatalf("ur mail records (exit %d) does not list Sam's label and alias:\n%s", code, listed)
-		} else if label.prompt != "fix" || label.states[keyRecord] != "missing" || sections[alias].prompt != "hidden" {
+		} else if label.prompt != userMailPromptSaid("fix", "") || label.states[keyRecord] != "missing" || sections[alias].prompt != userMailPromptSaid("hidden", "") {
 			t.Errorf("ur mail records does not name the missing key:\n%s", listed)
 		}
 		owes("with the key gone", true)

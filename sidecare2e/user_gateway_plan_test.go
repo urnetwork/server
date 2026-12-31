@@ -85,7 +85,8 @@ func confirmUserGatePlan(t testing.TB, desk *userGateDesk, plan, state, question
 	t.Helper()
 	command := desk.cli.command(desk.ctx, desk.cli.executable, "plan", "gateway", plan, "--harness=codex", state)
 	output, err := answerUserCliPrompt(t, command, text, question, "y", nil)
-	if err != nil || !bytes.Contains(output, []byte("codex access to "+plan+" is "+state+" on this device.")) {
+	can := map[string]string{"on": "can now use", "off": "can no longer use"}[state]
+	if err != nil || !bytes.Contains(output, []byte("codex "+can+" "+plan+" on this device.")) {
 		t.Fatalf("ur plan gateway %s %s: %v: %s", plan, state, err, output)
 	}
 }

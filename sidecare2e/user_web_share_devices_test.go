@@ -154,7 +154,7 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 		// the laptop is out of reach once for each cut and once asleep
 		journey.expectUnreached(t, cutCount+1)
 		journey.getsAcrossCuts(ctx, t, link, "cut.pdf", cutCount)
-		if listed := journey.listed(ctx, t, link); !strings.Contains(listed, "1 uses left") {
+		if listed := journey.listed(ctx, t, link); !strings.Contains(listed, "1 use left") {
 			t.Errorf("a get cut %d times left the share as %q", cutCount, listed)
 		}
 		if output, err := world.Laptop.run(ctx, "share", "rm", link.parsed.Token); err != nil || !strings.Contains(output, "removed") {
