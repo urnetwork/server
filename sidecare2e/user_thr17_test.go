@@ -869,7 +869,7 @@ func (self *thr17Dana) catalog(ctx context.Context, t testing.TB) {
 			entry.HarnessSettings == nil || entry.HarnessSettings.RequireAsks != want {
 			t.Errorf("the app's catalog shows %s as %+v", name, entry)
 		}
-		line := "settings measured " + thr17MeasuredOn + ": require_asks="
+		line := "settings measured " + thr17MeasuredOn + ": ask for the threads that it forgot: "
 		if want == sidecar.HarnessSwitchOn {
 			line += "on"
 		} else {

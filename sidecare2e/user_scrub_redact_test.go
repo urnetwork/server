@@ -1078,11 +1078,11 @@ func (self *userRedactTeam) checkFlags(ctx context.Context, t testing.TB, forms 
 			!slices.Equal(flag.MemberIds, []sidecar.Id{danaId}) || flag.Erases != person.erases {
 			t.Errorf("%s's flag on the entry %s: %+v", person.who, entryId, flag)
 		}
-		act := "An Owner or Admin of the Team can erase it"
+		act := fmt.Sprintf("An Owner or Admin of the Team can erase it: entry %s", entryId)
 		if person.erases {
-			act = "Erase it"
+			act = fmt.Sprintf("Erase it: ur record erase --log=%s --entry=%s", self.logId, entryId)
 		}
-		if want := fmt.Sprintf("holds a value that a member redacted, in its project. %s: ur record erase --log=%s --entry=%s\n", act, self.logId, entryId); !strings.Contains(shown, want) {
+		if want := "holds a value that a member redacted, in its project. " + act + "\n"; !strings.Contains(shown, want) {
 			t.Errorf("%s's ur redactions does not say %q:\n%s", person.who, want, shown)
 		}
 	}
