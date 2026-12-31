@@ -1955,13 +1955,16 @@ func mailCheckMailbox(ctx context.Context, t testing.TB, world *World, network *
 				continue
 			}
 			taken = received[0]
-			read, err := mailReadEntry(ctx, network.ReaderMail, received[0])
-			if err != nil {
-				t.Errorf("%s's read of %s in %s: %v", network.Reader.Name, expected.Token, mailbox.Name, err)
-				continue
-			}
-			if err := mailCheckRead(world, network, expected, read); err != nil {
-				t.Errorf("%s: %v", mailbox.Name, err)
+			// each copy, where a message may come twice: neither may be cut short
+			for _, entry := range received {
+				read, err := mailReadEntry(ctx, network.ReaderMail, entry)
+				if err != nil {
+					t.Errorf("%s's read of %s in %s: %v", network.Reader.Name, expected.Token, mailbox.Name, err)
+					continue
+				}
+				if err := mailCheckRead(world, network, expected, read); err != nil {
+					t.Errorf("%s: %v; %s", mailbox.Name, err, mailDescribeEntry(network, entry))
+				}
 			}
 		}
 		sentCopies := counts.sent[expected.Token]
