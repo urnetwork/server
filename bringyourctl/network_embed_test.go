@@ -206,3 +206,10 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		connect.AssertEqual(t, model.NetworkEmbedEverEnabled(ctx, otherNetworkId), false)
 	})
 }
+
+// Embed switched on by hand asks for no country: the commands say when the
+// network has none.
+func TestNetworkEmbedNoCountryText(t *testing.T) {
+	connect.AssertEqual(t, networkEmbedNoCountryText(""), "  country: not given\n")
+	connect.AssertEqual(t, networkEmbedNoCountryText("de"), "")
+}

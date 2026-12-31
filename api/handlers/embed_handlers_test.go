@@ -144,6 +144,8 @@ func TestEmbedWireFieldNames(t *testing.T) {
 	// self-serve Embed: the ur.io Account → Embed page reads these names
 	assertJsonFieldNames(t, model.NetworkEmbedRequest{}, []string{
 		"app_name",
+		"contact_email",
+		"country_code",
 		"expected_monthly_bytes",
 		"expected_monthly_users",
 		"requested_at",
@@ -161,6 +163,8 @@ func TestEmbedWireFieldNames(t *testing.T) {
 	})
 	assertJsonFieldNames(t, model.NetworkEmbedRequestArgs{}, []string{
 		"app_name",
+		"contact_email",
+		"country_code",
 		"expected_monthly_bytes",
 		"expected_monthly_users",
 		"use_case",

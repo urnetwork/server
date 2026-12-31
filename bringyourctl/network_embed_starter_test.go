@@ -216,6 +216,7 @@ func TestNetworkEmbedStarterCommand(t *testing.T) {
 			"embed-starter: dry run (read only)",
 			"embed not enabled, client limit 100 (default)",
 			"monthly allowance: none",
+			"  country: not given\n",
 			"client limit 100000 (the top-level client limit and the concurrent connection limit)",
 			"monthly allowance 1099511627776 (1tib) a month, term the commit's time to ",
 			"this month's grant: 1099511627776 (1tib), the commit's time to ",

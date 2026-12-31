@@ -182,6 +182,8 @@ func TestNetworkEmbedDecisionCommands(t *testing.T) {
 			UseCase:              "Private browsing for the app's users.",
 			ExpectedMonthlyUsers: 40_000,
 			ExpectedMonthlyBytes: 2_000_000_000_000,
+			CountryCode:          "de",
+			ContactEmail:         "owner@app.synthetic.example",
 		}, signin); err != nil || result.Error != nil {
 			t.Fatal("request", result, err)
 		}
@@ -200,6 +202,7 @@ func TestNetworkEmbedDecisionCommands(t *testing.T) {
 			"embed-approve: dry run (read only)",
 			`app "Synthetic App", website https://app.synthetic.example`,
 			"expected 40000 monthly users and 2000000000000 (2 TB) a month",
+			"  country: Germany (DE), contact email: owner@app.synthetic.example",
 			"status requested",
 			"a commit approves the request with the offer: client limit 100000, 10000000000000 (10 TB) a month, 3 months from acceptance, terms v1",
 		} {

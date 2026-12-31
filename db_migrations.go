@@ -12671,6 +12671,13 @@ var migrations = []any{
 	// that returns the statements as text. Apply before deploying the api,
 	// connect and the taskworker, and before the backup that reads it.
 	newSqlMigration(backupContractUserSchemaSql),
+
+	// The country and contact email of a self-serve Embed request
+	// (embed_request_contact_schema.go): two columns with a constant default on
+	// the request and on its history, a catalog change only, under a five-second
+	// lock bound. The running release names its columns and never reads these.
+	// Apply before deploying the api, the taskworker and bringyourctl that do.
+	newSqlMigration(embedRequestContactSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
