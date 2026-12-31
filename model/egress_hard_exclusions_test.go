@@ -115,6 +115,31 @@ func TestProviderHardExclusionsEmptyPublicationIsObservable(t *testing.T) {
 	})
 }
 
+// The location list may outlast its last run for hours. The exclusions the same
+// run publishes may not: a provider that fails afterwards would still be taken
+// as it was.
+func TestProviderHardExclusionsEndBeforeTheLocationList(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		hardExclusionTestClear(ctx, t)
+		if err := UpdateClientLocations(ctx, 5*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		server.Redis(ctx, func(r server.RedisClient) {
+			if ttl, err := r.TTL(ctx, initialClientLocationsKey()).Result(); err != nil || ttl < 4*time.Hour {
+				t.Fatalf("the location list ends in %s, want about 5h (err=%v)", ttl, err)
+			}
+			for _, key := range providerHardExclusionsShardKeys {
+				for _, shardKey := range []string{key.setKey, key.generationKey} {
+					if ttl, err := r.TTL(ctx, shardKey).Result(); err != nil || ttl <= 0 || 30*time.Minute < ttl {
+						t.Fatalf("the exclusions %s end in %s, want at most 30m (err=%v)", shardKey, ttl, err)
+					}
+				}
+			}
+		})
+	})
+}
+
 // A successfully marked cache keeps its existing one-count-pass snapshot
 // contract. A candidate missing from this authoritative set is not a cache
 // error, and a cache hit remains an exclusion.
