@@ -48,6 +48,14 @@ func TestE2eUserDue22Helps(t *testing.T) {
 				laptop.awaitMeasure(ctx, t, count)
 			}
 		}
+		awaitAsked := func(what string, stall *computetest.ScriptedStall) {
+			t.Helper()
+			select {
+			case <-stall.Reached():
+			case <-ctx.Done():
+				t.Fatalf("%s never reached the seller: %v", what, ctx.Err())
+			}
+		}
 		ask := func(label string, during func()) {
 			t.Helper()
 			before, answer := sellers.counts(), sellers.canary("DUE-22 "+label+" answer")
@@ -59,6 +67,9 @@ func TestE2eUserDue22Helps(t *testing.T) {
 			defer held.Release()
 			sellers.engy.Script(look, turn)
 			sellers.prompt(t, agent, "Where is the needle? "+sellers.canary("DUE-22 "+label+" prompt"))
+			// The laptop's clock moves only once the seller has the request: the ask reads Sam's settings before that, and
+			// a store with no answer for seconds of that clock counts as silent.
+			awaitAsked("the "+label+" look", looking)
 			// Nothing helps before the laptop was measured, which it is only
 			// while a run is under way.
 			read(func(*sidecar.HarnessHostSample) {})
@@ -68,6 +79,7 @@ func TestE2eUserDue22Helps(t *testing.T) {
 				return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolCallId", &id) && id == "due22-"+label
 			})
 			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call", due22Later, 1)
+			awaitAsked("the "+label+" answer", held)
 			// It reads on past the next look at the laptop.
 			read(func(*sidecar.HarnessHostSample) {})
 			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call, later on", due22Later, 1)
