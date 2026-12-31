@@ -3,24 +3,28 @@
 #
 #   stage.sh STAGE MMM_CHECKOUT SDK_CHECKOUT PACKAGES
 #
-# The arguments, and what STAGE/site holds, are ../inst20/stage.sh's. STAGE/site is ur.io once the CLI is released and
+# The arguments, and what STAGE/site holds, are ../inst20/stage.sh's. STAGE/site is ur.io once the CLI's guides are published and
 # before its bench has measured a pair with a mentor, built with ledger-projected.json; STAGE/site/measured is the same
 # site built with ledger-measured.json, and STAGE/site/today the one built with the ledger the checkout ships.
-# STAGE/site/claims holds what writes such a ledger, scripts/cli-claim-evidence.mjs,
-# and the ledger the checkout ships: the test writes both ledgers again from the bench's files and compares all but the
-# digests of those files, which no page shows.
+# STAGE/site/claims holds what writes such a ledger, scripts/cli-claim-evidence.mjs, the ledger the checkout ships, and the
+# files that hold the page's words: the test writes both ledgers again from the bench's files and compares all but the
+# digests of those files, which no page shows, and asks the words what a ledger lets the page say (claims.mjs).
+# The docs' own pages stand beside the CLI's, since the page links them until its guides are published, and today's site
+# has the page's markdown twin, /cli.md, which the checkout makes of the ledger it ships.
 set -eu
 umask 077
 [ $# = 4 ] || { printf '%s\n' 'stage.sh STAGE MMM_CHECKOUT SDK_CHECKOUT PACKAGES' >&2; exit 64; }
 recipe=$(cd -- "$(dirname -- "$0")" && pwd -P)
-STAGE_LEDGER=$recipe/ledger-projected.json sh "$recipe/../inst20/stage.sh" "$@"
+STAGE_PAGES="[...docs].astro" STAGE_LEDGER=$recipe/ledger-projected.json sh "$recipe/../inst20/stage.sh" "$@"
 stage=$(cd -- "$1" && pwd -P)
 mmm=$(cd -- "$2" && pwd -P)
 work=$stage/work
 claims=$stage/site/claims
 mkdir -p "$claims/scripts" "$claims/src/config"
 cp "$mmm/ur.io/astro/scripts/cli-claim-evidence.mjs" "$claims/scripts/"
-cp "$mmm/ur.io/astro/src/config/cli-claims.js" "$mmm/ur.io/astro/src/config/cli-claim-ledger.json" "$claims/src/config/"
+for name in cli-claims.js cli-claim-ledger.json cli-page.js cli-picture.js cli-release.js cli-models.json; do
+    cp "$mmm/ur.io/astro/src/config/$name" "$claims/src/config/"
+done
 printf '{"type":"module"}\n' > "$claims/package.json"
 
 cd -- "$work/mmm/ur.io/astro"
@@ -36,5 +40,6 @@ again() {
     cp "$stage/site/nginx.conf.j2" "$stage/site/mime.types" "$2/"
 }
 again "$recipe/ledger-measured.json" "$stage/site/measured"
+cp "$mmm/ur.io/astro/public/cli.md" "$work/public/"
 again "$claims/src/config/cli-claim-ledger.json" "$stage/site/today"
 printf 'SITE-7 sites staged in %s\n' "$stage/site"
