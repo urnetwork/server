@@ -65,9 +65,9 @@ const (
 	// accumulate a quorum out of unrelated reports spread over a day.
 	ProviderClientVerdictWindow = 15 * time.Minute
 
-	// providerClientVerdictScanLimit bounds the window read. The table is
-	// append-only and unbounded per reporter, so without a limit one network
-	// writing in a loop would make every aggregation read its whole flood.
+	// providerClientVerdictScanLimit bounds the window read. A reporter may
+	// write as often as it likes, so without a limit one network writing in a
+	// loop would make every aggregation read its whole flood.
 	//
 	// The rows are read OLDEST FIRST, so the limit can only ever suppress a
 	// quorum, never manufacture one: eviction drops the newest reports, and the
@@ -131,6 +131,57 @@ func AddProviderClientVerdict(ctx context.Context, verdict *ProviderClientVerdic
 			verdict.CreateTime.UTC(),
 		))
 	})
+}
+
+type ProviderClientVerdictRetentionSettings struct {
+	// How long a verdict is kept at all. It says which provider a network used
+	// and when, and no reader looks further back than
+	// ProviderClientVerdictWindow, so a day is only for looking at what was
+	// reported. A backup can leave them out (server backup_copy_schema.go).
+	Retention time.Duration
+	// Verdicts deleted in one transaction, so none holds its locks for long.
+	BatchCount int
+	// Transactions of one run. What is left goes with the next runs.
+	MaxBatches int
+}
+
+func DefaultProviderClientVerdictRetentionSettings() *ProviderClientVerdictRetentionSettings {
+	return &ProviderClientVerdictRetentionSettings{
+		Retention:  24 * time.Hour,
+		BatchCount: 5000,
+		MaxBatches: 20,
+	}
+}
+
+// Deletes verdicts older than the retention, at most BatchCount * MaxBatches of
+// them, and returns how many. The table holds little more than one retention, so
+// each batch may scan it.
+func RemoveExpiredProviderClientVerdicts(ctx context.Context, now time.Time, settings *ProviderClientVerdictRetentionSettings) (removedCount int64) {
+	for range settings.MaxBatches {
+		var batchCount int64
+		server.MaintenanceTx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				DELETE FROM provider_client_verdict
+				WHERE ctid = ANY(ARRAY(
+					SELECT ctid
+					FROM provider_client_verdict
+					WHERE create_time < $1
+					LIMIT $2
+				))
+				`,
+				now.UTC().Add(-settings.Retention),
+				settings.BatchCount,
+			))
+			batchCount = tag.RowsAffected()
+		}, server.TxReadCommitted)
+		removedCount += batchCount
+		if batchCount < int64(settings.BatchCount) {
+			break
+		}
+	}
+	return
 }
 
 // GetProviderClientVerdictsInWindow reads the verdicts about one provider that

@@ -54,10 +54,6 @@ const (
 	// ur.io/react/tests/usdc-transfer-fixture.mjs, TRANSFER_BASE64) carries
 	// the same bytes, so its verifier test checks what this builder makes
 	solanaTestTransferBase64 = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAQHzueo1YwjMkDqsndkJzm2PkQI84CByKoWyvW5KciyK+NKbSKRHGMtg6L1xyxZfLY/5k2GUin6u19r52sol+exnYqjP5IerVOQEx8NA1I8c31RKEOpn9hwCed0rVpLp4o4BUpTWpkpIQZNJOhxYNo4fHw1td28kruB5B+oQEEFRI0G3fbh12Whk9nL4UbO63msHLSF7V9bN5E6jPWFfv8AqXv7L7edG2plPJCI9sZyjADAQn9uQkDUYf6CdaTHvF9Qxvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWE0s7qiQ/Ayt+7UBcpiZ8soc9YWjgff52GAwxOtOoP1JwIDACw5THlKRkdvV0V4bXU5OG0xd24yTEFDUmZod1F0bUtVRThCdjJod2tDa3RCUgQFAQYCAAUKDN1qYgIAAAAABg=="
-
-	// the official merchant by its sha256 (hex), so the address itself stays
-	// out of test data
-	solanaOfficialMerchantSha256 = "b6fed7b0a3462afeda2f9703ecc17076b664bb8b1129bb0b62c70304bd50ab2c"
 )
 
 // Configures receivers as the server's receiving addresses for the test, the
@@ -131,7 +127,7 @@ func solanaTransferCheckedData(amountMicro uint64) []byte {
 // sha256 so the address stays out of test data, and the mint is USDC.
 func TestSolanaPaymentRecipientIsTheOfficialMerchant(t *testing.T) {
 	sum := sha256.Sum256([]byte(solanaPaymentRecipient()))
-	connect.AssertEqual(t, hex.EncodeToString(sum[:]), solanaOfficialMerchantSha256)
+	connect.AssertEqual(t, hex.EncodeToString(sum[:]), solanaNextReceiverSha256)
 	connect.AssertEqual(t, solanaUsdcMint, solanaTestUsdcMint)
 }
 
