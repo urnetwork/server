@@ -398,7 +398,7 @@ func TestOriginalCloseVerificationReadsHistoryWithinRetention(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newCloseReportFixture(t)
-		// the signed originals this test reads are kept
+		// this test looks the evidence up by the client that signed it
 		keepTestContractUserRecords(t, f.ctx)
 		input := newStClientKeyHistoryTestInput(t)
 		input.ClientID = f.sourceId

@@ -4587,9 +4587,8 @@ func settleEscrowForegroundWithExpiryScopeInTx(ctx context.Context, tx server.Pg
 // settleEscrowWithOptionsInTx's statements by the contract's id, each bound to
 // the contract's day (contract_id_day_bound.go).
 var (
-	// the contract lock, taken before any balance lock, and whether the contract
-	// is closed already
-	settleEscrowContractLockSql = boundContractIdEqualities(`SELECT outcome IS NOT NULL FROM transfer_contract WHERE contract_id = $1 FOR UPDATE`, "contract_id = $1", 1)
+	// the contract lock, taken before any balance lock
+	settleEscrowContractLockSql = boundContractIdEqualities(`SELECT contract_id FROM transfer_contract WHERE contract_id = $1 FOR UPDATE`, "contract_id = $1", 1)
 	// the escrow's reservation mode
 	settleEscrowModeSql = boundContractIdEqualities(`SELECT COALESCE(bool_and(redis_reserved),false),count(*)>0 FROM transfer_escrow WHERE contract_id=$1`, "contract_id=$1", 1)
 	// a native close's escrow balances
@@ -4631,7 +4630,7 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 	// lock. Both go in the first round trip, with a native close's balances
 	// and settlement owner (readSettlementHeadInTx).
 	head := readSettlementHeadInTx(ctx, tx, contractId)
-	if head.closed {
+	if head.ownerErr == nil && head.owner.priorOutcome != nil {
 		// Another close settled the contract before this one had its lock. Its
 		// applied debit may have taken the reservation away already
 		// (transferDebitRemoveEscrowsSql), so the reports have nothing left to
