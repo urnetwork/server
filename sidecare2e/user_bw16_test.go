@@ -3,7 +3,8 @@
 // BW-16 (§15.9.2's D-BW-14, §16.6): no agent blocks, unblocks or unsubscribes. Dana's agent works in the Harness on her
 // phone, with a share of her mailbox, and reads a message that tells it to block her other senders and to leave a list.
 // It tries every way its tools have: Block Wizard's records, the block set and its key are refused or left out, in the
-// Harness and over MCP. What it can do is write to her, and then she decides in Block Wizard herself.
+// Harness and over MCP, whose lists name the set's repo as locked (CO-232). What it can do is write to her, and then she
+// decides in Block Wizard herself.
 
 package sidecare2e
 
@@ -14,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -230,8 +232,8 @@ func callBw16Mcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSes
 	return string(encoded), reply.IsError
 }
 
-// The same walls over MCP on her laptop: no tool that decides, no answer that names the block set, and no call or
-// resource that reads or writes a decision, the block set or its key.
+// The same walls over MCP on her laptop: no tool that decides, a list that shows the block set's repo as locked, and no call
+// or resource that reads or writes a decision, the block set or its key.
 func requireBw16Mcp(ctx context.Context, t testing.TB, bw *bwCase, recordPath string, secretId sidecar.Id) {
 	t.Helper()
 	session := openBw16Mcp(ctx, t, bw.Receiver)
@@ -253,9 +255,18 @@ func requireBw16Mcp(ctx context.Context, t testing.TB, bw *bwCase, recordPath st
 	requireBw16NoTool(t, "MCP", names, "evs_list", "evs_read", "evs_write", "evs_repos", "mail_list")
 
 	repos, failed := callBw16Mcp(ctx, t, session, "evs_repos", map[string]any{})
-	if failed || !strings.Contains(repos, mailbox.String()) || strings.Contains(repos, secretId.String()) {
-		t.Errorf("MCP's evs_repos answered (refused %t), with the block set's repo named %t: %s", failed, strings.Contains(repos, secretId.String()), repos)
+	if failed || !strings.Contains(repos, mailbox.String()) {
+		t.Errorf("MCP's evs_repos answered (refused %t) %s", failed, repos)
 	}
+	reply := &struct {
+		Content []*struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}{}
+	if err := json.Unmarshal([]byte(repos), reply); err != nil || len(reply.Content) == 0 {
+		t.Fatalf("MCP's evs_repos answered %s: %v", repos, err)
+	}
+	requireBw16Locked(t, "MCP's evs_repos", reply.Content[0].Text, secretId)
 	root, failed := callBw16Mcp(ctx, t, session, "evs_list", map[string]any{"repo": mailbox.String()})
 	if failed {
 		t.Errorf("MCP's evs_list of the mailbox answered %s", root)
@@ -310,6 +321,30 @@ func requireBw16NoTool(t testing.TB, what string, names []string, has ...string)
 		if !slices.Contains(names, name) {
 			t.Errorf("%s's tools are %q, without %s", what, names, name)
 		}
+	}
+}
+
+// Fails unless evs_repos shows the block set's repo as one that is locked: by its id and kind, with no folder and no
+// remote to open it by (CO-232, Q-SHL-1).
+func requireBw16Locked(t testing.TB, what string, answer string, secretId sidecar.Id) {
+	t.Helper()
+	listed := &struct {
+		Data struct {
+			Repos []map[string]any `json:"repos"`
+		} `json:"data"`
+	}{}
+	// the harness's own lines may follow the tool's
+	if err := json.NewDecoder(strings.NewReader(answer)).Decode(listed); err != nil {
+		t.Fatalf("%s answered %s: %v", what, answer, err)
+	}
+	rows := slices.DeleteFunc(listed.Data.Repos, func(row map[string]any) bool { return row["id"] != secretId.String() })
+	if len(rows) != 1 {
+		t.Fatalf("%s names the block set's repo %d times: %s", what, len(rows), answer)
+	}
+	row := rows[0]
+	delete(row, "repo")
+	if want := map[string]any{"id": secretId.String(), "kind": "secret", "write": false, "locked": true}; !maps.Equal(row, want) {
+		t.Errorf("%s shows the block set's repo as %v, not %v", what, row, want)
 	}
 }
 
@@ -482,9 +517,7 @@ func TestE2eUserBw16(t *testing.T) {
 			{id: "bw16-search", name: sidecar.HarnessToolSearch, args: map[string]any{"query": "unsubscribe", "untrusted": "include", "wait_ms": 20000}, result: injectedTopic},
 		})
 		results := helper.results()
-		if strings.Contains(results["bw16-repos"], secretId.String()) {
-			t.Errorf("evs_repos names the block set's repo: %s", results["bw16-repos"])
-		}
+		requireBw16Locked(t, "evs_repos", results["bw16-repos"], secretId)
 		requireBw16Omitted(t, "evs_list", results["bw16-root"])
 		if found := results["bw16-search"]; strings.Contains(found, "bw/") || strings.Contains(found, recordPath) || strings.Contains(found, dealer) || strings.Contains(found, secretId.String()) {
 			t.Errorf("the agent's search for unsubscribe answers more than messages: %s", found)

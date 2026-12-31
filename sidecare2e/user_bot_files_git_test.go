@@ -144,6 +144,9 @@ func userBot1HostSteps(prefix string, host *userBot1Host) []userBotFileStep {
 		step("list", "ls", "Path not found: "+filepath.Dir(host.path), map[string]any{"path": filepath.Dir(host.path)}),
 		step("search", "grep", "Path not found: "+filepath.Dir(host.path), map[string]any{"pattern": "synthetic", "path": filepath.Dir(host.path)}),
 		step("find", "find", "a .. component", map[string]any{"pattern": "*.txt", "path": ".."}),
+		// what the workspace does hold. After ten turns in a row that bring nothing new the agent would ask Dana whether to go
+		// on (DESIGN-COMPUTE §42.11)
+		{id: prefix + "-own", name: "ls", args: map[string]any{"path": userBot1CloneDir}, result: userBotFilePath},
 		step("write", "write", "an absolute path", map[string]any{"path": host.path, "content": "replaced"}),
 		step("metadata", "write", "a .git component", map[string]any{"path": userBot1CloneDir + "/.git/hooks/post-commit", "content": "#!/bin/sh"}),
 		// git works in the clones of the workspace, and the refusal names the one there is (DESIGN-COMPUTE §31.5)
