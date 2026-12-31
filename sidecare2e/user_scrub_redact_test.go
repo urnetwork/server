@@ -1064,7 +1064,7 @@ func (self *userRedactTeam) checkFlags(ctx context.Context, t testing.TB, forms 
 	if len(listed.Entries) != 0 || len(listed.Asks) != 0 || listed.TeamNoticeCount != 0 || listed.TeamDeliveryPending || listed.TeamFlagMoreCount != 0 {
 		t.Errorf("%s's list holds more than the flags: %s", person.who, encoded)
 	}
-	if count := strings.Count(shown, "Team record entry "); len(listed.TeamFlags) != len(entryIds) || count != len(entryIds) {
+	if count := strings.Count(shown, "An entry of the Team's record holds "); len(listed.TeamFlags) != len(entryIds) || count != len(entryIds) {
 		t.Errorf("%s's list flags %d entries in the app and %d at the terminal, want %d:\n%s", person.who, len(listed.TeamFlags), count, len(entryIds), shown)
 	}
 	danaId := self.desk.team.person.MemberId
@@ -1078,11 +1078,11 @@ func (self *userRedactTeam) checkFlags(ctx context.Context, t testing.TB, forms 
 			!slices.Equal(flag.MemberIds, []sidecar.Id{danaId}) || flag.Erases != person.erases {
 			t.Errorf("%s's flag on the entry %s: %+v", person.who, entryId, flag)
 		}
-		act := "An Owner or Admin of the Team can erase it."
+		act := "An Owner or Admin of the Team can erase it"
 		if person.erases {
-			act = fmt.Sprintf("Erase it with ur record erase --log=%s --entry=%s.", self.logId, entryId)
+			act = "Erase it"
 		}
-		if want := fmt.Sprintf("Team record entry %s holds a value that %s redacted, in ContextBody.project. %s", entryId, danaId, act); !strings.Contains(shown, want) {
+		if want := fmt.Sprintf("holds a value that a member redacted, in its project. %s: ur record erase --log=%s --entry=%s\n", act, self.logId, entryId); !strings.Contains(shown, want) {
 			t.Errorf("%s's ur redactions does not say %q:\n%s", person.who, want, shown)
 		}
 	}

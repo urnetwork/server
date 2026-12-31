@@ -870,7 +870,7 @@ func (self *maildnsSetNetwork) screen(ctx context.Context, t testing.TB, what st
 	plain, wanted := map[string]string{}, map[string][]string{}
 	for _, record := range answer.Domains[index].Records {
 		key := record.Owner + " " + record.Type
-		plain[key] = record.State
+		plain[key] = userMailRecordStateSaid(record.State)
 		if values := strings.FieldsFunc(record.Want, func(r rune) bool { return r == '\n' }); len(values) != 0 {
 			wanted[key] = append(wanted[key], values...)
 		}
@@ -888,7 +888,7 @@ func (self *maildnsSetNetwork) screen(ctx context.Context, t testing.TB, what st
 	}
 	if self.cli != nil {
 		prompt, states, values := self.cliRecords(ctx, t, domain)
-		if prompt != screen.prompt || !maps.Equal(states, plain) {
+		if prompt != userMailPromptSaid(screen.prompt, answer.Domains[index].Device) || !maps.Equal(states, plain) {
 			t.Errorf("%s: ur mail records shows %s as %q %v, and api answers\n%s", what, domain, prompt, states, screen)
 		}
 		if !maps.EqualFunc(values, wanted, slices.Equal) {
@@ -896,6 +896,28 @@ func (self *maildnsSetNetwork) screen(ctx context.Context, t testing.TB, what st
 		}
 	}
 	return screen
+}
+
+// What ur mail records calls a record's state.
+func userMailRecordStateSaid(state string) string {
+	said := map[string]string{"wrong": "unexpected value", "propagating": "waiting for DNS", "unreachable": "DNS was unreachable",
+		"bogus": "DNSSEC validation failed", "by_design": "no action needed", "note": "no action needed"}[state]
+	if said == "" {
+		return state
+	}
+	return said
+}
+
+// What ur mail records says of a domain that asks prompt of its person, where device can fix it.
+func userMailPromptSaid(prompt string, device string) string {
+	switch {
+	case prompt == "another_device" && device != "":
+		return "open URnetwork on " + device + " to restore its key"
+	case prompt == "checking":
+		return "checking"
+	}
+	return map[string]string{"hidden": "nothing to fix", "fix": "needs a fix", "another_device": "another of your devices can fix this",
+		"ask_admin": "an Owner or Admin can fix this", "ours": "we're fixing this, nothing for you to do"}[prompt]
 }
 
 // domain as ur mail records prints it on the laptop: its prompt, and by "owner TYPE" each record's state and the values
@@ -910,10 +932,9 @@ func (self *maildnsSetNetwork) cliRecords(ctx context.Context, t testing.TB, dom
 	listed := false
 	for line := range strings.Lines(string(output)) {
 		if !strings.HasPrefix(line, "  ") {
-			fields := strings.Fields(line)
-			listed = len(fields) == 2 && fields[0] == domain
-			if listed {
-				prompt = fields[1]
+			name, asks, _ := strings.Cut(strings.TrimRight(line, "\n"), "  ")
+			if listed = name == domain; listed {
+				prompt = asks
 			}
 			continue
 		}

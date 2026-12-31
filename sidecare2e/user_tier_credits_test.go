@@ -229,11 +229,13 @@ func runUserTierCredits(t *testing.T) {
 			}
 			world.checkCharge(payUserTierCheckout(ctx, world, checkout.Url, "sam-tier5"), usd*computeLedgerCredit, 0)
 		}
+		says := map[string]string{"daily_limit": "This network can't add more credit today. Try again tomorrow.",
+			"balance_cap": "The balance is at its limit, so no more credit can be added."}
 		refuse := func(usd int64, code string) {
 			t.Helper()
 			sessions := world.stripe.RequestCount(userTierCheckoutRoute)
 			output, err := ur("compute", "buy", fmt.Sprint(usd))
-			if err == nil || !strings.Contains(output, "refused: "+code) {
+			if err == nil || !strings.Contains(output, "refused: "+says[code]) {
 				t.Fatalf("ur compute buy %d answered %q, %v, want %s", usd, output, err, code)
 			}
 			if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 0 {

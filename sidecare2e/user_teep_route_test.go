@@ -26,7 +26,7 @@ const (
 	// The model with no TEE that goes by the same name at the direct provider.
 	userTeepTwin = directFixtureProvider + "-" + userTeeModelPart + "-off"
 	// Why a device lists a model unusable where the broker names another host for it than the policy pins.
-	userTeepHostText = "the broker's catalog names a host the compute policy does not pin, so the model is unusable"
+	userTeepHostText = "the server sends it to another address than the signed model list names"
 	// What a device says of an answer that is not sealed to its call.
 	userTeepUnsealedText = "the answer does not open under the call's envelope"
 )
@@ -108,7 +108,7 @@ func runUserTeep9(t *testing.T) {
 			listed bool
 		}{
 			{why: userTeepHostText, edit: func(*protocol.InferCatalogModel) {}},
-			{why: "the compute policy lists no direct provider " + userTeeSlug, listed: true, edit: func(model *protocol.InferCatalogModel) {
+			{why: "the signed model list has no provider " + userTeeSlug, listed: true, edit: func(model *protocol.InferCatalogModel) {
 				model.Kind, model.Label = protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT, string(sidecar.ComputeLabelNone)
 				model.ServingCodeUnmeasured, model.Holder, model.Region = false, "", ""
 			}},

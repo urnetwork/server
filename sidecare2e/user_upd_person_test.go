@@ -20,7 +20,7 @@ import (
 
 // What ur update answers the ones who may not run it.
 const (
-	upd10Harness    = "ur update installs only at the person's own act, never under a harness process (an agent's shell); ur update --check and --dry-run change nothing and run anywhere"
+	upd10Harness    = "only a person can install an update, at their own terminal. An agent can run ur update --check and ur update --dry-run, which change nothing"
 	upd10Root       = "Run ur update as yourself. It asks sudo for the steps that need root."
 	upd10NoTerminal = "No terminal to ask on, so nothing changed: run ur update at a terminal, or ur update --yes where sudo -n needs no password.\n"
 	upd10Password   = "refused: with no terminal, ur update --yes goes on only where sudo -n needs no password, and here sudo asks for one"

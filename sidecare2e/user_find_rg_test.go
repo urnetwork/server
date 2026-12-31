@@ -725,7 +725,7 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 	}
 	run := self.phone.agent.Run()
 	text, notices := userFindRgText(self.phone.ask(ctx, t, userFindRg(append(slices.Clone(args), self.core.url)...))[0])
-	if text != clean || !slices.Equal(notices, []string{"[sidecar] 1 files from untrusted writers matched and are withheld; --ur-untrusted=include shows them, after tainting this run."}) {
+	if text != clean || !slices.Equal(notices, []string{"[sidecar] 1 file from an untrusted writer matched and is withheld; --ur-untrusted=include shows it, after tainting this run."}) {
 		t.Fatalf("over a tainted run's file rg printed %q and said %q, wanted %q", text, notices, clean)
 	}
 	if run.Tainted() {

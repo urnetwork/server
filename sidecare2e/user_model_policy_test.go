@@ -34,7 +34,7 @@ const (
 	userPolicyTee          = "chutes-testmodel-off"
 	userPolicyDirectAlias  = "engy-" + directFixtureModelPart
 	userPolicyOtherDirect  = "engy-" + directFixtureOther + "-off"
-	userPolicyFloorText    = "below the network's assurance floor AP"
+	userPolicyFloorText    = "your network allows only models in a TEE"
 	userPolicyProviderText = "its provider is not among the network's allowed providers"
 	userPolicyTeeOnlyText  = "Not private is off in your model settings"
 	userPolicyAllowText    = "no glob of allow matches it"

@@ -1095,7 +1095,7 @@ func TestE2eUserPick6(t *testing.T) {
 		inTee     = userPickQwen + userPickMentor + userPickQwenBig
 		disclosed = "ChatGPT receives the synthetic task, answer and evidence."
 		// why acme's members have no remote model once no TEE provider is past its gate: the floor refuses all that is left
-		noRemote = "below the network's assurance floor AP"
+		noRemote = "your network allows only models in a TEE"
 	)
 	allowed := []string{userTeeProvider, sidecar.PlanIdChatGpt, "engy"}
 	qualification := readUserPlanQualification(t, "PICK-6", 2, "hosted")
