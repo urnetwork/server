@@ -46,6 +46,8 @@ func newSignInTokenTest(t testing.TB) *signInTokenTest {
 		session.Testing_SetSsoJwkKeys([]any{&key.PublicKey}),
 		session.Testing_SetSsoClientIds([]string{"synthetic-client"}),
 		session.Testing_SetXSignInClient(&session.XSignInClient{ClientId: "synthetic-x-client", ClientSecret: "synthetic-x-secret"}),
+		// a sign-in is counted by the session it starts
+		session.Testing_SetSessionCreationEnabled(true),
 	} {
 		t.Cleanup(pop)
 	}
@@ -102,10 +104,11 @@ func (self *signInTokenTest) token(provider AuthType, person string) string {
 	return self.mint(provider, person, server.NewId().String())
 }
 
-// each request from its own address, under the per-address attempt limit
+// Each request from a caller network of its own, under the limit of attempts,
+// which counts an IPv4 /29 as one caller (server.ClientIpHashForAddr).
 func (self *signInTokenTest) clientSession(request signInTokenTestRequest) *session.ClientSession {
 	self.address += 1
-	clientSession := session.NewLocalClientSession(self.ctx, fmt.Sprintf("198.18.%d.%d:40200", self.address/250, 1+self.address%250), nil)
+	clientSession := session.NewLocalClientSession(self.ctx, fmt.Sprintf("198.%d.%d.1:40200", 18+self.address/256, self.address%256), nil)
 	if request.key != "" {
 		clientSession.Header["X-Ur-Idempotency-Key"] = []string{request.key}
 	}
@@ -198,8 +201,10 @@ func (self *signInTokenTest) requireNoAccount(what string, result *AuthLoginResu
 	}
 }
 
+// the network's sessions, which the session store holds
 func (self *signInTokenTest) sessions(networkId server.Id) int {
-	return countRows(self.ctx, `SELECT COUNT(*) FROM network_session WHERE network_id = $1`, networkId)
+	self.t.Helper()
+	return int(liveSessionCount(self.t, self.ctx, networkId))
 }
 
 func signInTokenTestProviders() []AuthType {
@@ -329,7 +334,7 @@ func TestSignInTokenSignUpWithSecretDb(t *testing.T) {
 			result, err := self.login(provider, token, own)
 			self.requireNoAccount(provider+" sign-in before the account", result, err)
 
-			for _, stranger := range []signInTokenTestRequest{{}, {secret: "synthetic-stranger-secret"}} {
+			for i, stranger := range []signInTokenTestRequest{{}, {secret: "synthetic-stranger-secret"}} {
 				created, err := self.create(provider, token, signInTokenTestName(), stranger)
 				if err != nil || created.Network != nil || created.Error == nil || created.Error.Code != SignInErrorCodeExpired ||
 					created.Error.Error() != "401 "+signInAgainMessage(provider) {
@@ -337,7 +342,8 @@ func TestSignInTokenSignUpWithSecretDb(t *testing.T) {
 				}
 				result, err := self.login(provider, token, stranger)
 				self.requireSignInAgain(provider+" stranger before the account", provider, result, err)
-				_, _, strangerSession := authParityAccount(t, self.ctx, "stranger")
+				// a label for each: the ids that end the names begin alike for a minute
+				_, _, strangerSession := authParityAccount(t, self.ctx, fmt.Sprintf("stranger%d%s", i, provider))
 				if added := self.add(strangerSession, provider, token, stranger); added.Error == nil || added.Error.Code != SignInErrorCodeExpired || added.Error.Message != signInAgainMessage(provider) {
 					t.Fatalf("%s: a stranger added the sign-in: %+v", provider, added.Error)
 				}

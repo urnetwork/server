@@ -46,6 +46,7 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"connect_front_dns_refused_total", "connect", "family", "hour"},
 			{"monitor_dns_propagation_total", "monitor", "result", "hour"},
 			{"monitor_tlsedge_warm_setup_overhead_seconds", "monitor", "", "share"},
+			{"sign_in_token_uses_total", "api", "provider result", "hour"},
 			{"sidecar_switches_revision", "", "service", "lowest"},
 		}},
 		{"abuse", []sidecarDashboardSignal{
