@@ -59,6 +59,9 @@ func openUserTool4(ctx context.Context, t testing.TB, world *userToolWorld) *use
 			t.Fatal(err)
 		}
 	}
+	// a sign-in's token is sealed to each of Dana's devices whose key gkm serves at that moment: the desk's own, so that it
+	// holds what she connects on her phone, and seals it to the devices she adds (shareSealed)
+	awaitPassiveVaultT3(t, ctx, "gkm to take the desk's ReaderKey", func(context.Context) (bool, error) { return world.desk.device.HoldsReaderKey(), nil })
 	return services
 }
 
