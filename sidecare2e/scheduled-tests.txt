@@ -67,6 +67,7 @@ full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_te
 
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
 full stack - sidecare2e TestE2eSitePageHarnessCarrier
+full stack - sidecare2e TestPairedProgramIsOfTheSourceBesideIt
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
 # Not scheduled: TestUserModelEngineFixture, for it is the model engine that a test starts as a process of its own.
 # Not scheduled: TestUserSpamModelFixture, for it is the model engine that a test starts as a process of its own.
