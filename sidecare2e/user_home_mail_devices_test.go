@@ -364,9 +364,10 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			return nil
 		})
 
-		// he unpairs the closed tablet while mail waits to wake it. The phone's push shows that wait is over
+		// he unpairs the closed tablet while mail waits to wake it. The phone's push shows that wait is over. The wait may
+		// end while he unpairs: a push's version is the laptop's clock as it asked for the push
 		phone.Stop(ctx, t)
-		phonesBefore, tabletsBefore := len(userHome9Pushes(phonePush, vendor)), len(userHome9Pushes(tabletPush, vendor))
+		phonesBefore := len(userHome9Pushes(phonePush, vendor))
 		if phonesBefore != 2 {
 			t.Errorf("the phone was pushed %d times, want twice: its app read the other letters live", phonesBefore)
 		}
@@ -377,11 +378,14 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		userVariantResult(ctx, t, "unpair the tablet", func(callback sdk.SidecarResultCallback) {
 			laptop.app.Storage().Pairings().Unpair(peerId, callback)
 		})
+		unpaired := time.Now()
 		last := home.shopWrites(t, "the last letter", home.Address)
 		home.shopDelivers(t, last)
 		pushes(phonePush, phonesBefore+1)
-		if made := len(userHome9Pushes(tabletPush, vendor)); made != tabletsBefore {
-			t.Errorf("the unpaired tablet was pushed %d times after", made-tabletsBefore)
+		for _, push := range userHome9Pushes(tabletPush, vendor) {
+			if asked := time.UnixMicro(int64(push.Payload.Version / 1000)); asked.After(unpaired) {
+				t.Errorf("the unpaired tablet was pushed after: the laptop asked for it %s after he unpaired it", asked.Sub(unpaired))
+			}
 		}
 		phone.Start(ctx, t)
 		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
