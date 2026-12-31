@@ -1,10 +1,11 @@
-// SITE-7's visitor: opens ur.io/cli, reads it, copies the install box, follows every link of its boxes, opens it once more
-// in each locale, and prints what it saw as one line of json, which the test judges.
+// SITE-7's visitor: opens ur.io/cli, reads it, copies the install box, follows every link of the page and of the docs' index
+// for the CLI, opens the page once more in each locale, and prints what it saw as one line of json, which the test judges.
 //
 //   node visit.mjs node     <host:port of the site>                                         the pages with no browser
 //   node visit.mjs headless <host:port of the site> <playwright/index.mjs> <the browser>    in a browser
 //
-// Stdin holds {"page": path, "locales": [tags]}.
+// Stdin holds {"page", "docs", "agents", "sitemap": paths, "locales": [tags]}: agents is the page's markdown twin, and docs
+// what the paths of the CLI's docs start with.
 import http from "node:http";
 import { readFileSync } from "node:fs";
 
@@ -41,10 +42,10 @@ function parsed(html) {
   }
   return root;
 }
-// runs in a browser's page: the same tree, without what it does not show
+// runs in a browser's page: the same tree, without what its body does not show
 function drawn() {
   // a box of no size of its own (display: contents) counts as not visible, and shows what is in it
-  const shows = (node) => node.localName === "head" || node.checkVisibility() || getComputedStyle(node).display === "contents";
+  const shows = (node) => node.closest("head") || node.checkVisibility() || getComputedStyle(node).display === "contents";
   const tree = (node) => ({
     tag: node.localName,
     attrs: Object.fromEntries(Array.from(node.attributes, ({ name, value }) => [name, value])),
@@ -66,32 +67,26 @@ const words = (node) => node === undefined ? "" : (function read(at) {
       INLINE.has(kid.tag) ? read(kid) : ` ${read(kid)} `).join("");
 })(node).replace(/\s+/g, " ").trim();
 const links = (node) => tagged(node, "a").filter(({ attrs }) => attrs.href !== undefined).map((at) => ({ href: at.attrs.href, text: words(at) }));
-// a part of the page by its heading, with nothing in it where the page has no such part
-const under = (page, heading) => all(page, ({ tag, attrs }) => tag === "section" && attrs["aria-labelledby"] === heading)[0] ?? { tag: "", attrs: {}, kids: [] };
+// the commands of ur among lines of code, each once and without the comment after it
+const COMMAND = /^ur(?: [a-z-].*)?$/;
+const commandsOf = (lines) => [...new Set(lines.map((line) => line.replace(/\s+# .*$/, "").trim()).filter((line) => COMMAND.test(line)))];
 
 function read(page) {
   const html = tagged(page, "html")[0];
   const main = all(page, (node) => classed(node, "page-opaque") && classed(node, "cli"))[0];
-  if (!main) return { lang: html?.attrs.lang ?? "", dir: html?.attrs.dir ?? "", title: words(tagged(page, "h1")[0]), text: words(tagged(page, "body")[0]) };
-  const describes = (at) => words(at.attrs["aria-describedby"] ? byId(main, at.attrs["aria-describedby"]) : undefined);
-  // a card's sentence, beside the label over its title
-  const says = (at) => words(tagged(at, "p").find((node) => !classed(node, "cli-label")));
+  if (!main) return { lang: html?.attrs.lang ?? "", dir: html?.attrs.dir ?? "", title: words(tagged(page, "h1")[0]), text: words(tagged(page, "body")[0]), links: links(page) };
   const box = byId(main, "install-cli");
   // an island fills in after the page is read, at a time of its own
   const still = (node) => ({ ...node, kids: node.kids.flatMap((kid) => typeof kid === "string" ? [kid] : kid.tag === "astro-island" ? [] : [still(kid)]) });
   return {
     lang: html.attrs.lang, dir: html.attrs.dir, title: words(tagged(main, "h1")[0]), text: words(still(main)),
-    points: all(main, ({ attrs }) => attrs["data-cli-point"] !== undefined).map((at) => ({
-      key: at.attrs["data-cli-point"], title: words(tagged(at, "h2")[0]), text: says(at),
-      figure: at.attrs["data-cli-claim-figure"] ?? "", basis: at.attrs["data-cli-claim-basis"] ?? "", note: describes(at),
-    })),
-    works: all(under(main, "compatibility-title"), (node) => classed(node, "cli-works-row")).map((at) => ({
-      title: words(tagged(at, "h3")[0]), text: words(at), names: tagged(at, "li").map((name) => ({ text: words(name), note: describes(name) })),
-    })),
-    boxes: tagged(under(main, "tools-title"), "article").map((at) => ({ label: words(tagged(at, "h4")[0]), text: says(at), links: links(at) })),
-    topics: links(under(main, "docs-title")),
+    // what no locale translates is a command, a name or a file
+    commands: commandsOf(all(main, ({ tag, attrs }) => tag === "code" || attrs.translate === "no").flatMap((at) => textOf(at).split("\n"))),
+    links: links(main),
+    anchors: all(main, ({ attrs }) => attrs.id !== undefined).map(({ attrs }) => attrs.id),
+    robots: tagged(page, "meta").filter(({ attrs }) => attrs.name === "robots").map(({ attrs }) => attrs.content).join(" "),
     notice: all(main, ({ attrs }) => attrs["data-cli-release-notice"] !== undefined).map(words).join(" "),
-    install: { text: words(box), commands: tagged(box, "code").map(textOf), links: links(box), copied: "", said: "" },
+    install: { commands: tagged(box, "code").map(textOf), copied: "", said: "" },
     honesty: all(main, ({ attrs }) => attrs["data-honesty-line"] !== undefined).map(words).join(" "),
   };
 }
@@ -179,15 +174,30 @@ const visitWithBrowser = async () => {
 const visitor = await (mode === "headless" ? visitWithBrowser() : visitWithNode());
 try {
   const page = await visitor.open(asked.page);
+  const text = async (path) => {
+    const { status, body } = await fetched(path, {});
+    return { status, path, text: body.toString("utf8") };
+  };
   const followed = {};
-  if (page.boxes) {
-    // the install script is what the box's command fetches, no page to read
-    const guides = [...page.boxes.flatMap((box) => box.links), ...page.install.links, ...page.topics].filter(({ href }) => href.startsWith("/docs/"));
-    for (const { href } of guides) followed[href] ??= await visitor.follow(href);
+  const guides = {};
+  for (const { href } of page.links ?? []) {
+    // a link of the picture goes to a part of the same page
+    followed[href] ??= href.startsWith("#") ? { status: page.anchors.includes(href.slice(1)) ? 200 : 404, path: href } : await visitor.follow(href);
+    // the docs' index leads to a guide or a command's page, each asked for once
+    for (const { href: guide } of followed[href].links ?? []) {
+      if (guides[guide] || !guide.startsWith(asked.docs)) continue;
+      const { status, path, text: html } = await text(guide);
+      guides[guide] = { status, path, ...read(parsed(html)), links: undefined };
+    }
+    delete followed[href].links;
   }
+  const agents = await text(asked.agents);
+  // code in Markdown: a block between fences, or a few words between backticks
+  agents.commands = commandsOf([...agents.text.matchAll(/```\w*\n([\s\S]*?)```|`([^`\n]+)`/g)].flatMap(([, block, code]) => (block ?? code).split("\n")));
+  const listed = (await text(asked.sitemap)).text;
   const locales = {};
   for (const locale of asked.locales) locales[locale] = await visitor.open(asked.page, locale);
-  console.log(JSON.stringify({ page, followed, locales }));
+  console.log(JSON.stringify({ page, followed, guides, agents, sitemap: listed, locales }));
 } finally {
   await visitor.close();
 }

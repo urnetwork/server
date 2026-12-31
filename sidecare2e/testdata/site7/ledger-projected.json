@@ -2,9 +2,9 @@
   "switches": {
     "valueProjected": true,
     "installSetup": true,
-    "zeroWaits": true,
-    "noWorkLeftBehind": true,
-    "secretsStaySecret": true,
+    "zeroWaits": false,
+    "noWorkLeftBehind": false,
+    "secretsStaySecret": false,
     "outsideMail": false,
     "guidesPublished": true,
     "harnessPrompt": false,
