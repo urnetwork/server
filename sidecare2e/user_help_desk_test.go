@@ -44,6 +44,8 @@ const (
 	help1WakeMaxCount = 2
 	// How long what crosses the network may take: past the support client's own interval, which reads where a wake is lost.
 	help1Timeout = 45 * time.Second
+	// How many of a computer's newest log lines a failed case looks through for support's.
+	help1LogLineCount = 20000
 )
 
 // What nothing sidecar sends by itself may hold, each planted in the laptop's support log and in what the agents are told.
@@ -122,6 +124,7 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 	settings.StepTimeout = args.StepTimeout
 	withSafeDesk(t, &safeDeskArgs{
 		Case: "HELP-1", Privacy: safeCloseWatched, Name: args.Name, Settings: settings, Port: 443,
+		World:    func(settings *WorldSettings) { settings.DumpLogLineCount = help1LogLineCount },
 		Manifest: func(manifest *sidecar.InferManifest) { manifest.Support = true },
 		Policy:   func(policy *sidecar.ComputePolicy) { help1Policy(t, policy, help1Host, 1, help1Provider) },
 		Opened: func(ctx context.Context, t testing.TB, world *World) {
@@ -149,6 +152,7 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 		},
 	}, func(t testing.TB, ctx context.Context, opened *safeDesk) {
 		desk.safeDesk = opened
+		defer desk.showSupportLines(t)
 		if desk.service != nil {
 			defer desk.service.close()
 		}
@@ -162,6 +166,22 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 		desk.phone.app.SetDisclosureLocale("en")
 		run(t, ctx, desk)
 	})
+}
+
+// Prints what each computer of a failed case logged of support: an agent is told only that support is unavailable, and
+// the device's log says why.
+func (self *help1Desk) showSupportLines(t testing.TB) {
+	t.Helper()
+	if !t.Failed() {
+		return
+	}
+	for _, device := range []*sidecart3.T3Device{self.laptop, self.spare} {
+		for _, line := range self.world.SidecarLogLines(device.Name) {
+			if strings.Contains(line, "support") {
+				t.Logf("%s: %s", device.Name, line)
+			}
+		}
+	}
 }
 
 // The support log of the network's index'th computer.
@@ -974,7 +994,7 @@ func (self *help1Desk) checkTerminal(ctx context.Context, t testing.TB, entry st
 	}
 }
 
-// The client_ref ur names for the message it queued.
+// The client_ref ur names for the message it queued, in the 32 digits that the workspace has it in.
 func help1RefOf(t testing.TB, shown string) string {
 	t.Helper()
 	_, rest, found := strings.Cut(shown, "(client_ref ")
@@ -982,5 +1002,5 @@ func help1RefOf(t testing.TB, shown string) string {
 	if !found || !closed || ref == "" {
 		t.Fatalf("ur queued no message: %q", shown)
 	}
-	return ref
+	return help1ClientRef(t, ref)
 }

@@ -1014,7 +1014,7 @@ func (self *userFlPhone) runInSession(t testing.TB, ctx context.Context, session
 	card := self.followInSession(t, ctx, session, run, task)
 	select {
 	case ended := <-terminal:
-		if ended.err != nil || !strings.Contains(ended.output, "run "+run) || !strings.Contains(ended.output, "finished") {
+		if ended.err != nil || !saysUserFlId(ended.output, "run ", run) || !strings.Contains(ended.output, "finished") {
 			t.Fatalf("ur run did not follow its task to the end: %v\n%s", ended.err, ended.output)
 		}
 	case <-ctx.Done():

@@ -178,6 +178,14 @@ func (self *upd5Computer) refuseChanged(ctx context.Context, t testing.TB, on *u
 	self.Installed(ctx, t, on, updRelease2)
 }
 
+// kind with its article, as ur names a package.
+func updPackageKind(kind string) string {
+	if kind == "rpm" {
+		return "an rpm"
+	}
+	return "a " + kind
+}
+
 // Lets time pass on a computer until check has its answer, waking what waits there at each look.
 func updPass(ctx context.Context, t testing.TB, on *userOffComputer, passes time.Duration, check func() error) {
 	t.Helper()
@@ -240,7 +248,7 @@ func TestE2eUserUpd5(t *testing.T) {
 			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 			tb.Logf("%s: ur update:\n%s", on.Name, screen)
 			preview := updPreviewOf(tb, screen, updRelease2, updRelease3)
-			updSays(tb, on.Name+"'s preview", preview.Text, "a "+test.kind+" package (ur)", "signed by both release keys", name, "    sudo "+test.command+copied+"\n")
+			updSays(tb, on.Name+"'s preview", preview.Text, updPackageKind(test.kind)+" package (ur)", "signed by both release keys", name, "    sudo "+test.command+copied+"\n")
 			updSays(tb, on.Name+"'s end", screen, "ur is "+updRelease3+" now, through "+test.kind+".")
 			userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now, through "+test.kind+".")
 			if ran := on.RootSteps()[steps:]; !slices.Equal(ran, want) || !slices.Equal(preview.Steps, want) {
@@ -261,7 +269,7 @@ func TestE2eUserUpd5(t *testing.T) {
 			// the way back is named, and nothing changes
 			before, steps := releaseKitInstalled(t, on.FakeReleaseComputer), len(on.RootSteps())
 			back := on.At(ctx, tb, 0, []string{"ur", "update", "--rollback"})
-			updSays(tb, on.Name+"'s rollback", back, "ur update --rollback is for script installs. This ur came as a "+test.kind+" package: install the previous release's package",
+			updSays(tb, on.Name+"'s rollback", back, "ur update --rollback is for script installs. This ur came as "+updPackageKind(test.kind)+" package: install the previous release's package",
 				"through its manager: sudo "+strings.TrimSpace(test.command)+" ", "<previous>")
 			updSaysNot(tb, on.Name+"'s rollback", back, userOffNoQuestion)
 			if changes, ran := userOffChanges(before, releaseKitInstalled(t, on.FakeReleaseComputer)), on.RootSteps()[steps:]; len(changes) != 0 || len(ran) != 0 {

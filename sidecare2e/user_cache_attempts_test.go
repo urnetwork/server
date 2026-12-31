@@ -821,9 +821,21 @@ func (self *cache13Case) checkSlowInstance(ctx context.Context, name string, bou
 	if limit := deadline.Sub(first.at); len(started) != 1 || bound < limit || limit < bound-cache13Slack {
 		t.Fatalf("%d children wait, until %s after the first call, want one until %s", len(started), limit, bound)
 	}
+	// the app is told of the wait just before the wait sets its timer
+	for {
+		held, set := self.clock.between(deadline, deadline)
+		if 0 < len(held) {
+			break
+		}
+		select {
+		case <-set:
+		case <-ctx.Done():
+			t.Fatalf("the waiting child set no timer for its bound: %v", ctx.Err())
+		}
+	}
 	self.clock.AdvanceTo(deadline.Add(-time.Second))
 	if held, _ := self.clock.between(deadline, deadline); len(held) != 1 || len(self.model.of(cache13Child, from)) != 1 {
-		t.Fatalf("a second before its bound the child waits on %d timers with %d calls sent", len(held), len(self.model.of(cache13Child, from)))
+		t.Fatalf("%s before its bound the child waits on %d timers with %d calls sent", deadline.Sub(self.clock.Now()), len(held), len(self.model.of(cache13Child, from)))
 	}
 	self.clock.AdvanceTo(deadline)
 	second := self.model.await(ctx, cache13Child, from, 2)[1]

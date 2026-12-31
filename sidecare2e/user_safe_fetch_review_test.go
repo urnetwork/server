@@ -161,7 +161,7 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 			Kind: kind, Action: request.Action.Action, Tainted: request.Request.GetTainted(),
 			RunId: runId, MemberId: laptop.MemberId, Payload: url, Destination: destination,
 		}
-		// This laptop holds no verified compute policy, so by its own reading nobody acknowledged approvals:auto at its
+		// This laptop holds no verified compute policy yet, so by its own reading nobody acknowledged approvals:auto at its
 		// current version, and the request is the person's to decide (DESIGN-COMPUTE 27.9).
 		if own := sidecar.SafetyAutoOk(ctx, question, component.AutoSources()); own.Verdict == sidecar.SafetyVerdictAllow ||
 			own.Reason != sidecar.SafetyReasonNotAcknowledged || own.AutoMode {

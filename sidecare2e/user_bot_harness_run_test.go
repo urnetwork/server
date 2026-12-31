@@ -413,7 +413,9 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 		waiting.Session != userFlClaudeSession {
 		t.Errorf("the waiting task's card reads %+v", waiting)
 	}
-	desk.command(t, ctx, nil, []string{run, userBot6SameFolder, "place 1"}, "show", run)
+	if shown := desk.command(t, ctx, nil, []string{userBot6SameFolder, "place 1"}, "show", run); !namesUserFlId(shown, run) {
+		t.Errorf("ur run show names another run than %s:\n%s", run, shown)
+	}
 	at(userBot6WhileQueued)
 	desk.hand(t, ctx, claude, run, fix)
 	for _, thread := range userFlThreads(t, ctx, phone.device) {
@@ -474,7 +476,7 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 		t.Errorf("the running task's card reads %+v", card)
 	}
 
-	desk.command(t, ctx, []userFlAnswer{{question: "Send follow_up to run " + run, reply: "y"}}, nil, "steer", "--follow-up", run, steer)
+	desk.command(t, ctx, []userFlAnswer{{question: "Send follow_up to run ", id: run, reply: "y"}}, nil, "steer", "--follow-up", run, steer)
 	if handed := claude.finish(t); handed != steer {
 		t.Errorf("the session's next turn is not Dana's steer: %q", handed)
 	}
@@ -524,7 +526,7 @@ func userBot6Pick(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	claude.prompt(t, userBot6Text)
 	waiting := desk.send(t, ctx, userFlClaudeSession, "rename the test")
 	desk.awaitState(t, ctx, waiting, "queued")
-	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run " + waiting, reply: "y"}}, nil, "stop", waiting)
+	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run ", id: waiting, reply: "y"}}, nil, "stop", waiting)
 	if card := desk.awaitState(t, ctx, waiting, "stopped"); card.Stopped != "withdrawn" || card.Result != "" {
 		t.Errorf("the withdrawn task's card reads %+v", card)
 	}

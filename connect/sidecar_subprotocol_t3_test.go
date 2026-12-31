@@ -262,6 +262,7 @@ func TestSidecarPushFromARealResidentKeptByTheDispatcher(t *testing.T) {
 		clientId, clientJwt := env.authClient(&model.AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test"})
 		clientSettings := newPeerDiscoveryClientSettings()
 		sidecar.ApplySidecarClientSettings(clientSettings)
+		readTestT3PeerKeys(clientSettings)
 		client := connectlib.NewClient(
 			ctx,
 			connectlib.Id(clientId),

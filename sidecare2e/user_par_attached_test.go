@@ -166,7 +166,7 @@ func (self *userPar12Session) take(ctx context.Context, t testing.TB, run, task 
 	if err != nil || delivery == nil {
 		t.Fatalf("the idle %s session took no run: %v", self.relay.Binary, err)
 	}
-	if delivery.Thread.String() != run || !strings.HasSuffix(delivery.Text, task) || delivery.NewSession {
+	if !sidecar.ToolIdSame(delivery.Thread.String(), run) || !strings.HasSuffix(delivery.Text, task) || delivery.NewSession {
 		t.Fatalf("the idle session took %+v, want %s %q", delivery, run, task)
 	}
 	self.show(ctx, t, false)
@@ -336,12 +336,15 @@ func (self *userPar12Command) await(ctx context.Context, t testing.TB, text stri
 	}
 }
 
-// The run `ur run` names.
+// The run `ur run` names, in the 32 digits that its card has.
 func (self *userPar12Command) run(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	for line := range strings.Lines(self.await(ctx, t, "\nrun ")) {
 		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "run "); ok {
-			return id
+			if _, err := sidecar.ParseId(id); err != nil {
+				t.Fatalf("ur run names its run %q: %v", id, err)
+			}
+			return sidecar.ToolIdDigits(id)
 		}
 	}
 	t.Fatal("ur run named no run")

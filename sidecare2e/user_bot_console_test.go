@@ -145,11 +145,11 @@ func (self *userBot13Sam) serve(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Types ur, and answers the screen once its prompt reads as prompt names.
+// Types ur harness, and answers the screen once its prompt reads as prompt names.
 func (self *userBot13Sam) open(ctx context.Context, t testing.TB, prompt string) *userPar12Screen {
 	t.Helper()
 	cli := self.desk.laptop.cli
-	self.console = startUserPar12Console(t, cli.command(ctx, cli.executable), "ur")
+	self.console = startUserPar12Console(t, cli.command(ctx, cli.executable, "harness"), "ur harness")
 	return self.console.await(ctx, t, "Sam's session", func(screen *userPar12Screen) bool {
 		return screen.prompt() == "> "+prompt && screen.holds("[Session]")
 	})
@@ -597,11 +597,11 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	console.leave(ctx, t)
 }
 
-// Also. The same ur on a pipe speaks MCP, with --plain it writes lines, and --help says how it is used.
+// Also. ur mcp on a pipe speaks MCP, ur harness --plain writes lines, and ur by itself says how it is used, as --help does.
 func (self *userBot13Sam) testOtherWays(ctx context.Context, t testing.TB) {
 	t.Helper()
 	cli := self.desk.laptop.cli
-	piped := cli.command(ctx, cli.executable)
+	piped := cli.command(ctx, cli.executable, "mcp")
 	requests, err := piped.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -611,13 +611,13 @@ func (self *userBot13Sam) testOtherWays(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	if err := piped.Start(); err != nil {
-		t.Fatalf("run ur on a pipe: %v", err)
+		t.Fatalf("run ur mcp on a pipe: %v", err)
 	}
 	initialize := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "pipe", "version": "1"},
 	}}
 	if _, err := requests.Write(append(userProgramJson(t, initialize), '\n')); err != nil {
-		t.Fatalf("write to ur on a pipe: %v", err)
+		t.Fatalf("write to ur mcp on a pipe: %v", err)
 	}
 	line, readErr := bufio.NewReader(replies).ReadBytes('\n')
 	requests.Close()
@@ -631,21 +631,23 @@ func (self *userBot13Sam) testOtherWays(ctx context.Context, t testing.TB) {
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(line, &reply); err != nil || reply.Result.ServerInfo.Name != "ur" {
-		t.Fatalf("ur on a pipe answered %q: %v, %v", line, readErr, err)
+		t.Fatalf("ur mcp on a pipe answered %q: %v, %v", line, readErr, err)
 	}
 
 	self.desk.laptop.harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	plain := startUserPar12Console(t, cli.command(ctx, cli.executable, "--plain"), "ur --plain")
+	plain := startUserPar12Console(t, cli.command(ctx, cli.executable, "harness", "--plain"), "ur harness --plain")
 	plain.awaitFrame(ctx, t, "the line renderer's first line", func(*userPar12Screen) bool {
 		return strings.Contains(plain.painted(), "Type to prompt; /help lists the commands.")
 	})
 	plain.leave(ctx, t)
 	if output := plain.painted(); strings.Contains(output, userPar12Clear) || strings.Contains(output, "[Session]") {
-		t.Fatalf("ur --plain took over the screen: %q", output)
+		t.Fatalf("ur harness --plain took over the screen: %q", output)
 	}
-	help, err := cli.command(ctx, cli.executable, "--help").CombinedOutput()
-	if err != nil || !strings.Contains(string(help), "Usage: ur") {
-		t.Fatalf("ur --help answered %v and %q", err, help)
+	for _, arguments := range [][]string{nil, {"--help"}} {
+		help, err := cli.command(ctx, cli.executable, arguments...).CombinedOutput()
+		if err != nil || !strings.Contains(string(help), "ur harness") || !strings.Contains(string(help), "ur bash") {
+			t.Fatalf("ur %v answered %v and %q", arguments, err, help)
+		}
 	}
 }
 

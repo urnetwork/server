@@ -466,12 +466,17 @@ func (self *controlPlaneQuota) sidecarClients() {
 
 // Whether err refuses an enrollment by concurrent_clients at limit, the devices it found connected being the limit: full.
 func controlPlaneClientsRefusedFull(err error, limit int64) bool {
+	return controlPlaneClientsRefused(err, limit, limit)
+}
+
+// Whether err refuses an enrollment by concurrent_clients at limit, with used devices connected.
+func controlPlaneClientsRefused(err error, limit int64, used int64) bool {
 	var apiErr *sidecar.SidecarApiError
 	if !errors.As(err, &apiErr) || apiErr.QuotaRefusal == nil {
 		return false
 	}
 	refusal := apiErr.QuotaRefusal
-	return refusal.LimitKey == sidecar.QuotaLimitKeyConcurrentClients && refusal.Limit == limit && refusal.Used == limit
+	return refusal.LimitKey == sidecar.QuotaLimitKeyConcurrentClients && refusal.Limit == limit && refusal.Used == used
 }
 
 // The bare sidecars the concurrent_clients part enrolls, each from an auth key a person's credential makes, as a device

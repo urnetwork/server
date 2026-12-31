@@ -84,7 +84,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		// Ben asks whether contractors reach build1's port 22, on his own terminal, over the rules in force.
 		allowed := narrow.ask(ctx, t, true, narrow.portCheck(userTeam4ShellPort))
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl test", allowed)
-		narrow.closing.Screens().Says("ben's laptop", "ur acl test", "1 tests, 1 checks passed")
+		narrow.closing.Screens().Says("ben's laptop", "ur acl test", "1 test, 1 check passed")
 		for _, name := range []string{userTeam4ShellSocket, userTeam4NotesSocket} {
 			narrow.ask(ctx, t, true, "sock:"+name+"#dial")
 		}

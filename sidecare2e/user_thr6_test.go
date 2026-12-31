@@ -233,14 +233,12 @@ func (self *thr6Session) report(ctx context.Context, event string, fields map[st
 	return answer.Stdout
 }
 
-// Starts the session, or opens an earlier one again, and answers the context its model gets from the hook, "" for none.
+// Starts the session, or opens an earlier one again. Its model gets the text on ur from the hook, as every session does
+// (DESIGN-COMPUTE 60.7a), and then its folder's threads, which this answers, "" for none.
 func (self *thr6Session) begin(ctx context.Context, source string) string {
 	self.t.Helper()
 	const event = "SessionStart"
 	printed := self.report(ctx, event, map[string]any{"source": source, "model": "recorded-model"})
-	if printed == "" {
-		return ""
-	}
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
@@ -250,7 +248,11 @@ func (self *thr6Session) begin(ctx context.Context, source string) string {
 	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event || answer.Output.Context == "" {
 		self.t.Fatalf("%s's %s hook printed %q: %v", self.adapter, event, printed, err)
 	}
-	return answer.Output.Context
+	threads, standing := strings.CutPrefix(answer.Output.Context, sidecar.SkillStandingText())
+	if !standing {
+		self.t.Fatalf("%s's session starts without the text on ur:\n%s", self.adapter, answer.Output.Context)
+	}
+	return strings.TrimPrefix(threads, "\n\n")
 }
 
 // Reports an event that puts nothing before the model.

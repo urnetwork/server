@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -42,6 +43,8 @@ const (
 	prog3StepTime     = 150 * time.Second
 	prog3TimeLeft     = 30 * time.Minute
 	prog3TimeLeftWord = "about 30 min left"
+	// The characters that a plan keeps of a step's title.
+	prog3TitleMax = 120
 )
 
 // The migration's steps as its agent first plans them. The third holds the repos.
@@ -327,9 +330,11 @@ func (self *prog3Migration) script(t testing.TB) {
 		{Id: "migration-half", Name: sidecar.AgentToolWorkItems, Arguments: self.items(t, 0, prog3RepoCount/2, true)}}}
 	turns[prog3TurnLimits] = &dueCapacityTurn{calls: self.overLimits(t)}
 	turns[prog3TurnRest] = listed(prog3RepoCount/2, prog3RepoCount, true)
-	for i := range 8 {
+	for i := range 7 {
 		self.add(fmt.Sprintf("Look again at group %d", i+1), len(prog3Titles)+i)
 	}
+	// longer than a plan has room for, which is cut and costs the agent no turn
+	self.add("Look again at group 8"+strings.Repeat(" and its builds", 10), len(prog3Titles)+7)
 	self.plan.state("done", prog3RepoStep)
 	self.plan.state("doing", "step-04")
 	turns[prog3TurnGrown] = planned()
@@ -343,6 +348,7 @@ func (self *prog3Migration) script(t testing.TB) {
 // What a report may not hold, each call over one limit alone, and what the agent is told. A text too long for its room is
 // no such call: the tool cuts it and takes the report (CO-249).
 var prog3Refusals = []struct{ id, reason string }{
+	{"over-id", `"steps" item member "id" must have at most 120 characters`},
 	{"over-steps", `"steps" must have at most 100 items`},
 	{"over-items", `"items" must have at most 500 items`},
 	{"over-total", `"total" must be at most 10000`},
@@ -352,19 +358,26 @@ var prog3Refusals = []struct{ id, reason string }{
 // A call past each limit the tools hold a plan to, in the order of prog3Refusals.
 func (self *prog3Migration) overLimits(t testing.TB) []*computetest.ScriptedToolCall {
 	t.Helper()
+	step := func(id string) map[string]any {
+		return map[string]any{"id": id, "title": "over", "state": "todo"}
+	}
+	plan := func(steps ...map[string]any) map[string]any {
+		return map[string]any{"goal": self.plan.Goal, "steps": steps}
+	}
 	many, items := []map[string]any{}, []map[string]any{}
 	for i := range 101 {
-		many = append(many, map[string]any{"id": fmt.Sprintf("step-%03d", i), "title": "over", "state": "todo"})
+		many = append(many, step(fmt.Sprintf("step-%03d", i)))
 	}
 	for i := range 501 {
 		items = append(items, map[string]any{"id": fmt.Sprintf("repo-%03d", i), "name": "over", "state": "todo"})
 	}
 	bare := map[string]any{"percentage": 60}
 	return []*computetest.ScriptedToolCall{
-		dueCall(t, prog3Refusals[0].id, sidecar.AgentToolWorkPlan, map[string]any{"goal": self.plan.Goal, "steps": many}),
-		dueCall(t, prog3Refusals[1].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "items": items}),
-		dueCall(t, prog3Refusals[2].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "total": 10_001, "items": items[:1]}),
-		dueCall(t, prog3Refusals[3].id, sidecar.AgentToolWorkPlan, bare),
+		dueCall(t, prog3Refusals[0].id, sidecar.AgentToolWorkPlan, plan(step(strings.Repeat("a", 121)))),
+		dueCall(t, prog3Refusals[1].id, sidecar.AgentToolWorkPlan, plan(many...)),
+		dueCall(t, prog3Refusals[2].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "items": items}),
+		dueCall(t, prog3Refusals[3].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "total": 10_001, "items": items[:1]}),
+		dueCall(t, prog3Refusals[4].id, sidecar.AgentToolWorkPlan, bare),
 	}
 }
 
@@ -498,6 +511,15 @@ func (self *prog3Migration) grows(ctx context.Context, t testing.TB) {
 	self.phoneLive(ctx, t, "the eight added steps", changed, func(work *sidecar.AgentWorkSnapshot) bool {
 		return work.Added == 8 && len(work.Steps) == 20
 	})
+	last := ""
+	for _, step := range prog3Page(t, world.desk.app, self.program).Work.Steps {
+		if step.Id == "step-20" {
+			last = step.Title
+		}
+	}
+	if utf8.RuneCountInString(last) > prog3TitleMax || !strings.HasPrefix(last, "Look again at group 8 and its builds") || !strings.HasSuffix(last, "…") {
+		t.Errorf("a step's title past a plan's room was kept as %q", last)
+	}
 	self.turns[prog3TurnWrite].await(ctx, t, "its write of the checklist")
 	if status := self.deskBar(ctx, t, "the longer plan", 3, 20, 0); status.Progress.Added != 8 || status.Busy != sidecar.AgentStateWorking {
 		t.Errorf("after eight more steps the app shows %+v", status)

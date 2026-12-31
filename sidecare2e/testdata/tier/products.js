@@ -44,10 +44,13 @@ window.tierPage = (() => {
       cells: all("td", row).map((cell) => flat(cell) || (one("svg", cell) ? "yes" : "")),
     }));
 
+  // Why the page has no live prices, and the way to read them again: under the cards, empty while they are there.
+  const plansOf = () => one("#free-trial-panel").parentElement;
+  const notice = () => one('[role="status"]', plansOf());
+
   // The hero, the plan cards, the comparison and the words about paying.
   const plans = () => {
-    const plansOf = one("#free-trial-panel").parentElement;
-    const cards = [...plansOf.firstElementChild.children].map((card) => ({
+    const cards = [...plansOf().firstElementChild.children].map((card) => ({
       name: flat(one("h3", card)),
       words: flat(card),
       lines: all("li", card).map(flat),
@@ -59,7 +62,7 @@ window.tierPage = (() => {
     return {
       heading: flat(one("h1")),
       cards,
-      notice: flat(one('[role="status"]', plansOf)),
+      notice: flat(notice()),
       columns: all("thead th", table).slice(1).map((th) => ({ name: flat(th.firstChild), price: flat(one("small", th)) })),
       rows: rowsOf(table),
       encryption: flat(encryption),
@@ -71,7 +74,7 @@ window.tierPage = (() => {
   };
 
   // "What credits buy", with its raw columns open or shut, and the comparison with frontier models. A page without the
-  // price list has no table of models.
+  // price list has no table of models: it is `listed` once the list is read.
   const prices = () => {
     const section = one("#what-credits-buy").closest("section");
     const models = one("[data-open]", section);
@@ -79,6 +82,7 @@ window.tierPage = (() => {
     const local = models && one("[data-local-model]", models);
     const card = one("#frontier-comparison")?.closest("section");
     return {
+      listed: !!models,
       open: models?.dataset.open === "true",
       columns: models ? all("thead th", models).map(flat) : [],
       local: local && {
@@ -297,5 +301,8 @@ window.tierPage = (() => {
     return { start, rising };
   };
 
-  return { flat, all, one, until, frames, settled, plans, prices, captions, select, beam, still, tabs, scroll };
+  // The person asks for another try where the prices couldn't be read.
+  const again = () => one("button", notice()).click();
+
+  return { flat, all, one, until, frames, settled, plans, prices, again, captions, select, beam, still, tabs, scroll };
 })();

@@ -638,7 +638,9 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	if err := gateway.Start(); err != nil {
 		return nil, fmt.Errorf("start the room's gateway: %w", err)
 	}
-	// first, while the socket still takes the harness's last hook
+	// first. The room's stop has ended the socket already, as the shipped daemon's does before its container's, so the
+	// harness's SessionEnd hook says that no daemon answers. Nothing is lost by it: the ingest's Close seals the coverage
+	// of every run that is still open
 	closes = append(closes, self.endSession)
 	if self.world.settings.Commands {
 		if err := binding.InstallCommandsForTest(container, func() {}); err != nil {

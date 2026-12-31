@@ -232,6 +232,7 @@ func (self *attach4Site) checkRedirects(t *testing.T) {
 // reads the old one refuses and installs nothing.
 func TestE2eUserAttach4(t *testing.T) {
 	run := newUserVariantRun(t, "ATTACH-4", "default")
+	seen := newCaseSeen(t, "ATTACH-4")
 	frontend := site1Input(t, "UR_SITE1_FRONTEND_ROOT")
 	requireLoopbackOnly(t, "ATTACH-4")
 	published := filepath.Join(frontend, "ur.io", "astro", "public", "app")
@@ -260,12 +261,16 @@ func TestE2eUserAttach4(t *testing.T) {
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
 	kit.cutInstall(t, run, on, release)
 	index := len(kit.Site.Requests())
-	if result, err := on.Install(t.Context(), release); err != nil {
-		t.Fatalf("install from the current paths: %v\n%+v", err, result)
+	installed, err := on.Install(t.Context(), release)
+	if err != nil {
+		t.Fatalf("install from the current paths: %v\n%+v", err, installed)
 	}
-	if words := releaseKitUr(t, on, 0, "update", "--check"); !strings.Contains(words, releaseKitFirst) {
+	words := releaseKitUr(t, on, 0, "update", "--check")
+	if !strings.Contains(words, releaseKitFirst) {
 		t.Fatalf("ur update --check says %q", words)
 	}
+	seen.Shown("computer", "install.sh", installed.Stdout+installed.Stderr)
+	seen.Shown("computer", "ur update --check", words)
 	asked, read := []string{}, []string{}
 	for _, request := range kit.Site.RequestsSince(index) {
 		if request.Host == "ur.io" {

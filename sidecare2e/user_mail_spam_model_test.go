@@ -150,11 +150,16 @@ func openUserSpamPage(ctx context.Context, t testing.TB, device *bwApp) *userSpa
 
 // The person's own sign-in, as each app has it beside its device's.
 func userSpamAccount(ctx context.Context, device *bwApp) (*sdk.Api, func()) {
+	return userAccountSession(ctx, device.home.Space, device.home.Credential)
+}
+
+// A session of the account that credential signs in to, on an api of its own: the space's api holds a device's token, and a
+// token that it is given in its place and back is a new one each time, which it renews at once.
+func userAccountSession(ctx context.Context, space *sdk.NetworkSpace, credential string) (*sdk.Api, func()) {
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
-	space := device.home.Space
 	account := sdk.NewNetworkSpaceWithUrls(ctx, space.GetApiUrl(), space.GetPlatformUrl(), strategy)
-	account.GetApi().SetByJwt(device.home.Credential)
+	account.GetApi().SetByJwt(credential)
 	return account.GetApi(), account.Close
 }
 
