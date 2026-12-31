@@ -340,9 +340,9 @@ func (self *prog3Migration) script(t testing.TB) {
 	self.turns = turns
 }
 
-// What a report may not hold, each call over one limit alone, and what the agent is told.
+// What a report may not hold, each call over one limit alone, and what the agent is told. A text too long for its room is
+// no such call: the tool cuts it and takes the report (CO-249).
 var prog3Refusals = []struct{ id, reason string }{
-	{"over-title", `"steps" item member "title" must have at most 120 characters`},
 	{"over-steps", `"steps" must have at most 100 items`},
 	{"over-items", `"items" must have at most 500 items`},
 	{"over-total", `"total" must be at most 10000`},
@@ -352,26 +352,19 @@ var prog3Refusals = []struct{ id, reason string }{
 // A call past each limit the tools hold a plan to, in the order of prog3Refusals.
 func (self *prog3Migration) overLimits(t testing.TB) []*computetest.ScriptedToolCall {
 	t.Helper()
-	step := func(i, titleLength int) map[string]any {
-		return map[string]any{"id": fmt.Sprintf("step-%03d", i), "title": strings.Repeat("a", titleLength), "state": "todo"}
-	}
-	plan := func(steps ...map[string]any) map[string]any {
-		return map[string]any{"goal": self.plan.Goal, "steps": steps}
-	}
 	many, items := []map[string]any{}, []map[string]any{}
 	for i := range 101 {
-		many = append(many, step(i, 8))
+		many = append(many, map[string]any{"id": fmt.Sprintf("step-%03d", i), "title": "over", "state": "todo"})
 	}
 	for i := range 501 {
 		items = append(items, map[string]any{"id": fmt.Sprintf("repo-%03d", i), "name": "over", "state": "todo"})
 	}
 	bare := map[string]any{"percentage": 60}
 	return []*computetest.ScriptedToolCall{
-		dueCall(t, prog3Refusals[0].id, sidecar.AgentToolWorkPlan, plan(step(1, 121))),
-		dueCall(t, prog3Refusals[1].id, sidecar.AgentToolWorkPlan, plan(many...)),
-		dueCall(t, prog3Refusals[2].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "items": items}),
-		dueCall(t, prog3Refusals[3].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "total": 10_001, "items": items[:1]}),
-		dueCall(t, prog3Refusals[4].id, sidecar.AgentToolWorkPlan, bare),
+		dueCall(t, prog3Refusals[0].id, sidecar.AgentToolWorkPlan, map[string]any{"goal": self.plan.Goal, "steps": many}),
+		dueCall(t, prog3Refusals[1].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "items": items}),
+		dueCall(t, prog3Refusals[2].id, sidecar.AgentToolWorkItems, map[string]any{"step": prog3RepoStep, "total": 10_001, "items": items[:1]}),
+		dueCall(t, prog3Refusals[3].id, sidecar.AgentToolWorkPlan, bare),
 	}
 }
 
