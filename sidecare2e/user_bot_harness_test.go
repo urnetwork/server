@@ -344,7 +344,11 @@ func (self userBotHarnessScenario) hook(ctx context.Context, t testing.TB, harne
 	}
 	cmd := harness.cli.command(ctx, argv[0], argv[1:]...)
 	cmd.Dir, cmd.Stdin = harness.project, bytes.NewReader(data)
-	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+	output, err := cmd.CombinedOutput()
+	if err == nil && event == "SessionStart" && userRecordSessionContext(output) {
+		return
+	}
+	if err != nil || len(output) != 0 {
 		t.Fatalf("%s's %s hook did not finish silently: %v (%d output bytes)", self.harness, event, err, len(output))
 	}
 }
