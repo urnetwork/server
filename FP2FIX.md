@@ -839,6 +839,70 @@ providers leave its maps:
   provider.yml, default 3, on with no config change. Zero is the kill switch; a
   change is a config release and a taskworker restart.
 
+### The country verdicts (2026-12-30)
+
+Decision, 2026-12-30, on the rule of 2026-12-23: **a provider whose pings confirm
+another country than the one it is listed in has that one as its real country and is
+listed there, or is dropped where they place it in none for certain.** Nothing else
+moves a provider: no other source is asked. One rule for every provider: how it
+reaches the internet, whose network it is of and what its address is registered as
+are not asked. A country is not offered or withheld for lack of pings: a provider
+that pings nobody stays as it is.
+
+- **Confirmed.** The pings to at least three proven extenders of two networks
+  contradicted the listed country in two derivations in a row, seven hours apart,
+  and named the same country, or none, both times. When more than 20 providers and
+  1% of the measured newly disagree in one run, theirs wait three days
+  (`taskworker/work/derive_location_country_check.go`).
+- **At most 25 a derivation.** `country_verdicts_per_round` bounds how many
+  verdicts one run makes act, those that stand the longest first. The job runs every
+  eight hours, so a mistake of the check shows on a few providers for that long.
+- **The real country** (`model/provider_real_country.go`) is a field of the
+  connection's location, `network_client_location.real_country_location_id`, set only
+  where it is another country than the one the connection is listed in. A task sets
+  and clears it every ten minutes (`taskworker/work/provider_real_country_work.go`),
+  and a provider that connects again has it from the first moment. The rollup
+  (`network_client_location_reliability`) lists the provider there alone, in no region
+  or city, and keeps its connection's country beside it. So the search, the location
+  lists, the counts and the reserve follow without a rule of their own. The ping check
+  and the points read the connection's country.
+- **Capture the flag** follows the real country: its samples
+  (`model/ctf_presence_model.go`) and its end boundary (`model/ctf_boundary_model.go`)
+  both take the country a provider is listed in. A provider whose country changes in
+  the middle of an epoch can have too few samples for either one. A dropped provider is
+  in no sample, as one that any other rule keeps out of the search.
+- **No floor for the real country.** A country whose last provider has another real
+  country leaves the list, and is back with the first provider on offer in it.
+- **Dropped** is out of every search, `force_minimum` included, and out of the
+  counts, with the reason `country`. It is no hard exclusion: a request that names the
+  provider is still answered, so who has it keeps it. Where the connection is listed
+  stays, and so do the points.
+- **What an operator sees.** The provider status says `country_unconfirmed` for a
+  dropped provider (code `location_invalid`), and in the country line of one that is
+  listed in its real country, why it is there.
+- **Never below three by drops.** The score export (`model/provider_country_verdict.go`)
+  decides anew each time which providers are dropped. A country keeps three
+  providers on offer whatever the pings say. The country reserve fills it first,
+  and only then the providers whose verdicts are the newest stay. A provider that
+  offers itself to its own network alone is not dropped.
+- **Fixed exits.** A unique exit is its address and shows the address's country, so a
+  dropped provider, and one whose real country is another one than its address's, is
+  not drawn for one. A proxy that has it keeps it, whatever its replace mode.
+- **The way back.** One derivation whose pings agree with the listed country ends
+  the verdict. So do three days without a run that finds it again, and an address
+  in another country. The checks and the pings of such a provider go on.
+- **Observability.** `urnetwork_provider_real_country_providers`,
+  `urnetwork_provider_real_country_changes_total` (`change`) and the time of the
+  task's last run; `urnetwork_client_score_country_verdicts` (`state`) for what the
+  export makes of the verdicts that name no country: dropped, held_by_floor and
+  listed_elsewhere; `urnetwork_derive_country_verdict_changes_total` (`change`) for what
+  the derivations changed; the logs say `[prc]real country:`, `[nclm]country verdicts:`
+  and `[derive]country verdicts:`.
+- **Settings.** `country_verdicts_per_round` in the `egress_index` block of
+  provider.yml, default 25, on with no config change. Zero is the kill switch: the
+  next export drops nobody, and the task's next run takes every real country back. A
+  change is a config release and a restart of the taskworker and connect.
+
 ## Metrics derived for ranking
 
 The indexer computes admission and ranking from the same eight-hour URL

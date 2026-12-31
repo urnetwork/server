@@ -30,6 +30,11 @@ type OnboardingError struct {
 	// after `Message`; older clients ignore it.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+	// when a limit on purchase starts refused a payment sheet: which one
+	// (`PurchaseLimit*`), and when to try again, on a full minute, absent when that is
+	// not known
+	Limit   string     `json:"limit,omitempty"`
+	RetryAt *time.Time `json:"retry_at,omitempty"`
 }
 
 // ----- price tier -----

@@ -156,6 +156,9 @@ type clientScoreSupply struct {
 	// (provider_country_reserve.go), which countries and fleet count with the
 	// rest, by country; a country without one is absent. Nil for none.
 	countryReserve map[string]int
+	// The verdicts of providers' pings that name no country, by state
+	// (clientScoreCountryDrops.stateCounts), every state included. Nil for none.
+	countryVerdicts map[string]int
 }
 
 // Counts the admitted providers of every country target, and of every
@@ -269,6 +272,11 @@ var (
 		"Countries with a provider on offer from the country reserve, from the same export",
 		nil, nil,
 	)
+	clientScoreCountryVerdictsDesc = prometheus.NewDesc(
+		"urnetwork_client_score_country_verdicts",
+		"Providers whose pings contradict the country they are listed in, without naming another, by what the same export makes of it: dropped, held_by_floor in a country that would have too few without them, or listed_elsewhere by now",
+		[]string{"state"}, nil,
+	)
 )
 
 // Publishes this process's latest measurement atomically, so a scrape sees
@@ -330,6 +338,7 @@ func (self *clientScoreSupplyCollector) publish(ctx context.Context, supply *cli
 			countryFloor:      maps.Clone(supply.countryFloor),
 			countryFloorFleet: maps.Clone(supply.countryFloorFleet),
 			countryReserve:    maps.Clone(supply.countryReserve),
+			countryVerdicts:   maps.Clone(supply.countryVerdicts),
 		}
 	}()
 	self.publication(ctx)
@@ -427,6 +436,7 @@ func (self *clientScoreSupplyCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- clientScoreCountryFloorProvidersFleetDesc
 	ch <- clientScoreCountryReserveProvidersDesc
 	ch <- clientScoreCountryReserveCountriesDesc
+	ch <- clientScoreCountryVerdictsDesc
 }
 
 func (self *clientScoreSupplyCollector) Collect(ch chan<- prometheus.Metric) {
@@ -464,5 +474,8 @@ func (self *clientScoreSupplyCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 	ch <- prometheus.MustNewConstMetric(clientScoreCountryReserveCountriesDesc, prometheus.GaugeValue, float64(countryReserveCountries))
+	for state, count := range supply.countryVerdicts {
+		ch <- prometheus.MustNewConstMetric(clientScoreCountryVerdictsDesc, prometheus.GaugeValue, float64(count), state)
+	}
 	ch <- prometheus.MustNewConstMetric(clientScoreSupplyMeasuredDesc, prometheus.GaugeValue, float64(supply.measuredAt.Unix()))
 }

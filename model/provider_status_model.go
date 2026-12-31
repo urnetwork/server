@@ -39,6 +39,10 @@ const (
 	ProviderStatusReasonReliabilityLow       = "reliability_low"
 	// every anti-abuse signal, never which
 	ProviderStatusReasonNotEligible = "not_eligible"
+	// the device's pings rule out the country it is listed in and name no
+	// other (provider_country_verdict.go). Apps that predate it show its
+	// reason_text.
+	ProviderStatusReasonCountryUnconfirmed = "country_unconfirmed"
 	// the URL-success rule: measured repeatedly without carrying one URL
 	ProviderStatusReasonEgressNoSuccess = "egress_no_success"
 	ProviderStatusReasonEgressUnprobed  = "egress_unprobed"
@@ -70,6 +74,7 @@ var ProviderStatusReasons = []string{
 	ProviderStatusReasonReliabilityWarmingUp,
 	ProviderStatusReasonReliabilityLow,
 	ProviderStatusReasonNotEligible,
+	ProviderStatusReasonCountryUnconfirmed,
 	ProviderStatusReasonEgressNoSuccess,
 	ProviderStatusReasonEgressLowSuccess,
 	ProviderStatusReasonEgressUnprobed,
@@ -90,6 +95,7 @@ var providerStatusReasonTexts = map[string]string{
 	ProviderStatusReasonReliabilityWarmingUp: "Building reliability. This device has been steady for the last hour; clients are offered it once its 12-hour reliability reaches the minimum, about 8 hours after a fresh start.",
 	ProviderStatusReasonReliabilityLow:       "Reliability over the last hour is below what clients need. It rises with every minute this device stays connected; disconnects lower it.",
 	ProviderStatusReasonNotEligible:          "This connection isn't eligible to provide right now.",
+	ProviderStatusReasonCountryUnconfirmed:   "Network measurements from this device don't fit the country its internet address is listed in, so clients aren't offered this device right now. This can happen with a VPN or proxy, or when the address listing is out of date. Measurements go on, and it's offered again once they fit.",
 	ProviderStatusReasonEgressNoSuccess:      "This connection isn't passing traffic: every network check in the last 8 hours failed to load a test site through it, so clients aren't offered this device. Check that its internet connection works and that no firewall, VPN or DNS filter on it blocks traffic. Checks keep running, and it's offered again shortly after one succeeds.",
 	ProviderStatusReasonEgressLowSuccess:     "Too many test sites failed to load through this connection in the last 8 hours, so clients aren't offered this device. Check that its internet connection is steady and that no firewall, VPN or DNS filter on it blocks sites. Checks keep running, and it's offered again shortly after enough of them load.",
 	ProviderStatusReasonEgressUnprobed:       "The network check hasn't run on this connection yet. Until it passes, clients are offered this device only when checked providers run out.",
@@ -119,8 +125,8 @@ const (
 	ProviderStatusCodeNotProviding = "not_providing"
 	// the device isn't connected: connect it
 	ProviderStatusCodeNotConnected = "not_connected"
-	// more than one address, or no known location: provide from one
-	// address
+	// more than one address, no known location, or one the measurements
+	// don't fit: provide from one address, in the country it is listed in
 	ProviderStatusCodeLocationInvalid = "location_invalid"
 	// the device provides only to its own network: choose Always
 	ProviderStatusCodeNetworkOnly = "network_only"
@@ -243,15 +249,16 @@ var providerStatusOutcomes = map[string]providerStatusOutcome{
 	// that succeeds) are the operator's here too; the spec's reasons are
 	// unchanged, and the operator notice asks for the app update.
 	ProviderExcludedZeroCarry: {ProviderStatusReasonEgressNoSuccess, ProviderStatusCodeEgressFailing},
-	// the anti-abuse signals: ARIN risk, the URL security quarantine and
-	// ARIN non-quality
+	// a country verdict (provider_country_verdict.go): no anti-abuse signal,
+	// since it says nothing but where the device is
+	ProviderExcludedCountry: {ProviderStatusReasonCountryUnconfirmed, ProviderStatusCodeLocationInvalid},
+	// the anti-abuse signals: ARIN risk, the URL security quarantine and ARIN
+	// non-quality
 	ProviderExcludedArinRisk:       providerStatusWithheld,
 	ProviderExcludedTls:            providerStatusWithheld,
 	ProviderExcludedArinNonQuality: providerStatusWithheld,
-	// the legacy dark verdict and country labels, which the selection no
-	// longer reports
+	// the legacy dark verdict's label, which the selection no longer reports
 	ProviderExcludedBlackhole: providerStatusWithheld,
-	ProviderExcludedCountry:   providerStatusWithheld,
 }
 
 // What a provider is told of cause. A cause the table does not enter is told
@@ -552,8 +559,8 @@ func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenc
 			arinRisk: map[server.Id]bool{}, arinNonQuality: map[server.Id]bool{},
 			reliabilityFailed: map[server.Id]bool{}, reliabilityUnchecked: map[server.Id]bool{},
 			tlsAuthenticationFailed: map[server.Id]bool{}, zeroCarry: map[server.Id]bool{},
-			countryReserve: map[server.Id]bool{},
-			countryCodes:   map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
+			countryReserve: map[server.Id]bool{}, countryDrops: map[server.Id]bool{},
+			countryCodes: map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
 			modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{},
 		}
 	}
@@ -575,6 +582,7 @@ func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenc
 		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, db, clientIds),
 		zeroCarry:               getProviderZeroCarryClientIdsIn(ctx, db, clientIds, now),
 		countryReserve:          getProviderCountryReserveClientIdsIn(ctx, db, clientIds, now),
+		countryDrops:            getProviderCountryDropsInForceIn(ctx, db, clientIds, now),
 		countryCodes:            getProviderEgressCountryCodesIn(ctx, db, clientIds),
 		modernEvidence:          getProviderModernEvidenceRecordsIn(ctx, db, clientIds),
 	}
@@ -642,6 +650,9 @@ type providerStatusFacts struct {
 	egressQuality            *bool
 	publishedCountryCode     *string
 	countryName              string
+	// the country the connection is listed in, "" unless the provider is listed
+	// in its real country instead (provider_real_country.go)
+	connectionCountryName string
 	// the families the provider's connections prove, which give its
 	// advertised capability labels (FP2-PROTOCOL.md §3.1)
 	ipv4Proven bool
@@ -695,6 +706,7 @@ func loadProviderStatusFactsIn(ctx context.Context, db providerEvidenceDb, netwo
 				network_client_location_reliability.egress_quality,
 				country_location.country_code,
 				COALESCE(country_location.location_name, ''),
+				COALESCE(connection_country_location.location_name, ''),
 				COALESCE(network_client_location_reliability.ipv4_proven, false),
 				COALESCE(network_client_location_reliability.ipv6_proven, false)
 			FROM network_client
@@ -702,6 +714,8 @@ func loadProviderStatusFactsIn(ctx context.Context, db providerEvidenceDb, netwo
 				network_client_location_reliability.client_id = network_client.client_id
 			LEFT JOIN location AS country_location ON
 				country_location.location_id = network_client_location_reliability.country_location_id
+			LEFT JOIN location AS connection_country_location ON
+				connection_country_location.location_id = network_client_location_reliability.connection_country_location_id
 			WHERE
 				network_client.client_id = ANY($1) AND
 				network_client.network_id = $2 AND
@@ -736,6 +750,7 @@ func loadProviderStatusFactsIn(ctx context.Context, db providerEvidenceDb, netwo
 					&facts.egressQuality,
 					&facts.publishedCountryCode,
 					&facts.countryName,
+					&facts.connectionCountryName,
 					&facts.ipv4Proven,
 					&facts.ipv6Proven,
 				))
@@ -924,8 +939,8 @@ func evaluateProviderStatus(
 		// pass, on too few runs for a native bucket yet
 		evaluation.cause = providerStatusCauseEgressWarmingUp
 	case decision.reason != "":
-		// no success, low success, unprobed, health, and ARIN non-quality,
-		// which the table tells as withheld
+		// no success, low success, unprobed, health, a country its pings rule
+		// out, and ARIN non-quality, which the table tells as withheld
 		evaluation.cause = decision.reason
 	case egressSettings.RankModernFirst && (decision.quality || decision.speed) && !decision.modern:
 		// in its buckets, but every lookup requires modern providers
@@ -969,7 +984,9 @@ var providerStatusOutOfPoolReasons = map[string]bool{
 	ProviderStatusReasonClientLimit:     true,
 	ProviderStatusReasonLocationInvalid: true,
 	ProviderStatusReasonNotEligible:     true,
-	ProviderStatusReasonEgressNoSuccess: true,
+	// out of every bucket like no_success
+	ProviderStatusReasonCountryUnconfirmed: true,
+	ProviderStatusReasonEgressNoSuccess:    true,
 	// out of every bucket like no_success
 	ProviderStatusReasonEgressLowSuccess: true,
 }
@@ -1192,7 +1209,9 @@ func newProviderStatus(
 			name = countryCode
 		}
 		country.Explanation = fmt.Sprintf("Clients who choose %s can be offered this device.", name)
-		if country.ObservedCountryCode != "" && country.ObservedCountryCode != countryCode {
+		if facts.connectionCountryName != "" {
+			country.Explanation = fmt.Sprintf("Clients who choose %s can be offered this device: its network measurements fit that country rather than %s, where its internet address is listed.", name, facts.connectionCountryName)
+		} else if country.ObservedCountryCode != "" && country.ObservedCountryCode != countryCode {
 			country.Explanation = fmt.Sprintf("Clients who choose %s can be offered this device. The latest network check saw this connection exit in %s.", name, country.ObservedCountryCode)
 		}
 		status.Country = country

@@ -1325,6 +1325,11 @@ var migrationCurrentSuffixHandContracts = migrationCatalogValue(func() []snMainn
 		[]snMainnetMigrationContract{providerCountryReserveMigrationContract()},
 		// the last destination catalog that loaded, versioned by its position
 		[]snMainnetMigrationContract{providerEgressCatalogMigrationContract()},
+		// the providers whose pings contradict their listed country, versioned by
+		// its position
+		[]snMainnetMigrationContract{providerCountryVerdictMigrationContract()},
+		// the real country of a provider, a table each, versioned by position
+		providerRealCountryMigrationContracts(),
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
 		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},

@@ -129,6 +129,7 @@ func RelistConnection(ctx context.Context, listing *ConnectionListing, locationI
 				city_location_id = $4,
 				region_location_id = $5,
 				country_location_id = $6,
+				real_country_location_id = CASE WHEN network_client_location.country_location_id = $6 THEN network_client_location.real_country_location_id END,
 				genesis_location_id = CASE WHEN $7 THEN network_client_location.genesis_location_id END,
 				accuracy_km = CASE WHEN $7 THEN network_client_location.accuracy_km END,
 				arin_quality_write_token = $8,

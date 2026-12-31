@@ -212,29 +212,36 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (provider_egress_catalog_schema.go): a new table that the api and the taskworker
 // that ship with it write with every new catalog, and read when theirs is missing or
 // refused; a head without it fails those statements, so it takes no allowance.
-// Then three of Sidecar's own, 1089 to 1091: the re-engagement results' outbound
+// Then the providers whose pings contradict their listed country, 1089
+// (provider_country_verdict_schema.go): a new table that the taskworker, the api and
+// connect that ship with it read with the hard exclusions; a head without it fails
+// those reads, so it takes no allowance.
+// Then the real country of a provider, 1090 and 1091 (provider_real_country_schema.go):
+// nullable columns that the api, connect and the taskworker that ship with them read and
+// write; a head without them fails those statements, so they take no allowance.
+// Then three of Sidecar's own, 1092 to 1094: the re-engagement results' outbound
 // measures and the two new Team answers (reengagement_results_schema.go), and the
 // consent to the Team's launch notice. The api and the taskworker that ship with them read and
 // write each, and a head without one fails those statements, so none takes an
 // allowance. Behind them stand Sidecar's groups, once they are linked or
 // registered (local/sidecar-migrations), and none of those takes one either.
 // Binaries require the full head. The list before the groups is pinned: whoever adds
-// migration 1092 to it updates this test, and decides there whether binaries with it
+// migration 1095 to it updates this test, and decides there whether binaries with it
 // run against a head without it. So does whoever merges a new one of main's, which
 // goes before Sidecar's three.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if version := ProviderEgressCatalogSchemaMigrationVersion(); version != 1088 {
-		t.Fatalf("main's last migration, the kept destination catalog, stands at %d, want 1088", version)
+	if version := RollupRealCountrySchemaMigrationVersion(); version != 1091 {
+		t.Fatalf("main's last migration, the rollup's real country, stands at %d, want 1091", version)
 	}
-	if version := TeamLaunchNoticeMigrationVersion(); version != 1091 {
-		t.Fatalf("the last migration before Sidecar's groups, the launch notice's consent, stands at %d, want 1091", version)
+	if version := TeamLaunchNoticeMigrationVersion(); version != 1094 {
+		t.Fatalf("the last migration before Sidecar's groups, the launch notice's consent, stands at %d, want 1094", version)
 	}
 	count, required := MigrationCount(), MinimumRuntimeMigrationVersion()
-	if !SidecarMg0Linked() && count != 1091 {
-		t.Fatalf("%d migrations without Sidecar's groups, want 1091", count)
+	if !SidecarMg0Linked() && count != 1094 {
+		t.Fatalf("%d migrations without Sidecar's groups, want 1094", count)
 	}
-	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1091+pending {
-		t.Fatalf("%d migrations, want 1091 before %d pending", count, pending)
+	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1094+pending {
+		t.Fatalf("%d migrations, want 1094 before %d pending", count, pending)
 	}
 	if required != count {
 		t.Fatalf("%d migrations require head %d, want the full head", count, required)

@@ -256,6 +256,16 @@ type EgressIndexSettings struct {
 	// config release and a taskworker restart. Non-positive is off, the kill
 	// switch. `country_reserve_providers` in the egress_index block.
 	CountryReserveProviders int
+	// The country verdicts (provider_country_verdict.go, owner decision
+	// 2026-12-30): the most providers whose country one derivation changes, moved
+	// to the country their pings place them in (provider_real_country.go) or
+	// dropped. The rest wait for the next one. The derivation, the real country's
+	// task and the score export read it, all in the taskworker, and connect for a
+	// new connection, so a change is a config release and a restart of the two.
+	// Non-positive is off, the kill switch: the next export drops nobody, and the
+	// task's next run takes every real country back. `country_verdicts_per_round`
+	// in the egress_index block.
+	CountryVerdictsPerRound int
 	// Whether the score export writes its score pages in the typed format
 	// (network_client_score_page_codec.go) instead of gob. Readers from
 	// CPUOPT8 on (api, alt, proxy, mcp and the taskworker) read both, but a
@@ -457,6 +467,7 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		CountryFloorProviders: 3,
 		// as many as the country floor keeps, for the same reason
 		CountryReserveProviders: 3,
+		CountryVerdictsPerRound: 25,
 		// 3.2 Mbit/s
 		SlowDownloadBytesPerSecond: 400_000,
 		// as long as the online url-success guard's reads and writes wait
@@ -514,6 +525,7 @@ type egressIndexSettingsBlock struct {
 	CountryFloorProviders *int `yaml:"country_floor_providers"`
 	// non-positive turns the country reserve off
 	CountryReserveProviders *int  `yaml:"country_reserve_providers"`
+	CountryVerdictsPerRound *int  `yaml:"country_verdicts_per_round"`
 	TypedScorePages         *bool `yaml:"typed_score_pages"`
 	// zero is no bar
 	SlowDownloadBytesPerSecond *int `yaml:"slow_download_bytes_per_second"`
@@ -747,6 +759,8 @@ func egressIndexSettings() *EgressIndexSettings {
 	setInt("country_floor_providers", overrides.CountryFloorProviders, 0, &settings.CountryFloorProviders)
 	// zero turns the country reserve off, the same way
 	setInt("country_reserve_providers", overrides.CountryReserveProviders, 0, &settings.CountryReserveProviders)
+	// zero turns the country verdicts off, the same way
+	setInt("country_verdicts_per_round", overrides.CountryVerdictsPerRound, 0, &settings.CountryVerdictsPerRound)
 	// zero turns the payout rule off, the same way
 	setInt("max_providers_per_payout_group", overrides.MaxProvidersPerPayoutGroup, 0, &settings.MaxProvidersPerPayoutGroup)
 
@@ -938,11 +952,12 @@ const (
 
 // Every reason label, in the order the labels were added. A provider counts
 // under the first reason decideProviderEgress finds, in this precedence:
-// reliability, arin_risk, tls, zero_carry, no_success, low_success, then
+// reliability, arin_risk, tls, zero_carry, country, no_success, low_success, then
 // unprobed for no evidence or health (exclusive of each other), then unprobed
 // for a passing ratio on too few runs (the native URL-run minimums,
 // egress_native_min_runs.go: the provider status's egress_warming_up), then
-// arin_non_quality. Blackhole and country are never reported any more.
+// arin_non_quality. Country is a verdict of the provider's pings in force
+// (provider_country_verdict.go). Blackhole is never reported any more.
 var ProviderExcludedReasons = []string{
 	ProviderExcludedBlackhole,
 	ProviderExcludedTls,
@@ -969,6 +984,9 @@ type providerEgressFacts struct {
 	tlsAuthenticationFailed bool
 	// a zero-carry verdict is in force (provider_zero_carry.go)
 	zeroCarry bool
+	// a verdict of its pings in force rules out the country it is listed in and
+	// names no other (provider_country_verdict.go)
+	countryRuledOut bool
 	// the native URL-run minimums (egress_native_min_runs.go): the accepted
 	// URL runs behind the ratio are enough, and far enough apart, to decide
 	// Quality, and enough to decide Speed. The zero value has met neither, so
@@ -1085,6 +1103,7 @@ func (self providerCountFilter) egressFactsWithCounts(
 		blackholed:              self.isBlackholed(clientId),
 		tlsAuthenticationFailed: self.tlsAuthenticationFailed[clientId],
 		zeroCarry:               self.zeroCarry[clientId],
+		countryRuledOut:         self.countryDrops[clientId],
 		qualityRunsMet:          providerQualityUrlRunsMet(counts, urlIndex),
 		speedRunsMet:            providerSpeedUrlRunsMet(counts, urlIndex),
 		// a provider nobody has located, or whose own country is unknown,
@@ -1164,6 +1183,17 @@ func decideProviderEgress(facts *providerEgressFacts) providerEgressDecision {
 
 	modern := facts.modernOutcome == ProviderModernOutcomeModern
 	switch {
+	case facts.countryRuledOut:
+		// Its pings rule out the country it would be offered in and place it in
+		// no other for certain: out of every bucket and the counts, but no hard
+		// exclusion, so that who has it keeps it. The score export leaves it out of
+		// every search too, force_minimum included (clientScoreSourceRow.namedOnly).
+		// The checks and the pings go on, and a run whose pings agree with the
+		// country brings it back.
+		return providerEgressDecision{
+			reason: ProviderExcludedCountry,
+			modern: modern,
+		}
 	case facts.noUrlSuccess:
 		// Measured repeatedly and never carried a URL: out of every bucket
 		// and the counts, but no hard exclusion. Probing continues, and the

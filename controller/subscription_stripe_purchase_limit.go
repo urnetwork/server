@@ -41,7 +41,9 @@ package controller
 // refusal says how long until there is room, and is counted in
 // urnetwork_subscription_stripe_purchase_refusals_total{entry,reason}: a hold
 // or a daily cap answers too_many_attempts, the hourly budget rate_limited as
-// before. A purchase starts once, or twice when the embedded checkout falls
+// before. A Checkout session and the payment sheet also answer, as values, which
+// limit refused (PurchaseLimit*) and when to try again (retry_at), so that a client
+// words them itself. A purchase starts once, or twice when the embedded checkout falls
 // back to the hosted one. Renewals, the customer portal and the purchase
 // reports start nothing and are never refused here. Stripe's own card testing
 // defenses still run inside each session, and the Radar rules the owner adds
@@ -93,6 +95,15 @@ const (
 	stripePurchaseRefusalAddress = "address"
 	// another start held the budgets
 	stripePurchaseRefusalBusy = "busy"
+)
+
+// Which limit refused a card purchase start (error.limit).
+const (
+	// the free trial's. A plan without the trial spends none of it
+	// (StripePaymentSheetArgs.SkipTrial), and the account keeps its trial
+	PurchaseLimitTrial = "trial"
+	// one that every card purchase start meets, with a trial or without
+	PurchaseLimitGeneral = "general"
 )
 
 // The entries and reasons, in label order, for the series made up front.
@@ -260,25 +271,58 @@ func newStripePurchaseStart(
 	}
 }
 
-// A refused card purchase start: its `PurchaseErrorCode*` and the words the
-// client shows.
+// A refused card purchase start: its `PurchaseErrorCode*`, the words the
+// client shows, the limit that refused it, and when to try again, nil when that is
+// not known.
 type stripePurchaseRefusal struct {
 	Code    string
 	Message string
+	Limit   string
+	RetryAt *time.Time
 }
 
-// Counts and logs a refusal of the start, and returns it.
-func (self *stripePurchaseStart) refuse(reason string, code string, message string) *stripePurchaseRefusal {
+func (self *stripePurchaseRefusal) checkoutResult() *StripeCreateCheckoutSessionResult {
+	result := stripeCheckoutError(self.Code, self.Message)
+	result.Error.Limit = self.Limit
+	result.Error.RetryAt = self.RetryAt
+	return result
+}
+
+func (self *stripePurchaseRefusal) paymentSheetResult() *StripePaymentSheetResult {
+	result := stripePaymentSheetError(self.Code, self.Message)
+	result.Error.Limit = self.Limit
+	result.Error.RetryAt = self.RetryAt
+	return result
+}
+
+// The time retryAfter from now, on the next full minute: clients show minutes, and
+// the time they show is never too early.
+func stripePurchaseRetryAt(now time.Time, retryAfter time.Duration) time.Time {
+	return now.UTC().Add(retryAfter + time.Minute - time.Nanosecond).Truncate(time.Minute)
+}
+
+// Counts and logs a refusal of the start, and returns it. A retryAfter that isn't
+// positive is a wait that is not known.
+func (self *stripePurchaseStart) refuse(reason string, code string, message string, retryAfter time.Duration) *stripePurchaseRefusal {
 	stripePurchaseRefusalsTotal.WithLabelValues(self.entry, reason).Inc()
 	networkText := "none"
 	if self.networkId != nil {
 		networkText = self.networkId.String()
 	}
 	glog.Infof("[stripe]%s purchase start for network %s refused (%s): %s\n", self.entry, networkText, reason, message)
-	return &stripePurchaseRefusal{
+	refusal := &stripePurchaseRefusal{
 		Code:    code,
 		Message: message,
+		Limit:   PurchaseLimitGeneral,
 	}
+	if reason == stripePurchaseRefusalTrialNetwork || reason == stripePurchaseRefusalTrialAddress {
+		refusal.Limit = PurchaseLimitTrial
+	}
+	if 0 < retryAfter {
+		retryAt := stripePurchaseRetryAt(server.NowUtc(), retryAfter)
+		refusal.RetryAt = &retryAt
+	}
+	return refusal
 }
 
 // The subjects the start is held by and records as its origin: its network
@@ -319,7 +363,7 @@ func (self *stripePurchaseStart) holdRefusal(ctx context.Context) *stripePurchas
 	if stripeCardHoldSubjectKind(subject) == stripeCardHoldSubjectAddress {
 		reason = stripePurchaseRefusalHoldAddress
 	}
-	return self.refuse(reason, PurchaseErrorCodeTooManyAttempts, stripeCardHoldRefusalMessage(remaining))
+	return self.refuse(reason, PurchaseErrorCodeTooManyAttempts, stripeCardHoldRefusalMessage(remaining), remaining)
 }
 
 // The budgets the start spends: the network's hourly purchase starts, a free
@@ -367,21 +411,23 @@ func (self *stripePurchaseStart) budgetRefusal(ctx context.Context, settings *st
 		return nil
 	}
 	if errors.Is(err, model.ErrAccountActionBudgetsBusy) {
-		return self.refuse(stripePurchaseRefusalBusy, PurchaseErrorCodeRateLimited, stripePurchaseStartBusyMessage)
+		return self.refuse(stripePurchaseRefusalBusy, PurchaseErrorCodeRateLimited, stripePurchaseStartBusyMessage, 0)
 	}
+	retryAfter := time.Duration(0)
 	var budgetRefusal *model.AccountActionBudgetRefusal
 	if errors.As(err, &budgetRefusal) {
+		retryAfter = budgetRefusal.RetryAfter
 		switch budgetRefusal.Action {
 		case model.AccountActionStripeTrialStart:
-			return self.refuse(stripePurchaseRefusalTrialNetwork, PurchaseErrorCodeTooManyAttempts, err.Error())
+			return self.refuse(stripePurchaseRefusalTrialNetwork, PurchaseErrorCodeTooManyAttempts, err.Error(), retryAfter)
 		case model.AccountActionStripeTrialStartAddress:
-			return self.refuse(stripePurchaseRefusalTrialAddress, PurchaseErrorCodeTooManyAttempts, err.Error())
+			return self.refuse(stripePurchaseRefusalTrialAddress, PurchaseErrorCodeTooManyAttempts, err.Error(), retryAfter)
 		case model.AccountActionStripePurchaseStartAddress:
-			return self.refuse(stripePurchaseRefusalAddress, PurchaseErrorCodeTooManyAttempts, err.Error())
+			return self.refuse(stripePurchaseRefusalAddress, PurchaseErrorCodeTooManyAttempts, err.Error(), retryAfter)
 		}
 	}
 	// the network's hourly budget, whose refusal names the wait
-	return self.refuse(stripePurchaseRefusalNetworkHourly, PurchaseErrorCodeRateLimited, err.Error())
+	return self.refuse(stripePurchaseRefusalNetworkHourly, PurchaseErrorCodeRateLimited, err.Error(), retryAfter)
 }
 
 // Records the start's origin once Stripe has made its object, for a burst to

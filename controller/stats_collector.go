@@ -650,19 +650,19 @@ var statsDeriveLightBoundFalsifiedGauge = newStatsGaugeVec(
 )
 
 // The country check of the last derivation (taskworker/work
-// derive_location_country_check.go). It is counted only: no provider is moved
-// or dropped by it. The verdicts moved and dropped include their confirmed
-// ones; unexplained are the providers whose pings fit no country at all, and
+// derive_location_country_check.go). The verdicts moved and dropped include
+// their confirmed ones, which alone act (model/provider_country_verdict.go);
+// unexplained are the providers whose pings fit no country at all, and
 // unmeasured those with a ping but too few proven extenders near the country
 // they are listed in.
 var statsDeriveCountryCheckProvidersGauge = newStatsGaugeVec(
 	"derive_country_check_providers",
-	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unexplained (their pings fit no country), unmeasured (counted only, never moved or dropped)",
+	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unexplained (their pings fit no country), unmeasured; only the confirmed ones act, urnetwork_client_score_country_verdicts",
 	"verdict",
 )
 var statsDeriveCountryCheckDisagreementsGauge = newStatsGaugeVec(
 	"derive_country_check_disagreements",
-	"Providers whose pings disagree with the country they are listed in, by listed country and the country the pings place them in, none when they only rule the listed one out (counted only); past the run's bound on pairs, other/other",
+	"Providers whose pings disagree with the country they are listed in, by listed country and the country the pings place them in, none when they only rule the listed one out; past the run's bound on pairs, other/other",
 	"listed",
 	"measured",
 )

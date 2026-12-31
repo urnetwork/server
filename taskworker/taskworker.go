@@ -237,6 +237,7 @@ func initTaskSchedule(ctx context.Context) {
 		// a provider whose contracts carry nothing leaves every bucket and
 		// count until it carries again (model/provider_zero_carry.go)
 		work.ScheduleJudgeProviderZeroCarry(clientSession, tx)
+		work.ScheduleSetProviderRealCountries(clientSession, tx)
 		// URL outcomes measured while our own platform was overloaded are
 		// recorded but not scored (model/provider_egress_url_overload.go)
 		work.ScheduleJudgeProviderEgressUrlOverload(clientSession, tx)
@@ -934,6 +935,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.JudgeProviderZeroCarry,
 			work.JudgeProviderZeroCarryPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.SetProviderRealCountries,
+			work.SetProviderRealCountriesPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.JudgeProviderEgressUrlOverload,

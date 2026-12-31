@@ -622,6 +622,20 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE provider_egress_catalog DROP CONSTRAINT provider_egress_catalog_singleton`},
 		{name: "kept destination catalog without its text", version: server.ProviderEgressCatalogSchemaMigrationVersion(),
 			sql: `ALTER TABLE provider_egress_catalog ALTER COLUMN content DROP NOT NULL`},
+		// A provider has one verdict on its country, which waits for the export.
+		{name: "missing country verdicts", version: server.ProviderCountryVerdictSchemaMigrationVersion(),
+			sql: `DROP TABLE provider_country_verdict`},
+		{name: "two country verdicts of a provider", version: server.ProviderCountryVerdictSchemaMigrationVersion(),
+			sql: `ALTER TABLE provider_country_verdict DROP CONSTRAINT provider_country_verdict_pkey`},
+		{name: "country verdict in force by default", version: server.ProviderCountryVerdictSchemaMigrationVersion(),
+			sql: `ALTER TABLE provider_country_verdict ALTER COLUMN in_force SET DEFAULT true`},
+		// A provider without a real country has none, on both tables.
+		{name: "missing real country of a connection", version: server.ConnectionRealCountrySchemaMigrationVersion(),
+			sql: `ALTER TABLE network_client_location DROP COLUMN real_country_location_id`},
+		{name: "real country of a connection by default", version: server.ConnectionRealCountrySchemaMigrationVersion(),
+			sql: `ALTER TABLE network_client_location ALTER COLUMN real_country_location_id SET DEFAULT '00000000-0000-0000-0000-000000000000'`},
+		{name: "missing connection country of the rollup", version: server.RollupRealCountrySchemaMigrationVersion(),
+			sql: `ALTER TABLE network_client_location_reliability DROP COLUMN connection_country_location_id`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

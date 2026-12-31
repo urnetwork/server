@@ -19,8 +19,10 @@ import (
 )
 
 // The country check: whether a provider's pings agree with the country it is
-// listed in, by one rule for every provider (owner 2026-12-23). This version
-// only counts. It moves no provider, drops none and changes no listing.
+// listed in, by one rule for every provider (owner 2026-12-23). It only judges:
+// a confirmed verdict acts by derive_location_country_action.go (owner
+// 2026-12-30), and no verdict changes where a connection is listed, which the
+// next check starts from.
 //
 // A round trip is the way to the extender and back plus what the provider's
 // own line adds: a slow access line, or the way to the exit of a tunnel its
@@ -216,6 +218,8 @@ type deriveCountryCheck struct {
 	// the extenders with a genesis that were pinged, and those proven
 	extenders       int
 	provenExtenders int
+	// the providers of agreed
+	agreedNodeIds []string
 	// ordered by node id
 	disagreements []*deriveCountryDisagreement
 }
@@ -336,7 +340,7 @@ func checkCountries(
 		panic(panicValue)
 	}
 
-	for _, verdict := range verdicts {
+	for i, verdict := range verdicts {
 		if !verdict.measured {
 			continue
 		}
@@ -347,6 +351,7 @@ func checkCountries(
 			check.unexplained += 1
 		} else {
 			check.agreed += 1
+			check.agreedNodeIds = append(check.agreedNodeIds, providerNodeIds[i])
 		}
 	}
 	return check

@@ -383,13 +383,13 @@ func StripePaymentSheet(
 	// too (subscription_stripe_purchase_limit.go)
 	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryPaymentSheet, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
-		return stripePaymentSheetError(refusal.Code, refusal.Message), nil
+		return refusal.paymentSheetResult(), nil
 	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
 		return nil, err
 	}
 	if refusal := purchaseStart.budgetRefusal(clientSession.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
-		return stripePaymentSheetError(refusal.Code, refusal.Message), nil
+		return refusal.paymentSheetResult(), nil
 	}
 	tier := ResolvePurchasePriceTier(clientSession, args.StorefrontCountry)
 

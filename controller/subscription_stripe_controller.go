@@ -3194,6 +3194,10 @@ type StripeCreateCheckoutSessionError struct {
 	// after `Message`; older clients ignore it.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+	// when a limit on purchase starts refused: which one (`PurchaseLimit*`), and when
+	// to try again, on a full minute, absent when that is not known
+	Limit   string     `json:"limit,omitempty"`
+	RetryAt *time.Time `json:"retry_at,omitempty"`
 }
 
 type StripeCreateCheckoutSessionResult struct {
@@ -3517,13 +3521,13 @@ func StripeCreateCheckoutSession(
 	}
 	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
-		return stripeCheckoutError(refusal.Code, refusal.Message), nil
+		return refusal.checkoutResult(), nil
 	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
 		return nil, err
 	}
 	if refusal := purchaseStart.budgetRefusal(clientSession.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
-		return stripeCheckoutError(refusal.Code, refusal.Message), nil
+		return refusal.checkoutResult(), nil
 	}
 
 	switch args.ItemId {

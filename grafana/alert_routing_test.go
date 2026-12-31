@@ -779,7 +779,7 @@ func TestAlertRoutingSendsTheWatchdogOnlyToItsHeartbeat(t *testing.T) {
 	}
 	for _, labels := range []map[string]string{
 		{"alertname": "DatasourceError", "rulename": WatchdogAlertName, "service": WatchdogAlertService, "severity": "warn"},
-		{"alertname": "DbArchiveRunOver168h", "service": "db-archive", "severity": "page"},
+		{"alertname": "DbArchiveRunOver21d", "service": "db-archive", "severity": "page"},
 		{"alertname": "SimLatencyStale", "service": "sim-latency", "severity": "page"},
 		{"alertname": WatchdogAlertName, "service": "db-archive", "severity": "warn"},
 	} {
@@ -964,7 +964,7 @@ func TestAlertRoutingPagesSettlementWithAChannelMention(t *testing.T) {
 	for _, labels := range []map[string]string{
 		{"alertname": "SnEpochStepLate", "service": "sn-settlement", "severity": "warn", "epoch": "10", "step": "deposit"},
 		{"alertname": "StLedgerV2UsagePrecomputeBehind", "service": "sn-settlement-v2", "severity": "warn"},
-		{"alertname": "DbArchiveRunOver168h", "service": "db-archive", "severity": "page"},
+		{"alertname": "DbArchiveRunOver21d", "service": "db-archive", "severity": "page"},
 		{"alertname": "SimLatencyStale", "service": "sim-latency", "severity": "page"},
 		{"alertname": "SnEpochStepMissed", "service": "sn-settlement-extra", "severity": "page"},
 	} {

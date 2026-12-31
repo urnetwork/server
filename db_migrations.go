@@ -12604,6 +12604,19 @@ var migrations = append([]any{
 	// the catalog.
 	newSqlMigration(providerEgressCatalogSchemaSql),
 
+	// The providers whose pings contradict the country they are listed in
+	// (provider_country_verdict_schema.go): one new, empty table. A running release
+	// does not read it. Apply before deploying the taskworker, the api and connect.
+	newSqlMigration(providerCountryVerdictSchemaSql),
+
+	// The real country of a provider (provider_real_country_schema.go): nullable
+	// columns without a default on two tables, one table a migration, so nothing is
+	// rewritten and no migration waits for a table while it holds another. A running
+	// release reads neither. Apply before deploying the api, connect and the
+	// taskworker.
+	newSqlMigration(connectionRealCountrySchemaSql),
+	newSqlMigration(rollupRealCountrySchemaSql),
+
 	// The outbound campaigns' measures on the re-engagement results
 	// (reengagement_results_schema.go; QD-1482, QD-1493): thirteen integer
 	// columns with constant defaults under a two-second lock bound, so no
