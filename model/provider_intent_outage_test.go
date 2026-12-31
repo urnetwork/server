@@ -43,6 +43,7 @@ func TestProviderIntentExcusableOutages(t *testing.T) {
 		{[]ProviderIntentOutage{first, second}, first.EndTime, []ProviderIntentOutage{first, second}, first.EndTime, "a later judgment of the use"},
 		{[]ProviderIntentOutage{second}, second.StartTime.Add(-day + time.Second), []ProviderIntentOutage{second}, second.StartTime.Add(-day + time.Second), "it begins within the day"},
 		{[]ProviderIntentOutage{second}, second.StartTime.Add(-day), nil, time.Time{}, "it begins after the day"},
+		{[]ProviderIntentOutage{first, second}, second.EndTime, []ProviderIntentOutage{second}, second.EndTime, "one that ended before the use stays refused"},
 		{[]ProviderIntentOutage{second}, second.EndTime.Add(-7*day + time.Second), nil, time.Time{}, "it ends before the seven days are over"},
 		{[]ProviderIntentOutage{second}, second.EndTime.Add(-7 * day), []ProviderIntentOutage{second}, second.EndTime, "it ends seven days after"},
 	} {
@@ -410,16 +411,21 @@ func TestProviderIntentOutageIsNotedOnce(t *testing.T) {
 		for _, c := range []struct {
 			away       time.Duration
 			otherWrite bool
-			noted      bool
+			// the client was connected in between without provide intent, which is
+			// written to the peer registry alone
+			withoutIntent bool
+			noted         bool
 		}{
-			{5 * time.Hour, false, true},
-			{5 * time.Hour, true, true},
-			{30 * time.Hour, false, true},
-			{30 * time.Hour, true, true},
-			{72 * time.Hour, false, true},
-			{72 * time.Hour, true, true},
-			{72*time.Hour + time.Second, false, false},
-			{72*time.Hour + time.Second, true, false},
+			{5 * time.Hour, false, false, true},
+			{5 * time.Hour, true, false, true},
+			{5 * time.Hour, false, true, true},
+			{5 * time.Hour, true, true, true},
+			{30 * time.Hour, false, false, true},
+			{30 * time.Hour, true, false, true},
+			{72 * time.Hour, false, false, true},
+			{72 * time.Hour, true, false, true},
+			{72*time.Hour + time.Second, false, false, false},
+			{72*time.Hour + time.Second, true, false, false},
 		} {
 			networkId := testingProviderIntentNetwork(ctx)
 			clientId := server.NewId()
@@ -431,6 +437,9 @@ func TestProviderIntentOutageIsNotedOnce(t *testing.T) {
 				if 8*time.Hour < c.away {
 					testingProviderIntentOtherWrite(ctx, networkId, start.Add(c.away-time.Hour))
 				}
+			}
+			if c.withoutIntent {
+				AddNetworkPeer(ctx, networkId, &NetworkPeer{ClientId: clientId}, server.NewId(), time.Hour)
 			}
 			returnTime := start.Add(c.away)
 			first := connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, returnTime).State

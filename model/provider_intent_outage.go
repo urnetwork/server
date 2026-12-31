@@ -2,14 +2,13 @@
 // outage of its own as soon as its network checks pass again, once in
 // providerIntentOutageInterval.
 //
-// The 12 hour score counts time away as unreliable, so a provider that passed
-// for months failed the reliability floor after one power cut of some hours,
-// and stayed over its network's client limit until the outage had left the
-// window. The rule leaves such an outage out of the window, as the limit's own
-// holds are left out (ProviderIntentLimitHold). The floor stays: the time
-// before the outage and after it still has to reach it. The rule changes only
-// who is exempt from the client limit. Which providers clients are offered goes
-// by the score itself.
+// The 12 hour score counts time away as unreliable, so a provider that had passed
+// fails the reliability floor after an outage of some hours, and without the rule
+// stays over its network's client limit until the outage has left the window. The
+// rule leaves such an outage out of the window, as the limit's own holds are left
+// out (ProviderIntentLimitHold). The floor stays: the time before the outage and
+// after it still has to reach it. The rule changes only who is exempt from the
+// client limit. Which providers clients are offered goes by the score itself.
 //
 // Had passed: the client's last judgment before it went away was a pass. Its
 // record is qualified, or pending with PassedBefore in the trial that follows an
@@ -26,12 +25,14 @@
 // fails with it and passes without it. That judgment uses the rule. The use is
 // dated by the end of the earliest outage that was taken out of that judgment's
 // window (ProviderIntentState.OutageExcuseTime), not by the oldest one noted.
-// Every outage that begins within providerIntentOutageDay of that time belongs
-// to the same use, however long it lasts itself up to the longest outage; each
-// gap over the presence timeout in that day is one, and only shorter gaps count
-// against the client. A new use needs an outage that ends at least
+// Every later outage that begins within providerIntentOutageDay of that time
+// belongs to the same use, however long it lasts itself up to the longest outage.
+// Each gap over the presence timeout in that day is one, and only shorter gaps
+// count against the client. A new use needs an outage that ends at least
 // providerIntentOutageInterval after the last use: the outage's own end decides,
-// not the clock of the check, so two checks agree on one outage.
+// not the clock of the check, so two checks agree on one outage. For the same
+// reason a use never covers an outage that ended before it: one that was refused
+// stays refused after a new use begins.
 //
 // A pass needs a passing network check since the end of the latest outage, and
 // time to judge. A qualified client without either goes into a trial that began
@@ -196,7 +197,7 @@ func (self *ProviderIntentState) excusableOutages(minBlockNumber int64, maxBlock
 // begin a new one.
 func providerIntentOutageAllowed(outage ProviderIntentOutage, excuseTime time.Time) bool {
 	return excuseTime.IsZero() ||
-		outage.StartTime.Before(excuseTime.Add(providerIntentOutageDay)) ||
+		!outage.EndTime.Before(excuseTime) && outage.StartTime.Before(excuseTime.Add(providerIntentOutageDay)) ||
 		!outage.EndTime.Before(excuseTime.Add(providerIntentOutageInterval))
 }
 
