@@ -969,7 +969,8 @@ func (self *userFindRepo) ripgrep(ctx context.Context, t testing.TB, dir string,
 	return userFindRipgrep(ctx, t, dir, self.shown(), shown...)
 }
 
-// Reads a search's answer, each hit by the file it opens and its line.
+// Reads a search's answer, each hit by the file it opens. A stub, and a text from a writer nobody vouches for, names no
+// file: it opens by its hit's id alone (DESIGN §16.10), and its path here is "".
 func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSearched {
 	t.Helper()
 	var answer struct{ Data *sidecar.SearchToolResult }
@@ -979,7 +980,11 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 	searched := &userFindSearched{result: answer.Data}
 	for _, hit := range answer.Data.Hits {
 		path := ""
-		if hit.Open != nil {
+		if hit.Stub || hit.Trust == "untrusted" {
+			if hit.Path != "" || hit.HitId == "" || hit.Open == nil || len(hit.Open.Arguments) != 1 || hit.Open.Arguments["hit"] != hit.HitId {
+				t.Fatalf("the hit %q, whose text is not trusted, opens by more than its id: %s", hit.HitId, call.text)
+			}
+		} else if hit.Open != nil {
 			opened, _ := hit.Open.Arguments["path"].(string)
 			inside, ok := strings.CutPrefix(opened, self.shown()+"/")
 			if !ok {
