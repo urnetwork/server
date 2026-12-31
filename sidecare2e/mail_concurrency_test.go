@@ -64,6 +64,11 @@
 //     left them standing (question personal-group-deposit-group-deposits-classed-receipts, QD-1181).
 //     ingest-receipts-owner-bound (sidecar 6fdaa49c, 05687327) classes such a depositor as a read receipt's only in an
 //     owner-bound repo, and the case passed in full on it (2026-11-22), its group mailboxes included
+//   - on candidate 1207 (2026-12-31), the second network's reader listed a message with no subject that no sender sent:
+//     the first network's prover host was stopped in the middle of a send, and go-smtp, which took the connection's end
+//     for the end of the BDAT chunk, handed the receiver's session what had come of the message as the whole one. The
+//     receiver deposited it, and then the whole message too, which the new prover host sent. go-smtp's fork ends such a
+//     transfer as a reset does (sidecar's third_party/go-smtp/URNETWORK.md, the fourth change)
 //
 // The churn case met one more loss in a group mailbox, under racing ingest pushes, which mail-group-ingest-loss fixed
 // (churn_load_test.go's header). On every fix, e2e-headers-final's run passed the case and
@@ -1219,6 +1224,38 @@ func mailCountMailbox(network *mailNetwork, entries []*sidecar.MailViewEntry, le
 	return counts
 }
 
+// What tells one entry of a mailbox from another when a check fails on it, whatever its subject: how it came there and
+// into which mailbox, what the message says of itself, and when it was received, to the log's own milliseconds. A
+// message of 0 bytes, or one with no From, never came whole from a sender of the cases.
+func mailDescribeEntry(network *mailNetwork, entry *sidecar.MailViewEntry) string {
+	row := entry.Entry
+	where := "repo " + entry.RepoId.String()
+	if mailbox := network.MailboxByRepo(entry.RepoId); mailbox != nil {
+		where = mailbox.Name
+	}
+	came := "a same-network deposit"
+	switch {
+	case mailSentCopy(entry, nil):
+		came = "a sent copy"
+	case row.GetMerged():
+		came = "a merged message"
+	case row.GetAuthResults() != nil:
+		came = fmt.Sprintf("a receiver's deposit (%v)", row.GetAuthResults())
+	}
+	return fmt.Sprintf("%s in %s: id %x, to %q, from %q, subject %q, message id %q, %d bytes, received %s, starting %q, %v, spam %t, waiting %t",
+		came, where, row.GetId(), row.GetAddress(), row.GetFrom(), row.GetSubject(), row.GetMessageId(), row.GetSize(),
+		time.UnixMilli(int64(row.GetTime())).UTC().Format("2006-01-02 15:04:05.000"), row.GetSnippet(), row.GetTlsLabel(), entry.Spam, entry.Waiting)
+}
+
+// mailDescribeEntry for each of entries, one a line.
+func mailDescribeEntries(network *mailNetwork, entries []*sidecar.MailViewEntry) string {
+	lines := []string{}
+	for _, entry := range entries {
+		lines = append(lines, "\n  "+mailDescribeEntry(network, entry))
+	}
+	return strings.Join(lines, "")
+}
+
 // Waits until network's reader lists every message ledger names each of its mailboxes for, received there, and its
 // sent copies, then answers its entries: the reader's ingest runs at each deposit's hint, with no hook a test reads, so
 // the list is read every RetryInterval within timeout, the network's prover host woken each time. Past timeout, the
@@ -1896,10 +1933,10 @@ func mailCheckDepositRefusal(ctx context.Context, t testing.TB, world *World, se
 func mailCheckMailbox(ctx context.Context, t testing.TB, world *World, network *mailNetwork, ledger *mailLedger, entries []*sidecar.MailViewEntry, mxByteCounts map[string]int64, smtpByteCounts map[string]int64) {
 	counts := mailCountMailbox(network, entries, ledger)
 	for _, entry := range counts.foreign {
-		t.Errorf("%s's reader lists %q, which no sender of the case sent", network.Name, entry.Entry.GetSubject())
+		t.Errorf("%s's reader lists a message no sender of the case sent, %s", network.Name, mailDescribeEntry(network, entry))
 	}
 	for _, entry := range counts.stray {
-		t.Errorf("%s's reader lists %q in repo %s, none of the network's mailboxes", network.Name, entry.Entry.GetSubject(), entry.RepoId)
+		t.Errorf("%s's reader lists a message in none of the network's mailboxes, %s", network.Name, mailDescribeEntry(network, entry))
 	}
 	for _, expected := range ledger.all() {
 		var taken *sidecar.MailViewEntry
@@ -1908,23 +1945,26 @@ func mailCheckMailbox(ctx context.Context, t testing.TB, world *World, network *
 			names := slices.Contains(expected.Mailboxes, mailbox.Name)
 			switch {
 			case !names && 0 < len(received):
-				t.Errorf("%s received %d copies of %s, which names only %v: another mailbox's mail", mailbox.Name, len(received), expected.Token, expected.Mailboxes)
+				t.Errorf("%s received %d copies of %s, which names only %v: another mailbox's mail%s", mailbox.Name, len(received), expected.Token, expected.Mailboxes, mailDescribeEntries(network, received))
 			case names && len(received) == 2 && expected.Network != network && ledger.mayRepeat(expected, network.Domain) != "":
 				t.Logf("%s received %s twice: %s", mailbox.Name, expected.Token, ledger.mayRepeat(expected, network.Domain))
 			case names && len(received) != 1:
-				t.Errorf("%s received %d copies of %s, not 1", mailbox.Name, len(received), expected.Token)
+				t.Errorf("%s received %d copies of %s, not 1%s", mailbox.Name, len(received), expected.Token, mailDescribeEntries(network, received))
 			}
 			if !names || len(received) == 0 {
 				continue
 			}
 			taken = received[0]
-			read, err := mailReadEntry(ctx, network.ReaderMail, received[0])
-			if err != nil {
-				t.Errorf("%s's read of %s in %s: %v", network.Reader.Name, expected.Token, mailbox.Name, err)
-				continue
-			}
-			if err := mailCheckRead(world, network, expected, read); err != nil {
-				t.Errorf("%s: %v", mailbox.Name, err)
+			// each copy, where a message may come twice: neither may be cut short
+			for _, entry := range received {
+				read, err := mailReadEntry(ctx, network.ReaderMail, entry)
+				if err != nil {
+					t.Errorf("%s's read of %s in %s: %v", network.Reader.Name, expected.Token, mailbox.Name, err)
+					continue
+				}
+				if err := mailCheckRead(world, network, expected, read); err != nil {
+					t.Errorf("%s: %v; %s", mailbox.Name, err, mailDescribeEntry(network, entry))
+				}
 			}
 		}
 		sentCopies := counts.sent[expected.Token]
