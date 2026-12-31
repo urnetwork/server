@@ -4,9 +4,12 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/server"
 )
@@ -20,6 +23,8 @@ type contractPayoutTestBalanceState struct {
 
 // Read one snapshot and require an exact pending or materialized shape. A
 // nullable amount remains observable and can only fall back to its own journal.
+// Once the debit was applied the escrow row is gone: then the contract is closed,
+// no debit of it waits, and its consumption is what its reports come to.
 func readContractPayoutTestBalance(ctx context.Context, balanceId, contractId server.Id) (state contractPayoutTestBalanceState, returnErr error) {
 	var metadata, debit *ByteCount
 	var applied *bool
@@ -44,6 +49,9 @@ func readContractPayoutTestBalance(ctx context.Context, balanceId, contractId se
 			Scan(&state.remaining, &metadata, &state.pendingDebit, &state.journalRows, &state.appliedRows,
 				&settled, &settleTime, &redisReserved, &reservation, &outcome, &debit, &applied)
 	})
+	if errors.Is(returnErr, pgx.ErrNoRows) {
+		return readContractPayoutTestAppliedBalance(ctx, balanceId, contractId)
+	}
 	if returnErr != nil {
 		return
 	}
@@ -62,6 +70,28 @@ func readContractPayoutTestBalance(ctx context.Context, balanceId, contractId se
 			return state, fmt.Errorf("unmaterialized payout metadata has no exact pending native debit")
 		}
 		state.consumed = *debit
+	}
+	return
+}
+
+func readContractPayoutTestAppliedBalance(ctx context.Context, balanceId, contractId server.Id) (state contractPayoutTestBalanceState, returnErr error) {
+	var closed, pending bool
+	server.Db(ctx, func(conn server.PgConn) {
+		returnErr = conn.QueryRow(ctx, `
+			SELECT balance.balance_byte_count,
+				(SELECT COALESCE(SUM(debit_byte_count),0)::bigint FROM transfer_debit_journal WHERE balance_id=$1 AND NOT applied),
+				(SELECT COUNT(*) FROM transfer_debit_journal WHERE balance_id=$1),
+				(SELECT COUNT(*) FROM transfer_debit_journal WHERE balance_id=$1 AND applied),
+				`+contractTestReportedByteCountSql+`,
+				contract.outcome IS NOT NULL,
+				EXISTS (SELECT 1 FROM transfer_debit_journal WHERE contract_id=$2)
+			FROM transfer_balance balance
+			JOIN transfer_contract contract ON contract.contract_id=$2
+			WHERE balance.balance_id=$1`, balanceId, contractId).
+			Scan(&state.remaining, &state.pendingDebit, &state.journalRows, &state.appliedRows, &state.consumed, &closed, &pending)
+	})
+	if returnErr == nil && (!closed || pending) {
+		returnErr = fmt.Errorf("a contract without its reservation row is open or its debit waits")
 	}
 	return
 }

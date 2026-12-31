@@ -19,6 +19,8 @@ var backupContractTableReviewed = map[string]string{
 	"account_payment_bonus":                "a payment's totals; latest_contract_close_time is a time",
 	"contract_hot_close_state":             "one row: whether the side tables of a close are in use",
 	"contract_origin_linger_state":         "one row: whether the return list is complete",
+	"contract_user_cut":                    "one row: the switches that keep a user out of a record",
+	"contract_user_key":                    "keys, in no backup at all: PostgreSQL does not log the table",
 	"crypto_address_sweep":                 "coin receivers",
 	"crypto_address_sweep_position":        "coin receivers",
 	"network_client":                       "a client; contract_time is when it last opened a contract, without the contract or its other party",

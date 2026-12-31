@@ -348,7 +348,7 @@ func TestContractCloseIsHotWithTheSideTablesInPlaceOfTheCloseColumnIndexes(t *te
 		tx, err := conn.Begin(ctx)
 		server.Raise(err)
 		defer tx.Rollback(ctx)
-		server.RaisePgResult(tx.Exec(ctx, renderContractIdDays(claimContractOutcomeSql, contractId), contractId, ContractOutcomeSettled, contractIdDayFixtureUsage))
+		server.RaisePgResult(tx.Exec(ctx, renderContractIdDays(claimContractOutcomeSql, contractId), contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, nil))
 		var updated, hot int64
 		server.Raise(tx.QueryRow(ctx, `
 			SELECT pg_stat_get_xact_tuples_updated(to_regclass($1)), pg_stat_get_xact_tuples_hot_updated(to_regclass($1))

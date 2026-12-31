@@ -256,9 +256,10 @@ func claimNativeSettlementOutcomeInTx(ctx context.Context, tx server.PgTx, settl
 	// Redis debit worker cannot reconstruct a lost payout callback; these
 	// per-contract rows do not lock a shared payer or provider.
 	if 0 < len(settlement.sweepPayouts) {
-		for key, payout := range settlement.participantSweepPayouts {
-			batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-				payout.payoutByteCount, payout.payout, payout.providerPayouts).Exec(count)
+		nameless := contractUserCuts.get(ctx, tx).SideRecords
+		for _, sweep := range contractSweeps(contractId, settlement.participantSweepPayouts, nameless) {
+			batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+				sweep.payoutByteCount, sweep.payout, sweep.providerPayouts).Exec(count)
 		}
 	}
 	if 0 < len(batch.QueuedQueries) {

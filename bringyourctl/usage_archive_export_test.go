@@ -45,6 +45,8 @@ func TestUsageArchiveExportCommandParses(t *testing.T) {
 			server.ProviderUsageArchiveExportControlFieldMode:           "on",
 			server.ProviderUsageArchiveExportControlFieldCloseTimeFloor: "rolling",
 		}, mode: server.ProviderUsageArchiveExportModeOn, floor: usagearchive.RollingCloseTimeFloor, weeks: 1},
+		// weeks no epoch reads, exported or not
+		{args: []string{"--mode=final"}, fields: map[string]string{server.ProviderUsageArchiveExportControlFieldMode: "final"}, mode: server.ProviderUsageArchiveExportModeFinal, floor: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), weeks: 1},
 		{args: []string{"--remove"}, fields: map[string]string{}, remove: true, mode: server.ProviderUsageArchiveExportModeOff, floor: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), weeks: 1},
 	} {
 		opts, err := docopt.ParseArgs(bringyourctlUsage, append([]string{"db", "usage-archive-export"}, test.args...), "synthetic")

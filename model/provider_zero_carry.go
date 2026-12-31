@@ -567,7 +567,8 @@ func providerZeroCarryCountedSql(alias string) string {
 			SELECT 1 FROM prober_shard_run AS prober
 			WHERE prober.network_id = %[1]s.source_network_id
 		)
-	)`, alias)
+		AND NOT (%[2]s AND %[3]s = %[4]d)
+	)`, alias, contractUserNamelessSql(alias), contractUserJudgementStateSql(alias), contractUserProber)
 }
 
 // The window's contracts of the candidate row aliased candidate, over the
@@ -623,18 +624,20 @@ func providerZeroCarryOlderCarriedSql(alias string) string {
 	return providerZeroCarryByteCountSql(alias) + ` > 0
 						AND ` + providerZeroCarryCountedSql(alias) + `
 						AND (` + providerZeroCarryByteCountSql(alias) + fmt.Sprintf(` >= %d`, ProviderZeroCarryMaxCarriedByteCount) + `
-							OR NOT ` + providerZeroCarryAgedSql(alias) + `)`
+							OR NOT (` + providerZeroCarryAgedSql(alias) + `))`
 }
 
 // The contract of the row aliased alias comes from a client network created
 // ProviderZeroCarryMinNetworkAge or more before the judgement, $3. A network
-// with no row is not. One network_pkey lookup per counted contract.
+// with no row is not. One network_pkey lookup per counted contract. A contract
+// that no longer names its network was judged at its close
+// (contract_user_judge.go); one that was not is not of an old network.
 func providerZeroCarryAgedSql(alias string) string {
-	return fmt.Sprintf(`EXISTS (
+	return fmt.Sprintf(`CASE WHEN %[3]s THEN %[4]s = %[5]d ELSE EXISTS (
 						SELECT 1 FROM network AS source_network
 						WHERE source_network.network_id = %[1]s.source_network_id
 						AND source_network.create_time <= $3::timestamp - interval '%[2]d seconds'
-					)`, alias, int(ProviderZeroCarryMinNetworkAge/time.Second))
+					) END`, alias, int(ProviderZeroCarryMinNetworkAge/time.Second), contractUserNamelessSql(alias), contractUserJudgementStateSql(alias), contractUserAged)
 }
 
 // The evidence of each candidate in $1 with its first counted time in $2: its
@@ -659,7 +662,7 @@ func providerZeroCarryEvidenceSql() string {
 			SELECT
 				count(*) AS row_count,
 				count(*) FILTER (WHERE recent.counted AND recent.aged) AS contract_count,
-				count(DISTINCT recent.source_network_id) FILTER (WHERE recent.counted AND recent.aged) AS network_count,
+				` + contractUserNetworkCountSql("recent", "recent.counted AND recent.aged") + ` AS network_count,
 				COALESCE(sum(recent.byte_count) FILTER (WHERE recent.counted), 0)::bigint AS carried_byte_count,
 				min(recent.close_time) AS oldest_close_time
 			FROM (
@@ -669,6 +672,7 @@ func providerZeroCarryEvidenceSql() string {
 				FROM (
 					SELECT
 						contract.source_network_id,
+						contract.usage_answer,
 						contract.close_time,
 						` + providerZeroCarryByteCountSql("contract") + ` AS byte_count,
 						` + providerZeroCarryCountedSql("contract") + ` AS counted
@@ -717,7 +721,7 @@ func providerZeroCarryConfirmationSql() string {
 			SELECT
 				count(*) AS row_count,
 				count(*) FILTER (WHERE recent.counted AND recent.aged AND NOT recent.idle) AS contract_count,
-				count(DISTINCT recent.source_network_id) FILTER (WHERE recent.counted AND recent.aged AND NOT recent.idle) AS network_count,
+				` + contractUserNetworkCountSql("recent", "recent.counted AND recent.aged AND NOT recent.idle") + ` AS network_count,
 				COALESCE(sum(recent.byte_count) FILTER (WHERE recent.counted AND NOT recent.idle), 0)::bigint AS carried_byte_count,
 				min(recent.close_time) AS oldest_close_time,
 				count(*) FILTER (WHERE recent.counted AND recent.idle) AS idle_count
@@ -731,6 +735,7 @@ func providerZeroCarryConfirmationSql() string {
 					SELECT
 						contract.contract_id,
 						contract.source_network_id,
+						contract.usage_answer,
 						contract.close_time,
 						` + providerZeroCarryByteCountSql("contract") + ` AS byte_count,
 						` + providerZeroCarryCountedSql("contract") + ` AS counted

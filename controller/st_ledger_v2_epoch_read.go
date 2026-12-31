@@ -486,6 +486,8 @@ func stLedgerV2PlanPrecompute(ctx context.Context, cfg *StConfig, client StClien
 	spec := &model.StEpochUsageSpec{Epoch: epoch, StartTime: authority.StartTime, Amendment: amendment}
 	if amendment.InForce(epoch) {
 		spec.MeasurementNetworkIds = stExtenderPoolMeasurementNetworks(ctx, amendments.pool)
+		// the closes answer from the same set (model/contract_usage_answer.go)
+		model.PublishStMeasurementNetworks(ctx, spec.MeasurementNetworkIds)
 	}
 	// epoch 8's cut at the validator release, as its build reads it
 	split, read, err := stLedgerV2PrecomputeSplit(ctx, cfg, client, state, epoch, authority, plan.endTime == nil, StEpoch8LateBindingValidatorReleaseBlock)

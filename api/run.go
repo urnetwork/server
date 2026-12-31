@@ -183,6 +183,9 @@ func runWithDependencies(
 	}()
 	defer close(draining)
 
+	// the keys of the contracts' user side, held for as long as requests run
+	go server.HandleError(func() { model.RunContractUserKeys(processCtx) })
+
 	go server.HandleError(func() {
 		for {
 			select {

@@ -14,6 +14,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The applied debit takes the contract's escrow row away. Such a contract counts as
+// a settled escrow with the bytes its reports come to, not with what left the
+// balance: credit = initial - settled still compares two records.
 // Keep terminal consumption separate from metadata written by the debit owner.
 // Pending Redis tokens still carry their original reservation until that owner.
 type payoutDebitTestState struct {
@@ -88,6 +91,9 @@ func readPayoutDebitTestState(t testing.TB, ctx context.Context, balanceId serve
 				state.escrows++
 				switch {
 				case settled:
+					if consumption == nil && contractUserCuts.get(ctx, conn).SideRecords {
+						t.Fatalf("contract %s keeps its reservation row after its debit", contractId)
+					}
 					state.settledEscrows++
 					state.settled += *payout
 				case unmaterialized:
@@ -103,6 +109,17 @@ func readPayoutDebitTestState(t testing.TB, ctx context.Context, balanceId serve
 				}
 			}
 		})
+		var goneCount int
+		var goneByteCount ByteCount
+		server.Raise(conn.QueryRow(ctx, `SELECT count(*), COALESCE(sum(`+contractTestReportedByteCountSql+`),0)::bigint
+			FROM transfer_contract AS contract
+			WHERE contract.payer_network_id=$1 AND contract.outcome IS NOT NULL AND contract.provider_usage IS NOT NULL
+				AND NOT EXISTS (SELECT 1 FROM transfer_escrow WHERE contract_id=contract.contract_id)
+				AND NOT EXISTS (SELECT 1 FROM transfer_debit_journal WHERE contract_id=contract.contract_id)`,
+			state.networkId).Scan(&goneCount, &goneByteCount))
+		state.escrows += goneCount
+		state.settledEscrows += goneCount
+		state.settled += goneByteCount
 	})
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -172,14 +189,26 @@ type payoutDebitTestSweep struct {
 }
 
 // Capture complete provider allocations so draining payer debt cannot change
-// their identities or mint another account payout.
+// their identities or mint another account payout. An earnings row need not name
+// the payer's balance, so the grant's are those of its network's contracts.
 func readPayoutDebitTestSweeps(t testing.TB, ctx context.Context, balanceId server.Id) []payoutDebitTestSweep {
+	t.Helper()
+	var networkId server.Id
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT network_id FROM transfer_balance WHERE balance_id=$1`, balanceId).Scan(&networkId))
+	})
+	return readPayoutDebitTestNetworkSweeps(t, ctx, networkId)
+}
+
+// The same by the payer's network, also once the grant is deleted.
+func readPayoutDebitTestNetworkSweeps(t testing.TB, ctx context.Context, payerNetworkId server.Id) []payoutDebitTestSweep {
 	t.Helper()
 	var sweeps []payoutDebitTestSweep
 	server.Db(ctx, func(conn server.PgConn) {
 		rows, err := conn.Query(ctx, `SELECT contract_id,network_id,payout_byte_count,
 			payout_net_revenue_nano_cents,provider_payouts::text FROM transfer_escrow_sweep
-			WHERE balance_id=$1 ORDER BY contract_id,network_id`, balanceId)
+			WHERE contract_id IN (SELECT contract_id FROM transfer_contract WHERE payer_network_id=$1)
+			ORDER BY contract_id,network_id`, payerNetworkId)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				var sweep payoutDebitTestSweep

@@ -129,22 +129,23 @@ func contractPartitionLockBusy(err error) bool {
 	return errors.As(err, &lockStatementTimeout) || errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
 }
 
-// The swap's or rollback's LOCK TABLE statement ran out of its bound as a
-// whole (its statement_timeout): as busy as a lock timeout, and retried.
+// A LOCK TABLE statement, or a change under its locks, ran out of its bound as
+// a whole (its statement_timeout): as busy as a lock timeout, and retried.
 type contractLockStatementTimeoutError struct {
 	err error
 }
 
 func (self *contractLockStatementTimeoutError) Error() string {
-	return fmt.Sprintf("the LOCK TABLE statement ran out of its bound: %v", self.err)
+	return fmt.Sprintf("a statement for or under the table's locks ran out of its bound: %v", self.err)
 }
 
 func (self *contractLockStatementTimeoutError) Unwrap() error {
 	return self.err
 }
 
-// Runs a LOCK TABLE statement bounded by a statement_timeout: a timeout is a
-// busy table (contractLockStatementTimeoutError), not a failure.
+// Runs a LOCK TABLE statement, or a change under its locks, bounded by a
+// statement_timeout: a timeout is a busy table
+// (contractLockStatementTimeoutError), not a failure.
 func contractExecLockStatement(ctx context.Context, tx PgTx, statement string) {
 	tag, err := tx.Exec(ctx, statement)
 	var pgErr *pgconn.PgError

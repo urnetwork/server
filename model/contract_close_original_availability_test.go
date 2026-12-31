@@ -31,7 +31,7 @@ func retainedCloseKeyIssue(t testing.TB, report ContractCloseReport) string {
 // The exact ordinary key producer supplies a valid cryptographic history row.
 func originalCloseAvailabilityFixture(t testing.TB) (*closeReportFixture, StClientKeyRegistrationInput, *StClientKeyHistoryRecord, ed25519.PrivateKey) {
 	t.Helper()
-	f := newCloseReportFixture(t)
+	f := newSignedCloseReportFixture(t)
 	input := newStClientKeyHistoryTestInput(t)
 	input.ClientID = f.sourceId
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{61}, 32))

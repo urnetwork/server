@@ -698,6 +698,7 @@ var deletedNetworkKeptTables = map[string]string{
 	"st_payout_hold_extender":        deletedNetworkKeepSettlement,
 	"st_payout_leaf":                 deletedNetworkKeepSettlement,
 	"st_payout_wallet_resolution":    deletedNetworkKeepSettlement,
+	"st_measurement_networks":        deletedNetworkKeepSettlement,
 	"st_platform_endpoint":           deletedNetworkKeepSettlement,
 	"st_provider_wallet_history":     deletedNetworkKeepSettlement,
 	"st_verified_wallet_consent":     deletedNetworkKeepSettlement,

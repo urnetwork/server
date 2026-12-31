@@ -45,6 +45,32 @@ const contractOriginLingerStorageArtifactQuery = `EXISTS (SELECT 1 FROM pg_class
 		WHERE relation.oid = to_regclass('public.contract_origin_linger')
 		AND coalesce(relation.reloptions, ARRAY[]::text[]) @> ARRAY['vacuum_truncate=false','autovacuum_vacuum_scale_factor=0.01','autovacuum_vacuum_cost_delay=0','autovacuum_analyze_scale_factor=0.02']::text[])`
 
+// The capture as its migration published it, until the one that makes the list
+// hold its contracts' networks and payer replaces it.
+var contractOriginLingerCaptureArtifact = migrationCatalogValue(func() string {
+	capture := func(body string) string {
+		return snMainnetMigrationFunction("contract_origin_linger_capture()", "trigger", "plpgsql", "v", false, body)
+	}
+	return fmt.Sprintf(`(CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= %d THEN %s ELSE %s END)`,
+		server.ContractOriginLingerNamesSchemaMigrationVersion(),
+		capture(server.ContractOriginLingerCaptureNamesBodySql()),
+		capture(server.ContractOriginLingerCaptureBodySql()))
+})
+
+// The return list without the contract row (server
+// contract_unlink_at_close_schema.go): the networks and the payer of its
+// contracts, and the capture that takes them before a close removes them.
+var contractOriginLingerNamesMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.ContractOriginLingerNamesSchemaMigrationVersion(),
+		"the return list names its contracts' networks and payer itself",
+		snMainnetMigrationColumns("contract_origin_linger",
+			snMainnetMigrationColumn{name: "source_network_id", kind: "uuid"},
+			snMainnetMigrationColumn{name: "destination_network_id", kind: "uuid"},
+			snMainnetMigrationColumn{name: "payer_network_id", kind: "uuid"}),
+		snMainnetMigrationFunction("contract_origin_linger_capture()", "trigger", "plpgsql", "v", false, server.ContractOriginLingerCaptureNamesBodySql()))
+})
+
 var contractOriginLingerMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	return migrationCurrentSuffix(
 		server.ContractOriginLingerMigrationVersion(),
@@ -63,7 +89,7 @@ var contractOriginLingerMigrationContract = migrationCatalogValue(func() snMainn
 			snMainnetMigrationColumn{name: "singleton", kind: "boolean", notNull: true, defaultExpression: "true"},
 			snMainnetMigrationColumn{name: "complete_time", kind: "timestamp without time zone", notNull: true}),
 		snMainnetMigrationConstraints("contract_origin_linger_state", "PRIMARY KEY (singleton)", "CHECK (singleton)"),
-		snMainnetMigrationFunction("contract_origin_linger_capture()", "trigger", "plpgsql", "v", false, server.ContractOriginLingerCaptureBodySql()),
+		contractOriginLingerCaptureArtifact(),
 		"("+contractOriginLingerTriggerAbsent()+" OR "+contractOriginLingerTriggerPresent()+")",
 	)
 })

@@ -639,6 +639,7 @@ func (self *contractHorizonWorker) reap(ctx context.Context, first *ContractHori
 				return
 			}
 			self.reaper.snFloor = snFloor
+			self.reaper.usageFinalTime = contractUsageFinalTime(control, snFloor)
 			horizon = contractHorizonHeldForSnEpochs(now, horizon, snFloor)
 		}
 		self.reaper.setHorizon(horizon)

@@ -306,8 +306,10 @@ func TestContractLegacyExportKeepsWhatTheReaperKeeps(t *testing.T) {
 		}
 		self.must("undo")
 
-		// the reaper's
-		setHorizonTestControl(t, ctx, map[string]string{horizonTestDaysField: "18"})
+		// The reaper's, with every copy kept. The export copies what credits, also
+		// of an epoch that is recorded, whose usage the reaper no longer copies
+		// (contract_usage_final.go): more than anything reads, never less.
+		setHorizonTestControl(t, ctx, map[string]string{horizonTestDaysField: "18", ContractHorizonControlFieldFinalUsage: ContractHorizonFinalUsageKeep})
 		report, _, err := RemoveContractsPastHorizon(ctx, now, ContractHorizonCursor{}, horizonTestSettings())
 		if err != nil {
 			t.Fatal(err)

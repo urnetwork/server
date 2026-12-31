@@ -180,26 +180,31 @@ func RevokeStPlatformEndpoint(ctx context.Context, clientId server.Id, by string
 
 // Every registration, revoked or not, by client, each client's in registration
 // order.
-func GetStPlatformEndpoints(ctx context.Context) StPlatformEndpointSet {
-	set := StPlatformEndpointSet{}
+func GetStPlatformEndpoints(ctx context.Context) (set StPlatformEndpointSet) {
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, `
-			SELECT client_id, network_id, kind, register_time, registered_by, revoke_time, revoked_by
-			FROM st_platform_endpoint
-			ORDER BY client_id, register_time
-		`)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				registration := &StPlatformEndpoint{}
-				var revokedBy *string
-				server.Raise(result.Scan(&registration.ClientId, &registration.NetworkId, &registration.Kind, &registration.RegisterTime,
-					&registration.RegisteredBy, &registration.RevokeTime, &revokedBy))
-				if revokedBy != nil {
-					registration.RevokedBy = *revokedBy
-				}
-				set[registration.ClientId] = append(set[registration.ClientId], registration)
+		set = readStPlatformEndpoints(ctx, conn)
+	})
+	return
+}
+
+func readStPlatformEndpoints(ctx context.Context, query server.PgCanQuery) StPlatformEndpointSet {
+	set := StPlatformEndpointSet{}
+	result, err := query.Query(ctx, `
+		SELECT client_id, network_id, kind, register_time, registered_by, revoke_time, revoked_by
+		FROM st_platform_endpoint
+		ORDER BY client_id, register_time
+	`)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			registration := &StPlatformEndpoint{}
+			var revokedBy *string
+			server.Raise(result.Scan(&registration.ClientId, &registration.NetworkId, &registration.Kind, &registration.RegisterTime,
+				&registration.RegisteredBy, &registration.RevokeTime, &revokedBy))
+			if revokedBy != nil {
+				registration.RevokedBy = *revokedBy
 			}
-		})
+			set[registration.ClientId] = append(set[registration.ClientId], registration)
+		}
 	})
 	return set
 }

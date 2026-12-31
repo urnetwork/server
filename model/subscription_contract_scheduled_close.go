@@ -386,11 +386,12 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 		// kicked; an active one is not touched.
 		posts = append(posts, transferDebitWakePost(ctx, journaledBalanceIds))
 	}
+	nameless := contractUserCuts.get(ctx, tx).SideRecords
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		queueEscrowSettlementUpdates(batch, contractId, deadline, payouts)
-		for key, payout := range participantPayouts {
-			batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-				payout.payoutByteCount, payout.payout, payout.providerPayouts)
+		for _, sweep := range contractSweeps(contractId, participantPayouts, nameless) {
+			batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+				sweep.payoutByteCount, sweep.payout, sweep.providerPayouts)
 		}
 	})
 	// Exact earnings are the sweeps above; no lifetime provider totals are
@@ -522,10 +523,11 @@ func deadlineEscrowPayoutsOf(used ByteCount, escrows []contractDeadlineEscrow, p
 // and sound identities; billing fallback never authenticates a missing peer.
 func deadlineUsageSnapshot(owner *contractSettlementOwner, participants []ContractParticipant, adjustments *[]string) any {
 	if len(owner.retained) > 0 {
-		if _, err := decodeContractUsageSnapshot(owner.retained); err != nil {
+		retained, err := decodeContractUsageSnapshot(owner.retained)
+		if err != nil {
 			*adjustments = append(*adjustments, "invalid_retained_usage")
 		}
-		return json.RawMessage(owner.retained)
+		return &contractRetainedUsage{raw: json.RawMessage(owner.retained), snapshot: retained, origin: owner.usageOrigin()}
 	}
 	snapshot := &contractUsageSnapshot{Version: 1, Providers: []contractProviderUsage{}, ExcludedReason: "expired_unconfirmed"}
 	if owner.unverified || owner.usageOriginIsSource == nil {
@@ -544,7 +546,7 @@ func deadlineUsageSnapshot(owner *contractSettlementOwner, participants []Contra
 		snapshot.Expiry = proof
 		return snapshot
 	}
-	verified, err := newContractUsageSnapshot(count, participants)
+	verified, err := owner.newUsageSnapshot(count, participants)
 	if err != nil {
 		*adjustments = append(*adjustments, "invalid_usage_participants")
 		return snapshot

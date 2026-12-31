@@ -114,22 +114,23 @@ func newStEpochRelayReader(epoch uint64, amendment stExtenderAmendment, measurem
 // extender parties. Each party's share that stays provider usage is relay
 // bytes of its client; a pooled share is not its client's, and an unfunded or
 // measurement contract relays nothing the pool weighs. A contract with bytes
-// needs its usage origin network and create time, as the amended usage read
-// does.
+// needs its usage origin and create time, as the amended usage read does. A
+// removed payer is the zero id, so a missing one still says unfunded.
 func (self *stEpochRelayReader) add(row *stEpochUsageRow, snapshot *contractUsageSnapshot, partyClientIds []server.Id) error {
 	if snapshot.ByteCount == 0 || row.payerNetworkId == nil || self.measurementNetworkIds[*row.payerNetworkId] {
 		return nil
 	}
-	if row.originNetworkId == nil {
-		return fmt.Errorf("subnet contract %s has usage shares but no usage origin", row.contractId)
-	}
-	if err := stEpochUnlinkedOriginError(row); err != nil {
+	origin, _, err := stContractOriginOf(row, snapshot, self.measurementNetworkIds)
+	if err != nil {
 		return err
+	}
+	if origin.funding != contractUsageFunded {
+		return nil
 	}
 	if row.createTime == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no create time", row.contractId)
 	}
-	shares, err := stContractSharesForEpoch(snapshot, self.epoch, *row.originNetworkId, *row.createTime, self.amendment)
+	shares, err := stContractSharesByOwnShares(snapshot, self.epoch, origin.ownShares, *row.createTime, self.amendment)
 	if err != nil {
 		return fmt.Errorf("subnet contract %s: %w", row.contractId, err)
 	}
@@ -178,7 +179,8 @@ const stEpochExtenderRelaySql = `
 		CASE WHEN transfer_contract.usage_origin_is_source THEN transfer_contract.source_network_id
 			WHEN NOT transfer_contract.usage_origin_is_source THEN transfer_contract.destination_network_id END,
 		transfer_contract.payer_network_id,
-		transfer_contract.create_time
+		transfer_contract.create_time,
+		transfer_contract.usage_answer
 	FROM contract_extender
 	INNER JOIN transfer_contract ON
 		transfer_contract.contract_id = contract_extender.contract_id
@@ -255,7 +257,7 @@ func readStEpochExtenderRelaySlice(
 		for rows.Next() {
 			next := &stEpochUsageRow{live: true}
 			var clientId server.Id
-			if err := rows.Scan(&next.contractId, &clientId, &next.data, &next.closedAt, &next.originNetworkId, &next.payerNetworkId, &next.createTime); err != nil {
+			if err := rows.Scan(&next.contractId, &clientId, &next.data, &next.closedAt, &next.originNetworkId, &next.payerNetworkId, &next.createTime, &next.answer); err != nil {
 				returnErr = err
 				return
 			}

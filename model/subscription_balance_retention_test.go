@@ -92,7 +92,7 @@ func TestCompletedTransferBalanceRetentionPreservesDebtAndLegacy(t *testing.T) {
 				t.Fatal("pre-worker escrow lacks its exact pending metadata shape")
 			}
 		})
-		sweeps := readPayoutDebitTestSweeps(t, ctx, finished.balanceId)
+		sweeps := readPayoutDebitTestNetworkSweeps(t, ctx, finished.sourceNetworkId)
 		if len(sweeps) != 1 || sweeps[0].contractId != escrow.ContractId || sweeps[0].bytes != 300 {
 			t.Fatal("terminal contract lacks its exact committed provider allocation")
 		}
@@ -108,7 +108,7 @@ func TestCompletedTransferBalanceRetentionPreservesDebtAndLegacy(t *testing.T) {
 					t.Fatal("targeted retention/debit changed an unrelated retained obligation")
 				}
 			}
-			if after := readPayoutDebitTestSweeps(t, ctx, finished.balanceId); !slices.Equal(sweeps, after) {
+			if after := readPayoutDebitTestNetworkSweeps(t, ctx, finished.sourceNetworkId); !slices.Equal(sweeps, after) {
 				t.Fatal("retention/debit changed the committed provider allocation")
 			}
 			for networkId, amount := range accounts {

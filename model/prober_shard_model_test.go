@@ -284,7 +284,7 @@ func TestProberShardOpenDebtBlocksDeleteUntilRealSettlement(t *testing.T) {
 		}
 		server.Db(ctx, func(conn server.PgConn) {
 			var retained bool
-			server.Raise(conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1 AND outcome='settled' AND provider_usage IS NOT NULL) AND EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1 AND settled)`, escrow.ContractId).Scan(&retained))
+			server.Raise(conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1 AND outcome='settled' AND provider_usage IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1)`, escrow.ContractId).Scan(&retained))
 			if !retained {
 				t.Fatal("cleanup discarded immutable accounting history")
 			}
