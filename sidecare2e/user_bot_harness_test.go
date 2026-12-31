@@ -345,7 +345,7 @@ func (self userBotHarnessScenario) hook(ctx context.Context, t testing.TB, harne
 	cmd := harness.cli.command(ctx, argv[0], argv[1:]...)
 	cmd.Dir, cmd.Stdin = harness.project, bytes.NewReader(data)
 	output, err := cmd.CombinedOutput()
-	if err == nil && event == "SessionStart" && userRecordSessionContext(output) {
+	if err == nil && event == "SessionStart" && userRecordSessionContext(output, fields["source"]) {
 		return
 	}
 	if err != nil || len(output) != 0 {

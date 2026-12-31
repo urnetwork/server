@@ -409,7 +409,7 @@ func (self *userScrubListClaude) reports(t testing.TB, sessionId, event string, 
 		t.Fatal(err)
 	}
 	reply := self.process.call(&userGateHarnessOrder{Op: "run", Argv: self.inProject(words...), Body: string(data)})
-	if reply.Status == 0 && event == "SessionStart" && userRecordSessionContext([]byte(reply.Body)) {
+	if reply.Status == 0 && event == "SessionStart" && userRecordSessionContext([]byte(reply.Body), fields["source"]) {
 		return
 	}
 	if reply.Status != 0 || reply.Body != "" {

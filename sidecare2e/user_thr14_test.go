@@ -268,7 +268,31 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	harness := newUserRecordHarness(ctx, t, self.desk.terminal.executable, self.till.dir, git, self.desk.laptop)
 	harness.install(ctx, t)
 	attached := openThrFolderSession(ctx, t, harness, session, self.till.dir)
-	printed := attached.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})
+	given := thr14Given(t, event, attached.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"}))
+	self.checkContext(t, "the attached session", given)
+	if run := harness.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
+		t.Errorf("the attached session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
+	}
+	attached.close(t)
+	self.check(t, "after the attached session's start")
+
+	// with TEE only on, a session whose model calls pass no gateway of ur's starts with none of it, as threads_list
+	// answers it nothing (DESIGN-COMPUTE 47.6), only with the release's own text on ur (60.7a), and its hook still brings
+	// the run in
+	self.desk.terminal.setModels(t, ctx, "--tee-only=on")
+	const held = "thr-14-tee-only"
+	refused := openThrFolderSession(ctx, t, harness, held, self.till.dir)
+	if given := thr14Given(t, event, refused.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})); given != sidecar.SkillStandingText() {
+		t.Errorf("under TEE only a session on the person's own plan starts with\n%s", given)
+	}
+	harness.run(ctx, t, held)
+	refused.close(t)
+	self.desk.terminal.setModels(t, ctx, "--tee-only=off")
+}
+
+// The context for the model in what an attached session's start hook printed.
+func thr14Given(t testing.TB, event string, printed string) string {
+	t.Helper()
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
@@ -278,24 +302,7 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event {
 		t.Fatalf("the %s hook printed %q: %v", event, printed, err)
 	}
-	self.checkContext(t, "the attached session", answer.Output.Context)
-	if run := harness.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
-		t.Errorf("the attached session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
-	}
-	attached.close(t)
-	self.check(t, "after the attached session's start")
-
-	// with TEE only on, a session whose model calls pass no gateway of ur's starts with none of it, as threads_list
-	// answers it nothing (DESIGN-COMPUTE 47.6), and its hook still brings the run in
-	self.desk.terminal.setModels(t, ctx, "--tee-only=on")
-	const held = "thr-14-tee-only"
-	refused := openThrFolderSession(ctx, t, harness, held, self.till.dir)
-	if printed := refused.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"}); printed != "" {
-		t.Errorf("under TEE only the %s hook of a session on the person's own plan printed %q", event, printed)
-	}
-	harness.run(ctx, t, held)
-	refused.close(t)
-	self.desk.terminal.setModels(t, ctx, "--tee-only=off")
+	return answer.Output.Context
 }
 
 // Step 3: a folder of 20 repositories with 14 branches from before today is one line and one group, dropped together
