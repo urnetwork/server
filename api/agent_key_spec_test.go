@@ -138,29 +138,13 @@ func TestSpecDocumentsTheAgentKeyRefusal(t *testing.T) {
 	agentKeySpecRefusals(t)
 }
 
-// What some routes answer the bare request below before they ask who calls: 503
-// or 404 where this process does not hold their part, 400 where a request has to
-// name something. Behind the same gates, whoever asks who calls refuses the key.
-// The tests open every part that they can (openSwitchedRoutes), so a 503 is
-// taken from a binary alone that does not link the pending groups.
+// What some routes answer the bare request below before they ask who calls: 404
+// where this process does not hold their part, 400 where a request has to name
+// something. Behind the same gates, whoever asks who calls refuses the key. The
+// tests open every part that they can (openSwitchedRoutes), so a route that is
+// off answers 503 in a binary alone that does not link its tables, and
+// unlinkedRoutes names it there.
 var agentKeySpecAnswersFirst = map[string]int{
-	"DELETE /mail/direct-mx":           http.StatusServiceUnavailable,
-	"POST /mail/direct-mx":             http.StatusServiceUnavailable,
-	"GET /mail/records":                http.StatusServiceUnavailable,
-	"POST /mail/records/check":         http.StatusServiceUnavailable,
-	"POST /mail/records/repair":        http.StatusServiceUnavailable,
-	"GET /mail/status":                 http.StatusServiceUnavailable,
-	"POST /mail/burned":                http.StatusServiceUnavailable,
-	"POST /mail/disable":               http.StatusServiceUnavailable,
-	"POST /mail/enable":                http.StatusServiceUnavailable,
-	"POST /mail/enable-again":          http.StatusServiceUnavailable,
-	"POST /network/dns/connect":        http.StatusServiceUnavailable,
-	"POST /network/dns/dmarc-manage":   http.StatusServiceUnavailable,
-	"GET /sidecar/sync/poll":           http.StatusServiceUnavailable,
-	"POST /sidecar/hint":               http.StatusServiceUnavailable,
-	"POST /sidecar/push-token":         http.StatusServiceUnavailable,
-	"POST /sidecar/wake":               http.StatusServiceUnavailable,
-	"POST /smtp/dkim-keys":             http.StatusServiceUnavailable,
 	"POST /compute/credits/x402":       http.StatusNotFound,
 	"GET /sidecar/identity":            http.StatusBadRequest,
 	"GET /sidecar/signing-key/([^/]+)": http.StatusBadRequest,
@@ -168,18 +152,31 @@ var agentKeySpecAnswersFirst = map[string]int{
 	"POST /sidecar/enclave-invite":     http.StatusBadRequest,
 }
 
+// Requires w to be the answer of a route in unlinkedRoutes: 503 with Retry-After,
+// and nothing of the caller or the tables in its body.
+func requireUnlinkedAnswer(t testing.TB, key string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Errorf("%s: a binary that does not link its tables answers %d %q, Retry-After %q, want 503 with one", key, w.Code, w.Body.String(), w.Header().Get("Retry-After"))
+	}
+	if body := strings.TrimSpace(w.Body.String()); body != "" && body != `{"code":"unavailable","retry_after_ms":60000}` {
+		t.Errorf("%s: a binary that does not link its tables says %q", key, body)
+	}
+}
+
 // Requires that the real agent key authorization is refused on the route, whose
 // answer to it is w: with the refusal's own message, or, where the route answers
-// what agentKeySpecAnswersFirst says before it asks who calls, by whoever asks
-// behind the route's gates.
+// what unlinkedRoutes or agentKeySpecAnswersFirst says before it asks who calls,
+// by whoever asks behind the route's gates.
 func requireRealAgentKeyRefusal(t testing.TB, route *router.Route, w *httptest.ResponseRecorder, authorization string) {
 	t.Helper()
 	key := routeAccessKey(route)
 	first, answersFirst := agentKeySpecAnswersFirst[key]
-	if first == http.StatusServiceUnavailable && server.SidecarMg5Linked() {
-		answersFirst = false
+	unlinked := unlinkedRoutes[key]
+	if unlinked {
+		requireUnlinkedAnswer(t, key, w)
 	}
-	if answersFirst && w.Code == first {
+	if unlinked || answersFirst && w.Code == first {
 		var authErr error
 		serveStubbedSignIn(route, authorization, &authErr)
 		if !errors.Is(authErr, session.ErrAgentKeyRouteRefused) {
@@ -208,6 +205,11 @@ func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
 		for key := range agentKeySpecAnswersFirst {
 			if !refusals[key] {
 				t.Errorf("agentKeySpecAnswersFirst names %s, which the spec does not say refuses an agent key", key)
+			}
+		}
+		for key := range unlinkedRoutes {
+			if !refusals[key] {
+				t.Errorf("unlinkedRoutes names %s, which the spec does not say refuses an agent key", key)
 			}
 		}
 		for key := range refusals {
