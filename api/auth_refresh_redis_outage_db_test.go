@@ -26,10 +26,7 @@ func TestNetworkRefreshKeepsItsSessionWhileRedisDialsTimeOut(t *testing.T) {
 		self := newRouteAccessDbFixture(t, ctx)
 
 		// a tracked sign-in: the renewal registers the root token's session
-		tracked := self.networkRefresh(t, self.rootToken)
-		if tracked.SessionId == nil {
-			t.Fatal("the renewed network token carries no session")
-		}
+		tracked := self.trackedSignIn(t)
 
 		_, pop := server.Testing_StallAuthRedisDials(48)
 		w := self.serve(http.MethodPost, "/auth/network-refresh", "Bearer "+tracked.Testing_Sign(), nil)

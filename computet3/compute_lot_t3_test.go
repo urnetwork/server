@@ -299,9 +299,10 @@ func TestComputeChargebackReviewedLetsLaterCreditBeUsed(t *testing.T) {
 		if account := ledger.account(); account.SettledNanoUsd != computeT3Usd(18) || clocked.remaining(bought.Lot.LotId) != computeT3Usd(18) {
 			t.Fatalf("after the review: settled %d, the later lot %d", account.SettledNanoUsd, clocked.remaining(bought.Lot.LotId))
 		}
-		ledger.call(computeT3Usd(5), computeT3Usd(4))
+		// within what the agent has left of its $5 day (DESIGN-COMPUTE.md 16.5), of which the settled row took 2
+		ledger.call(computeT3Usd(3), computeT3Usd(2))
 		ledger.book()
-		if remaining := clocked.remaining(bought.Lot.LotId); remaining != computeT3Usd(14) {
+		if remaining := clocked.remaining(bought.Lot.LotId); remaining != computeT3Usd(16) {
 			t.Fatalf("a call after the review left %d of the later lot", remaining)
 		}
 
@@ -337,10 +338,14 @@ func TestComputeStripeRefundSuspendsNothingAndALaterChargebackDoes(t *testing.T)
 			}
 			return suspended
 		}
-		if suspended() || ledger.account().State == model.ComputeAccountStateSuspended {
-			t.Fatalf("the refund suspended the network: %+v", ledger.account())
+		// the refund took the only credit, so the balance alone suspends (DESIGN-COMPUTE.md 9.11, 9.12) until the next purchase
+		if suspended() {
+			t.Fatalf("the refund suspended the network as a chargeback does: %+v", ledger.account())
 		}
 		clocked.purchase(ledger.networkId, computeT3Usd(20), nil)
+		if account := ledger.account(); suspended() || account.State != model.ComputeAccountStateActive {
+			t.Fatalf("after the purchase that followed the refund: %+v", account)
+		}
 		promotion := clocked.promotion(ledger.networkId, computeT3Usd(3))
 		ledger.rebuildFromLedger()
 		ledger.release(ledger.admit(computeT3Usd(1)).OpKey)

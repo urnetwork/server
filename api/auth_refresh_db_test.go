@@ -104,6 +104,51 @@ func (self *routeAccessDbFixture) networkRefresh(t testing.TB, presented string)
 	return renewed
 }
 
+// untaggedMintCount reads urnetwork_session_mint_untagged_total over its kinds:
+// the mints that signed a token without its session, since Redis did not
+// register the session within the mint's budget.
+func untaggedMintCount(t testing.TB) float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "urnetwork_session_mint_untagged_total" {
+			continue
+		}
+		count := 0.0
+		for _, metric := range family.Metric {
+			count += metric.GetCounter().GetValue()
+		}
+		return count
+	}
+	t.Fatal("urnetwork_session_mint_untagged_total is missing")
+	return 0
+}
+
+// trackedSignIn renews the root token to one that carries its session. A mint
+// that Redis does not answer within its budget signs the token without the
+// session and counts it, and the token gets it at its next refresh
+// (session/session_mint_untagged.go), so a renewal is asked for again after a
+// counted one and after no other.
+func (self *routeAccessDbFixture) trackedSignIn(t testing.TB) *session.ByJwt {
+	t.Helper()
+	const maxRenewals = 5
+	for range maxRenewals {
+		untagged := untaggedMintCount(t)
+		tracked := self.networkRefresh(t, self.rootToken)
+		if tracked.SessionId != nil {
+			return tracked
+		}
+		if untaggedMintCount(t) == untagged {
+			t.Fatal("the renewed network token carries no session, and no mint was counted as untagged")
+		}
+	}
+	t.Fatalf("Redis registered no session within the mint's budget in %d renewals", maxRenewals)
+	return nil
+}
+
 func (self *routeAccessDbFixture) setCredentialChangeTime(t testing.TB, changeTime time.Time) {
 	t.Helper()
 	server.Tx(self.ctx, func(tx server.PgTx) {
@@ -528,10 +573,7 @@ func TestNetworkRefreshRefusesASessionRevokedInTheMintGap(t *testing.T) {
 		self := newRouteAccessDbFixture(t, ctx)
 
 		// a tracked sign-in: the renewal registers the root token's session
-		tracked := self.networkRefresh(t, self.rootToken)
-		if tracked.SessionId == nil {
-			t.Fatal("the renewed network token carries no session")
-		}
+		tracked := self.trackedSignIn(t)
 		hooked := false
 		var w *httptest.ResponseRecorder
 		requireNetworkRefreshCounted(t, "state_invalid", func() {
