@@ -514,8 +514,10 @@ func TestForceCloseHealthyFinalizationSkipsDisputeSettlement(t *testing.T) {
 
 // A failed dispute settlement must retain its reservation, including when this
 // sweep created the dispute. Non-disputed malformed quarantine is a separate policy.
-// The reports are exact: an id-less checkpoint of 0 is a legacy lower bound
-// that expiry settles at the mean rather than disputes (ca4b5c3d).
+// The reports are exact: an id-less checkpoint is a legacy lower bound that
+// expiry settles at the mean rather than disputes (ca4b5c3d). The sender's
+// checkpoint counts a byte: one of none is its use report, which disputes
+// nothing (contract_use_report.go).
 func TestForceCloseDisputeSettlementFailureRollsBack(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -523,7 +525,7 @@ func TestForceCloseDisputeSettlementFailureRollsBack(t *testing.T) {
 		ctx := t.Context()
 		const escrow = ByteCount(32 * 1024 * 1024)
 		fixtures := []*forceCloseDisputeFixture{
-			newExactForceCloseDisputeFixture(t, ctx, true, false, 0, 4*escrow, escrow),
+			newExactForceCloseDisputeFixture(t, ctx, true, false, 1, 4*escrow, escrow),
 			newExactForceCloseDisputeFixture(t, ctx, false, false, 0, 4*escrow, escrow),
 		}
 		connect.AssertEqual(t, false, fixtures[0].state(t, ctx).dispute)

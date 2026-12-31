@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -266,6 +267,9 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 		}
 	}
 	result.Outcome = ContractOutcomeSettled
+	owner.reports = slices.DeleteFunc(owner.reports, func(report contractSettlementReport) bool {
+		return contractCloseIsUseReport(report.party, report.byteCount, report.checkpoint)
+	})
 	result.Requested, _ = deadlineReportAmounts(owner.reports, result.Outcome, &result.Adjustments)
 	participants, originNetworkId, err := contractParticipantsFromOwnerInTx(ctx, tx, contractId, owner.participants, nil)
 	if err != nil {
