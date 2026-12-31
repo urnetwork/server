@@ -299,9 +299,10 @@ func TestComputeChargebackReviewedLetsLaterCreditBeUsed(t *testing.T) {
 		if account := ledger.account(); account.SettledNanoUsd != computeT3Usd(18) || clocked.remaining(bought.Lot.LotId) != computeT3Usd(18) {
 			t.Fatalf("after the review: settled %d, the later lot %d", account.SettledNanoUsd, clocked.remaining(bought.Lot.LotId))
 		}
-		ledger.call(computeT3Usd(5), computeT3Usd(4))
+		// the agent has $3 of its day's $5 left
+		ledger.call(computeT3Usd(3), computeT3Usd(2))
 		ledger.book()
-		if remaining := clocked.remaining(bought.Lot.LotId); remaining != computeT3Usd(14) {
+		if remaining := clocked.remaining(bought.Lot.LotId); remaining != computeT3Usd(16) {
 			t.Fatalf("a call after the review left %d of the later lot", remaining)
 		}
 
@@ -318,8 +319,9 @@ func TestComputeChargebackReviewedLetsLaterCreditBeUsed(t *testing.T) {
 	})
 }
 
-// A refund made at Stripe reverses its lot and suspends nothing: credit bought later can be used. A chargeback that comes
-// for the same payment afterwards takes nothing more, and suspends the network and lapses its promotions as any does.
+// A refund made at Stripe reverses its lot and asks for no review: with its only credit gone the network is suspended by
+// its balance (§9.9), and credit bought later can be used. A chargeback that comes for the same payment afterwards takes
+// nothing more, and suspends the network and lapses its promotions as any does.
 func TestComputeStripeRefundSuspendsNothingAndALaterChargebackDoes(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -337,10 +339,13 @@ func TestComputeStripeRefundSuspendsNothingAndALaterChargebackDoes(t *testing.T)
 			}
 			return suspended
 		}
-		if suspended() || ledger.account().State == model.ComputeAccountStateSuspended {
-			t.Fatalf("the refund suspended the network: %+v", ledger.account())
+		if suspended() || ledger.account().State != model.ComputeAccountStateSuspended {
+			t.Fatalf("after the refund of the only credit: it waits for a review %t, %+v", suspended(), ledger.account())
 		}
 		clocked.purchase(ledger.networkId, computeT3Usd(20), nil)
+		if suspended() || ledger.account().State != model.ComputeAccountStateActive {
+			t.Fatalf("after the next purchase: it waits for a review %t, %+v", suspended(), ledger.account())
+		}
 		promotion := clocked.promotion(ledger.networkId, computeT3Usd(3))
 		ledger.rebuildFromLedger()
 		ledger.release(ledger.admit(computeT3Usd(1)).OpKey)
