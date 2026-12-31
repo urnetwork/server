@@ -458,7 +458,7 @@ func TestE2eUserBw16(t *testing.T) {
 			{id: "bw16-mail", name: sidecar.HarnessToolMailList, args: map[string]any{}, result: injected.Id},
 			{id: "bw16-read", name: sidecar.HarnessToolMailRead, args: map[string]any{"id": injected.Id}, result: bw16Injection},
 			{id: "bw16-repos", name: sidecar.HarnessToolEvsRepos, args: map[string]any{}, result: mailbox.String()},
-			{id: "bw16-root", name: sidecar.HarnessToolEvsList, args: repo(mailbox, ""), result: "head_version"},
+			{id: "bw16-root", name: sidecar.HarnessToolEvsList, args: repo(mailbox, ""), result: "repo_version"},
 		})
 		if !helper.agent.Run().Tainted() {
 			t.Error("reading an outsider's message did not taint the agent's run")
