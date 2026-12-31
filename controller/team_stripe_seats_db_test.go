@@ -911,7 +911,7 @@ func TestTeamYearRenewalsFirstMonthHasItsRevenue(t *testing.T) {
 		renewed := team.end.Add(5 * time.Minute)
 		defer testSetTeamSeatsNow(renewed)()
 		connect.AssertEqual(t, len(model.AdvanceTeamSeatPeriods(ctx, renewed)), 1)
-		// both are 30 days of a year of 365, rounded down
+		// both are 30 days of a year of 365, each to the nearest nano cent
 		opened := revenueAt(team.end)
 		if opened < first-1 || first+1 < opened {
 			t.Fatalf("the renewal's first month has %d of the year's revenue, and the first year's had %d", opened, first)
