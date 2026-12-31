@@ -4,6 +4,7 @@
 package server
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,21 @@ var backupUserAndProviderReviewed = map[string]string{
 	"provider_bandwidth_quota":    "client_id is the measured provider, and provider_bandwidth_quota_id the row's own id: no user",
 	"proxy_exit_assignment":       "a hosted proxy's fixed exit, which a restored proxy needs",
 	"proxy_device_config":         "a hosted proxy's settings, whose json names the provider it is pinned to",
+}
+
+// Sidecar's compute ledger (DESIGN-COMPUTE.md §9), once its groups are linked or
+// registered. Its provider column is a small number for the company that serves
+// a model, a search or an enclave, and never another user of the network. The
+// rows are what a network was billed, which a restore needs.
+var backupComputeProviderReviewed = map[string]string{
+	"compute_charge":           "a company's number; the main dump holds none of its rows, some of which live 72 hours",
+	"compute_charge_day":       "a company's number, in a network's bill by day",
+	"compute_charge_total":     "a company's number, in a network's totals",
+	"compute_direct_mismatch":  "a company's number, beside a call whose receipt named another model",
+	"compute_dispute":          "a company's number, beside the units a bill is disputed by",
+	"compute_enclave":          "a company's number and its name for the machine",
+	"compute_op":               "a company's number; the main dump holds none of its rows, which live 24 to 72 hours",
+	"compute_overrun_question": "a company's number, beside a network's answer about its overruns",
 }
 
 // Every table with a column for a provider and one for a user is found by the
@@ -59,12 +75,16 @@ func TestBackupTablesNamingAUserAndAProviderAreReviewed(t *testing.T) {
 		for _, table := range read(`SELECT relname::text FROM pg_class WHERE relkind IN ('r', 'p')`) {
 			exists[table] = true
 		}
+		reviewed := maps.Clone(backupUserAndProviderReviewed)
+		if exists["compute_op"] {
+			maps.Copy(reviewed, backupComputeProviderReviewed)
+		}
 		for _, table := range suspects {
-			if !contracts[table] && backupUserAndProviderReviewed[table] == "" {
+			if !contracts[table] && reviewed[table] == "" {
 				t.Errorf("%s may say which provider somebody uses: take it out of the backups (backupCopyStatements), or say in backupUserAndProviderReviewed why it may stay", table)
 			}
 		}
-		for table := range backupUserAndProviderReviewed {
+		for table := range reviewed {
 			if !exists[table] || contracts[table] {
 				t.Errorf("%s is reviewed, but exists is %t and a contract table %t", table, exists[table], contracts[table])
 			}
