@@ -12,6 +12,8 @@ package model
 
 import (
 	"context"
+	"iter"
+	"maps"
 	"testing"
 	"time"
 
@@ -198,31 +200,23 @@ func proDailyGrantTestKinds(t testing.TB, ctx context.Context, byteCounts map[se
 	return kinds
 }
 
-// The bytes each balance funded in the contract's settlement sweeps.
-func testingProDailyGrantSweptBytes(t testing.TB, ctx context.Context, contractId server.Id) map[server.Id]ByteCount {
+// Applies the waiting debits of the balances and returns the bytes each has
+// given since it was granted. The provider's earnings do not name the balance.
+func testingProDailyGrantChargedBytes(t testing.TB, ctx context.Context, balanceIds iter.Seq[server.Id]) map[server.Id]ByteCount {
 	t.Helper()
-	swept := map[server.Id]ByteCount{}
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT balance_id, SUM(payout_byte_count)::bigint
-				FROM transfer_escrow_sweep
-				WHERE contract_id = $1
-				GROUP BY balance_id
-			`,
-			contractId,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var balanceId server.Id
-				var byteCount ByteCount
-				server.Raise(result.Scan(&balanceId, &byteCount))
-				swept[balanceId] = byteCount
-			}
+	charged := map[server.Id]ByteCount{}
+	for balanceId := range balanceIds {
+		if _, _, busy, err := flushTransferDebitBalance(ctx, balanceId); err != nil || busy {
+			t.Fatal("the settlement's debit was not applied", busy, err)
+		}
+		server.Db(ctx, func(conn server.PgConn) {
+			var byteCount ByteCount
+			server.Raise(conn.QueryRow(ctx, `SELECT start_balance_byte_count - balance_byte_count FROM transfer_balance WHERE balance_id = $1`,
+				balanceId).Scan(&byteCount))
+			charged[balanceId] = byteCount
 		})
-	})
-	return swept
+	}
+	return charged
 }
 
 // A Pro network spends its paid cycle grant before the daily free grant on
@@ -315,9 +309,16 @@ func TestProNetworkContractAcrossBothGrantsChargesThePaidGrantFirst(t *testing.T
 		if err := CloseContract(ctx, escrow.ContractId, clients.providerId, 2*Mib, false); err != nil {
 			t.Fatal(err)
 		}
-		swept := testingProDailyGrantSweptBytes(t, ctx, escrow.ContractId)
-		if sweptKinds := proDailyGrantTestKinds(t, ctx, swept); swept[cycleGrantId] != 2*Mib || sweptKinds[GrantKindFree] != 0 {
-			t.Errorf("settlement charged cycle %d daily %d, want all 2 MiB used to the paid cycle grant", swept[cycleGrantId], sweptKinds[GrantKindFree])
+		charged := testingProDailyGrantChargedBytes(t, ctx, maps.Keys(allocations))
+		if chargedKinds := proDailyGrantTestKinds(t, ctx, charged); charged[cycleGrantId] != 2*Mib || chargedKinds[GrantKindFree] != 0 {
+			t.Errorf("settlement charged cycle %d daily %d, want all 2 MiB used to the paid cycle grant", charged[cycleGrantId], chargedKinds[GrantKindFree])
+		}
+		earned := ByteCount(0)
+		for _, amount := range contractPayoutTestAmounts(t, ctx, escrow.ContractId) {
+			earned += amount.byteCount
+		}
+		if earned != 2*Mib {
+			t.Errorf("settlement paid %d bytes, want the 2 MiB used", earned)
 		}
 	})
 }
