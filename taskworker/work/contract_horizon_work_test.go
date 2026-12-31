@@ -133,8 +133,8 @@ func TestRemoveContractsPastHorizonCheckpointsAndRearms(t *testing.T) {
 	})
 }
 
-// Two workers, the code's count: the worker whose batch waits past the lock
-// bound stops the run, the retry's args carry both ranges, each at its last
+// Two workers, as the control sets them: the worker whose batch waits past the
+// lock bound stops the run, the retry's args carry both ranges, each at its last
 // committed position, and the resumed run finishes both and rearms its
 // successor with them.
 func TestRemoveContractsPastHorizonCheckpointsEveryWorkerRange(t *testing.T) {
@@ -150,6 +150,7 @@ func TestRemoveContractsPastHorizonCheckpointsEveryWorkerRange(t *testing.T) {
 			model.ContractHorizonControlFieldMode:             "on",
 			model.ContractHorizonControlFieldBatchSize:        "125",
 			model.ContractHorizonControlFieldMaxRowsPerSecond: "2000",
+			model.ContractHorizonControlFieldWorkers:          "2",
 		}))
 		defer func() {
 			removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -157,9 +158,6 @@ func TestRemoveContractsPastHorizonCheckpointsEveryWorkerRange(t *testing.T) {
 			server.Raise(model.RemoveContractHorizonControl(removeCtx))
 		}()
 		settings := model.DefaultContractHorizonSettings()
-		if settings.Workers != 2 {
-			t.Fatal("the code's count of workers is not two", settings.Workers)
-		}
 
 		// 260 canceled contracts minted and closed 120 days ago, alternately
 		// in the first worker's range (last byte 0x01) and the second's (0x81)
