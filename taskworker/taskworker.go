@@ -200,7 +200,8 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleSetMissingConnectionLocations(clientSession, tx)
 		work.ScheduleRemoveLocationLookupResults(clientSession, tx)
 		work.ScheduleRemoveCompletedContracts(clientSession, tx)
-		// idle until the runtime control `{contract_horizon}control` sets a mode
+		// runs at the code's horizon unless the runtime control
+		// `{contract_horizon}control` sets another or turns it off
 		work.ScheduleRemoveContractsPastHorizon(clientSession, tx)
 		// idle until the runtime control `{contract_origin_unlink}control`
 		// sets a mode

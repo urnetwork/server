@@ -53,6 +53,7 @@ Usage:
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
     bringyourctl db contract-origin-unlink [--mode=<mode>] [--max-rows-per-second=<n>] [--age-days=<n>] [--remove]
+    bringyourctl db contract-horizon [--mode=<mode>] [--max-rows-per-second=<n>] [--horizon-days=<n>] [--past-published] [--remove]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
@@ -339,11 +340,13 @@ Options:
                    drops nothing early from the next retention pass. With
                    db contract-origin-unlink, set the unlink's mode: off,
                    dry_run (reads and counts, changes nothing) or on, from
-                   its next batch.
+                   its next batch. With db contract-horizon, the same for the
+                   contract horizon reaper.
     --max-rows-per-second=<n>  With db close-evidence-retention, set the
                    brake's rate: rows deleted a second, at most 5000; 0 stops
-                   the deletes. With db contract-origin-unlink, the contracts
-                   read a second, at most 5000; 0 is off.
+                   the deletes. With db contract-origin-unlink and db
+                   contract-horizon, the contracts read a second, at most
+                   5000; 0 is off.
                    With db contract-legacy-export capture, the rows staged a
                    second (default 30000).
     --remove       With db close-evidence-retention, delete the brake, so the
@@ -351,7 +354,15 @@ Options:
                    usage-archive-export, delete the export control, so no
                    week of the usage archive drops before its 52 weeks. With
                    db contract-origin-unlink, delete the control, so the
-                   code's settings apply (mode off).
+                   code's settings apply (mode off). With db
+                   contract-horizon, delete the control, so the code's
+                   settings apply (mode on, 16 days).
+    --horizon-days=<n>  With db contract-horizon, how long past its close a
+                   contract is kept, in whole days (14 to 18). The published
+                   texts give 16, and 18 while a weekly settlement is late.
+    --past-published  With db contract-horizon --horizon-days, admit more than
+                   18 days, up to 91. Only after the published texts (privacy
+                   policy, threat model, law enforcement page) say so.
     --age-days=<n> With db contract-origin-unlink, the window in whole days
                    (14 to 91): a contract keeps its origin until this long
                    past its creation and its close.
@@ -617,6 +628,8 @@ func main() {
 			dbCloseEvidenceRetention(opts)
 		} else if contractOriginUnlink, _ := opts.Bool("contract-origin-unlink"); contractOriginUnlink {
 			dbContractOriginUnlink(opts)
+		} else if contractHorizon, _ := opts.Bool("contract-horizon"); contractHorizon {
+			dbContractHorizon(opts)
 		} else if usageArchiveExport, _ := opts.Bool("usage-archive-export"); usageArchiveExport {
 			dbUsageArchiveExport(opts)
 		} else if reindexIndex, _ := opts.Bool("reindex-index"); reindexIndex {
@@ -1292,6 +1305,93 @@ func contractOriginUnlinkControlChange(opts docopt.Opts, settings *model.Contrac
 			return nil, false, fmt.Errorf("--age-days must be whole days from %d to %d, not %q", minDays, maxDays, ageDays)
 		}
 		fields[model.ContractOriginUnlinkControlFieldAgeDays] = ageDays
+	}
+	if remove && 0 < len(fields) {
+		return nil, false, errors.New("--remove deletes the control; set fields without it")
+	}
+	return
+}
+
+// dbContractHorizon prints the contract horizon reaper's control
+// ({contract_horizon}control, model.RemoveContractsPastHorizon) and the
+// effective control it narrows the code settings to, after setting its fields
+// with --mode, --max-rows-per-second and --horizon-days, or deleting it with
+// --remove. The taskworker reads the control before every batch, so a change
+// applies from the next batch.
+func dbContractHorizon(opts docopt.Opts) {
+	ctx := context.Background()
+	settings := model.DefaultContractHorizonSettings()
+	fields, remove, err := contractHorizonControlChange(opts, settings)
+	if err != nil {
+		panic(err)
+	}
+	if remove || 0 < len(fields) {
+		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if remove {
+			server.Raise(model.RemoveContractHorizonControl(writeCtx))
+		}
+		server.Raise(model.SetContractHorizonControl(writeCtx, fields))
+	}
+	stored, err := model.GetContractHorizonControlFields(ctx, settings)
+	server.Raise(err)
+	control := model.NarrowContractHorizonControl(stored, settings)
+	fmt.Printf(
+		"Contract horizon control: %v, mode %s at up to %g contracts a second, horizon %d days (up to %d while an SN epoch is not yet recorded)\n",
+		stored, control.Mode, control.MaxRowsPerSecond, int64(control.Horizon/(24*time.Hour)),
+		int64(max(control.Horizon, model.ContractHorizonSnHold)/(24*time.Hour)),
+	)
+}
+
+// The control fields and removal the options ask for. A mode other than off,
+// dry_run or on, a rate that is not a number from zero to the code's ceiling,
+// a horizon outside the floor and the published horizon in whole days, and
+// --remove with fields are refused. --past-published moves the horizon's upper
+// end to the code's longest and is refused without a horizon past the
+// published one. Every horizon writes whether it was asked for, so a later one
+// takes the permission back.
+func contractHorizonControlChange(opts docopt.Opts, settings *model.ContractHorizonSettings) (fields map[string]string, remove bool, err error) {
+	const day = 24 * time.Hour
+	fields = map[string]string{}
+	remove, _ = opts.Bool("--remove")
+	pastPublished, _ := opts.Bool("--past-published")
+	if mode, _ := opts.String("--mode"); mode != "" {
+		if _, ok := model.ParseContractHorizonMode(mode); !ok || mode != strings.TrimSpace(mode) {
+			return nil, false, fmt.Errorf("--mode must be off, dry_run or on, not %q", mode)
+		}
+		fields[model.ContractHorizonControlFieldMode] = mode
+	}
+	if rate, _ := opts.String("--max-rows-per-second"); rate != "" {
+		value, parseErr := strconv.ParseFloat(rate, 64)
+		if parseErr != nil || math.IsNaN(value) || value < 0 || settings.MaxRowsPerSecond < value {
+			return nil, false, fmt.Errorf("--max-rows-per-second must be a rate from 0 to %g, not %q", settings.MaxRowsPerSecond, rate)
+		}
+		fields[model.ContractHorizonControlFieldMaxRowsPerSecond] = rate
+	}
+	horizonDays, _ := opts.String("--horizon-days")
+	if horizonDays != "" {
+		publishedDays := int64(model.ContractHorizonPublished / day)
+		minDays, maxDays := int64(model.ContractHorizonFloor/day), publishedDays
+		if pastPublished {
+			maxDays = int64(settings.MaxHorizon / day)
+		}
+		value, parseErr := strconv.ParseInt(horizonDays, 10, 64)
+		if parseErr != nil || value < minDays || maxDays < value {
+			if parseErr == nil && !pastPublished && publishedDays < value {
+				return nil, false, fmt.Errorf("--horizon-days %d is longer than the %d days the published texts give a contract; change them first, then add --past-published", value, publishedDays)
+			}
+			return nil, false, fmt.Errorf("--horizon-days must be whole days from %d to %d, not %q", minDays, maxDays, horizonDays)
+		}
+		if pastPublished && value <= publishedDays {
+			return nil, false, fmt.Errorf("--past-published is for a horizon past %d days, not %d", publishedDays, value)
+		}
+		fields[model.ContractHorizonControlFieldHorizonDays] = horizonDays
+		fields[model.ContractHorizonControlFieldPastPublished] = "no"
+		if pastPublished {
+			fields[model.ContractHorizonControlFieldPastPublished] = model.ContractHorizonControlPastPublishedYes
+		}
+	} else if pastPublished {
+		return nil, false, errors.New("--past-published needs --horizon-days")
 	}
 	if remove && 0 < len(fields) {
 		return nil, false, errors.New("--remove deletes the control; set fields without it")

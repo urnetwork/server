@@ -337,12 +337,12 @@ func TestContractHorizonCursorRangesRoundTrip(t *testing.T) {
 }
 
 // Pure: the control sets the count of workers from one to the code's most;
-// absent, the code's default, two; a value that does not parse is one, the
+// absent, the code's default, four; a value that does not parse is one, the
 // narrowest.
 func TestNarrowContractHorizonControlWorkers(t *testing.T) {
 	settings := DefaultContractHorizonSettings()
-	if settings.Workers != 2 || settings.MaxWorkers != 4 {
-		t.Fatal("the code's workers are not two, at most four", settings.Workers, settings.MaxWorkers)
+	if settings.Workers != 4 || settings.MaxWorkers != 4 {
+		t.Fatal("the code's workers are not four, at most four", settings.Workers, settings.MaxWorkers)
 	}
 	for _, sample := range []struct {
 		name    string
@@ -350,8 +350,8 @@ func TestNarrowContractHorizonControlWorkers(t *testing.T) {
 		mutate  func(*ContractHorizonSettings)
 		workers int
 	}{
-		{name: "absent", fields: map[string]string{}, workers: 2},
-		{name: "control without workers", fields: map[string]string{"mode": "on"}, workers: 2},
+		{name: "absent", fields: map[string]string{}, workers: 4},
+		{name: "control without workers", fields: map[string]string{"mode": "on"}, workers: 4},
 		{name: "one, the single pass", fields: map[string]string{"workers": "1"}, workers: 1},
 		{name: "three", fields: map[string]string{"workers": " 3 "}, workers: 3},
 		{name: "the most", fields: map[string]string{"workers": "4"}, workers: 4},
