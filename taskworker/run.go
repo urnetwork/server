@@ -175,6 +175,9 @@ func startTaskworkerRuntime(admission context.Context, ctx context.Context, canc
 	// Retention is a best-effort lifetime observer. Its local reaper must not
 	// inherit the finite scheduling attempt, and storage I/O cannot gate work.
 	owner.lifetime.Go(func() { server.HandleError(func() { controller.ApplyBlobRetention(ctx) }) })
+	// the keys of the contracts' user side: held for the closes, ended on time
+	owner.lifetime.Go(func() { server.HandleError(func() { model.RunContractUserKeys(ctx) }) })
+	owner.lifetime.Go(func() { server.HandleError(func() { model.RunContractUserKeySweeps(ctx) }) })
 	// the extender directory signer of the records and revocations the works
 	// sign (G8, connect PLATFORM-AUTH.md §12); none without WARP_HOST
 	if options.WorkloadProfile == WorkloadProfileProduction {

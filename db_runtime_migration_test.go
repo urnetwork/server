@@ -233,12 +233,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // leaves out, 1097 (contract_usage_answer_schema.go): a nullable column that every
 // close writes and a new table that every close reads; a head without them fails those
 // statements, so they take no allowance.
-// Binaries require the full head 1097. Pinned to this list: whoever appends
-// migration 1098 updates this test, and decides there whether binaries with it
+// Then the keys of the contracts' user side and their switches, 1098 and 1099
+// (contract_user_key_schema.go): two new tables that the api, connect and the
+// taskworker that ship with them read; a head without them fails those reads, so they
+// take no allowance.
+// Binaries require the full head 1099. Pinned to this list: whoever appends
+// migration 1100 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1097 || required != 1097 {
-		t.Fatalf("%d migrations require head %d, want 1097 requiring 1097", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1099 || required != 1099 {
+		t.Fatalf("%d migrations require head %d, want 1099 requiring 1099", count, required)
 	}
 }
 

@@ -67,6 +67,8 @@ type contractUsageAnswer struct {
 	payerIsOrigin bool
 	// bit i is set when the snapshot's provider i is on the origin's network
 	ownShares uint64
+	// for the judge of zero-carry providers (contract_user_judge.go)
+	judgement contractUserJudgement
 }
 
 // The names a close answers from, held only in the closing process: the usage
@@ -76,6 +78,9 @@ type contractUsageAnswer struct {
 type contractUsageOrigin struct {
 	networkId      server.Id
 	payerNetworkId *server.Id
+	// the provider of an ordinary contract, which the judge of zero-carry
+	// providers reads by its destination; nil for a return contract
+	judgedClientId *server.Id
 }
 
 // The answer for a snapshot's providers, or nil when there is none to give: no
@@ -105,7 +110,7 @@ func newContractUsageAnswer(origin *contractUsageOrigin, providers []contractPro
 }
 
 func (self *contractUsageAnswer) encode() int64 {
-	value := int64(self.funding) | int64(self.ownShares)<<contractUsageAnswerSharesBit
+	value := int64(self.funding) | self.judgement.encode()<<contractUsageAnswerOtherBit | int64(self.ownShares)<<contractUsageAnswerSharesBit
 	if self.payerIsOrigin {
 		value |= 1 << contractUsageAnswerPayerBit
 	}
@@ -119,6 +124,7 @@ func decodeContractUsageAnswer(value int64, providerCount int) (*contractUsageAn
 	answer := &contractUsageAnswer{
 		funding:       contractUsageFunding(value & contractUsageAnswerFundingMask),
 		payerIsOrigin: value&(1<<contractUsageAnswerPayerBit) != 0,
+		judgement:     decodeContractUserJudgement(value >> contractUsageAnswerOtherBit),
 	}
 	if value < 0 || answer.funding == 0 ||
 		(answer.payerIsOrigin && answer.funding == contractUsageUnfunded) ||
@@ -147,11 +153,12 @@ func contractUsageArgsInTx(ctx context.Context, tx server.PgTx, usage any) (snap
 	origin := (*contractUsageOrigin)(nil)
 	providers := []contractProviderUsage(nil)
 	switch value := usage.(type) {
+	case nil:
 	case *contractUsageSnapshot:
-		if value == nil {
-			return usage, nil
+		// nil for a legacy direction, which has no usage origin
+		if value != nil {
+			origin, providers = value.origin, value.Providers
 		}
-		origin, providers = value.origin, value.Providers
 	case *contractRetainedUsage:
 		usage = value.raw
 		if value.snapshot == nil {
@@ -161,18 +168,19 @@ func contractUsageArgsInTx(ctx context.Context, tx server.PgTx, usage any) (snap
 	default:
 		return usage, nil
 	}
-	if origin == nil {
+	var given *contractUsageAnswer
+	if origin != nil {
+		// while none was published, nothing says which payers measure: no
+		// answer rather than a wrong one
+		if measurement := contractMeasurementNetworks.get(ctx, tx); measurement.published {
+			given = newContractUsageAnswer(origin, providers, measurement.networkIds)
+		}
+	}
+	if given == nil {
 		return usage, nil
 	}
-	measurement := contractMeasurementNetworks.get(ctx, tx)
-	if !measurement.published {
-		// nothing says which payers measure: no answer rather than a wrong one
-		return usage, nil
-	}
-	if given := newContractUsageAnswer(origin, providers, measurement.networkIds); given != nil {
-		return usage, given.encode()
-	}
-	return usage, nil
+	given.judgement = judgeContractUserInTx(ctx, tx, origin)
+	return usage, given.encode()
 }
 
 // What the epoch reader takes from a contract beside its snapshot, from its

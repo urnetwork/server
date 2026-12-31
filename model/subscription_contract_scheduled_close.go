@@ -386,11 +386,12 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 		// kicked; an active one is not touched.
 		posts = append(posts, transferDebitWakePost(ctx, journaledBalanceIds))
 	}
+	nameless := contractUserCuts.get(ctx, tx).SideRecords
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		queueEscrowSettlementUpdates(batch, contractId, deadline, payouts)
-		for key, payout := range participantPayouts {
-			batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-				payout.payoutByteCount, payout.payout, payout.providerPayouts)
+		for _, sweep := range contractSweeps(contractId, participantPayouts, nameless) {
+			batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+				sweep.payoutByteCount, sweep.payout, sweep.providerPayouts)
 		}
 	})
 	// Exact earnings are the sweeps above; no lifetime provider totals are

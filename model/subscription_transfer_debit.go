@@ -547,6 +547,16 @@ var transferDebitSettleEscrowsSql = `UPDATE transfer_escrow AS escrow
        WHERE escrow.balance_id=$1 AND escrow.contract_id=entry.contract_id AND ` + contractIdDaysBoundSql("escrow.contract_id") + `
            AND escrow.redis_reserved AND NOT escrow.settled`
 
+// Removes the charged escrow rows of a batch's contracts, bound to the days of
+// the batch as transferDebitSettleEscrowsSql is. A row says which balance, and
+// so which account, used the contract; once its debit is applied and its
+// reservation released, nothing reads it again: what still asks for a
+// contract's escrow asks for an unsettled one.
+var transferDebitRemoveEscrowsSql = `DELETE FROM transfer_escrow AS escrow
+       USING unnest($2::uuid[]) AS entry(contract_id)
+       WHERE escrow.balance_id=$1 AND escrow.contract_id=entry.contract_id AND ` + contractIdDaysBoundSql("escrow.contract_id") + `
+           AND escrow.settled`
+
 // One batch on the balance owner's admitted run. Owning the run, the batch
 // never waits between its apply and its cleanup, and no other owner of the
 // grant runs between them. SKIP LOCKED keeps the compatibility guard against
@@ -660,6 +670,9 @@ func flushTransferDebitBatch(ctx context.Context, run *server.PgOwnedRun, balanc
 		run.Tx(ctx, func(tx server.PgTx) {
 			tag := server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_debit_journal WHERE balance_id=$1 AND contract_id=ANY($2) AND applied`, balanceId, ids))
 			deletedCount = int(tag.RowsAffected())
+			if contractUserCuts.get(ctx, tx).SideRecords {
+				server.RaisePgResult(tx.Exec(ctx, renderContractIdDays(transferDebitRemoveEscrowsSql, ids...), balanceId, ids))
+			}
 		}, server.TxReadCommitted, &phase)
 		releasedCount = deletedCount
 		operation = ""

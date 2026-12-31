@@ -3601,8 +3601,20 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		returnErr = fmt.Errorf("Contract not found: %s", contractId.String())
 		return
 	}
+	if party == "" && requestedParty == "" && outcome != nil {
+		// The contract is over and its user was taken out of the row, so a late
+		// report from the user matches neither end. It is answered as the user's:
+		// an exact retry is known again, anything else came too late.
+		switch (server.Id{}) {
+		case sourceId:
+			party = ContractPartySource
+		case destinationId:
+			party = ContractPartyDestination
+		}
+	}
 	if party == "" {
-		returnErr = fmt.Errorf("Client is not a party to the contract: %s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
+		// the text goes to logs, which must not say who used which provider
+		returnErr = fmt.Errorf("Client is not a party to the contract: %s", contractId.String())
 		return
 	}
 	if reportId != nil {
@@ -3629,12 +3641,11 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		}
 	}
 	if outcome != nil {
-		returnErr = newContractResolvedCloseError(party, *outcome, closeTime,
-			fmt.Sprintf("%s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String()))
+		returnErr = newContractResolvedCloseError(party, *outcome, closeTime, contractId.String())
 		return
 	}
 	if dispute && expiry == nil {
-		returnErr = fmt.Errorf("Contract in dispute: %s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
+		returnErr = fmt.Errorf("Contract in dispute: %s", contractId.String())
 		return
 	}
 
@@ -4788,11 +4799,13 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 		}
 
 		if 0 < len(participantSweepPayouts) {
+			// fixed here, so a write tried again finds its rows
+			sweeps := contractSweeps(contractId, participantSweepPayouts, contractUserCuts.get(ctx, tx).SideRecords)
 			writePayouts := func(tx server.PgTx) {
 				server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-					for key, payout := range participantSweepPayouts {
-						batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-							payout.payoutByteCount, payout.payout, payout.providerPayouts)
+					for _, sweep := range sweeps {
+						batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+							sweep.payoutByteCount, sweep.payout, sweep.providerPayouts)
 					}
 				})
 			}

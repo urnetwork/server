@@ -154,11 +154,14 @@ func (self *contractSettlementOwner) usageOrigin() *contractUsageOrigin {
 	if self.usageOriginIsSource == nil {
 		return nil
 	}
-	networkId := self.participants.destinationNetworkId
+	origin := &contractUsageOrigin{networkId: self.participants.destinationNetworkId, payerNetworkId: self.storedPayerNetworkId}
 	if *self.usageOriginIsSource {
-		networkId = self.participants.sourceNetworkId
+		origin.networkId = self.participants.sourceNetworkId
+		if self.participants.companionContractId == nil && self.participants.sourceNetworkId != self.participants.destinationNetworkId {
+			origin.judgedClientId = &self.participants.destinationId
+		}
 	}
-	return &contractUsageOrigin{networkId: networkId, payerNetworkId: self.storedPayerNetworkId}
+	return origin
 }
 
 // What the usage snapshot takes from its owner alone. Either the snapshot and

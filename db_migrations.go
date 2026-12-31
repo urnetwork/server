@@ -12649,6 +12649,14 @@ var migrations = []any{
 	// writes neither. Apply before deploying the api, connect and the taskworker.
 	newContractColumnAddMigration(contractUsageAnswerMigrationId, contractUsageAnswerColumn, ""),
 	newSqlMigration(stMeasurementNetworksSchemaSql),
+
+	// The keys that seal and mark the user side of a contract, in an unlogged
+	// table, and the switches of the parts of a contract that name its user
+	// (contract_user_key_schema.go): two new tables, empty, one a migration.
+	// Nothing existing is locked, and a running release reads neither. Apply
+	// before deploying the api, connect and the taskworker.
+	newSqlMigration(contractUserKeySchemaSql),
+	newSqlMigration(contractUserCutSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

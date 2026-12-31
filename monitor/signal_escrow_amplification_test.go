@@ -143,7 +143,8 @@ func TestEscrowAmplificationPartialSourceRetainsConfirmedWaste(t *testing.T) {
 }
 
 // Runs the real bounded SQL against synthetic ledger rows, including valid
-// zero-byte anchors, no-escrow contracts, stale/future rows, and a capped scan.
+// zero-byte anchors, no-escrow contracts, stale/future rows, a capped scan, and
+// closed contracts, whose escrow may be charged and gone: they are not missing.
 func TestEscrowAmplificationQueryEligibilityAndBounds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -155,6 +156,7 @@ func TestEscrowAmplificationQueryEligibilityAndBounds(t *testing.T) {
 				age    time.Duration
 				rows   int
 				zeroes int
+				closed bool
 			}{
 				{bytes: 1024, payer: true, rows: 3, zeroes: 2},
 				{bytes: 1024, payer: true, rows: 2},
@@ -163,6 +165,8 @@ func TestEscrowAmplificationQueryEligibilityAndBounds(t *testing.T) {
 				{bytes: 1024, payer: true, age: 3 * time.Minute, rows: 1, zeroes: 1},
 				{bytes: 1024, payer: true, age: -time.Minute, rows: 1, zeroes: 1},
 				{bytes: 1024, payer: true, rows: 520, zeroes: 520},
+				{bytes: 1024, payer: true, closed: true},
+				{bytes: 1024, payer: true, rows: 1, closed: true},
 			} {
 				contractId := server.NewId()
 				var payerNetworkId *server.Id
@@ -175,6 +179,13 @@ func TestEscrowAmplificationQueryEligibilityAndBounds(t *testing.T) {
 					(contract_id, source_network_id, source_id, destination_network_id, destination_id, transfer_byte_count, payer_network_id, create_time)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 				`, contractId, server.NewId(), server.NewId(), server.NewId(), server.NewId(), test.bytes, payerNetworkId, now.Add(-test.age)))
+				if test.closed {
+					server.RaisePgResult(tx.Exec(ctx, `
+						UPDATE transfer_contract
+						SET outcome = 'settled', close_time = $2, provider_usage = '{"version":1,"byte_count":0,"providers":[]}'
+						WHERE contract_id = $1
+					`, contractId, now))
+				}
 				for index := range test.rows {
 					byteCount := 1024
 					if index < test.zeroes {
@@ -193,7 +204,7 @@ func TestEscrowAmplificationQueryEligibilityAndBounds(t *testing.T) {
 				var timestamp int64
 				var sample escrowAmplificationSample
 				server.Raise(result.Scan(&timestamp, &sample.candidates, &sample.contracts, &sample.rows, &sample.zeroRows, &sample.affected, &sample.limited, &sample.missing))
-				want := escrowAmplificationSample{candidates: 7, contracts: 3, rows: 518, zeroRows: 515, affected: 2, limited: 1}
+				want := escrowAmplificationSample{candidates: 9, contracts: 3, rows: 518, zeroRows: 515, affected: 2, limited: 1}
 				if sample != want {
 					t.Fatalf("bounded query counts = %+v, want %+v", sample, want)
 				}

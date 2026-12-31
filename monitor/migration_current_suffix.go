@@ -1330,6 +1330,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the settlement's answers about a contract's user and the payers a
 		// close leaves out of the pool, versioned by position
 		contractUsageAnswerMigrationContracts(),
+		// the keys of the contracts' user side and their switches, versioned by
+		// position
+		contractUserKeyMigrationContracts(),
 	))
 })
 

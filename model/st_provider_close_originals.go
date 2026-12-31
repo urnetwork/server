@@ -22,6 +22,11 @@ import "github.com/urfoundation/sn/payoutartifact"
 // reports, and an archived one, whose receipts left with it, reads every
 // partition. While the evidence is a plain table the bound could prune nothing,
 // so every report of the contract is read, exactly as before.
+//
+// The user's reports are retained without the device (contract_user_cut.go). A
+// contract that was open while that switch changed can have reports of one side
+// in both forms, and a validator takes one side's reports from one client id:
+// such a side is presented whole in the form without the device.
 const stEpochProviderOriginalUsageSql = `
  WITH usage_rows AS MATERIALIZED (` + stEpochProviderUsageSql + `),
  window_rows AS MATERIALIZED (
@@ -71,6 +76,16 @@ const stEpochProviderOriginalUsageSql = `
    FROM contract_close_report_evidence WHERE contract_id=usage.contract_id
     AND report_range.first_report_id<=report_id AND report_id<=report_range.last_report_id
    ORDER BY client_id,report_id LIMIT 1025
+  ), sides AS MATERIALIZED (
+   SELECT party AS mixed_party, (array_agg(client_id ORDER BY original_report IS NOT NULL, client_id))[1] AS reporter_id
+   FROM selected GROUP BY party HAVING count(DISTINCT client_id) > 1
+  ), presented AS MATERIALIZED (
+   SELECT COALESCE(sides.reporter_id,selected.client_id) AS client_id,report_id,party,acked_byte_count,unacked_byte_count,checkpoint,
+    CASE WHEN sides.reporter_id IS NULL THEN original_report END AS original_report,
+    CASE WHEN sides.reporter_id IS NULL THEN original_key_registration END AS original_key_registration,
+    CASE WHEN sides.reporter_id IS NULL THEN original_key_issue END AS original_key_issue,
+    CASE WHEN sides.reporter_id IS NULL THEN original_inventory END AS original_inventory
+   FROM selected LEFT JOIN sides ON sides.mixed_party=selected.party
   )
   SELECT CASE WHEN (SELECT count(*) FROM selected) BETWEEN 1 AND 1024
     AND (SELECT COALESCE(sum(512+COALESCE(octet_length(original_report),0)+COALESCE(octet_length(original_key_registration),0)+COALESCE(octet_length(original_inventory),0)),0) FROM selected) <= 524288
@@ -79,7 +94,7 @@ const stEpochProviderOriginalUsageSql = `
      'client_id',client_id::text,'report_id',report_id::text,'party',party,
      'acked_bytes',acked_byte_count,'unacked_bytes',unacked_byte_count,'checkpoint',checkpoint,
      'original',encode(original_report,'base64'),'key_registration',encode(original_key_registration,'base64'),'key_issue',original_key_issue
-    ) || CASE WHEN original_inventory IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('inventory',encode(original_inventory,'base64')) END ORDER BY client_id,report_id))::text,'UTF8') FROM selected)
+    ) || CASE WHEN original_inventory IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('inventory',encode(original_inventory,'base64')) END ORDER BY client_id,report_id))::text,'UTF8') FROM presented)
    ELSE NULL END AS body
  ) AS originals ON true
  LEFT JOIN LATERAL (

@@ -59,7 +59,7 @@ func contractIdDayStatements() []contractIdDayStatement {
 		}},
 		{"close report pending", contractCloseReportPendingSql, contract},
 		{"close report admission lock", admitContractCloseReportLockSql, func(f contractIdDayFixture) []any {
-			return []any{f.contractId, f.sourceId, f.reportId}
+			return []any{f.contractId, []server.Id{f.sourceId}, f.reportId}
 		}},
 		{"close report admission legacy increment", admitContractCloseReportLegacySql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, f.reportId, f.sourceId, ContractPartySource, ContractPartyDestination}

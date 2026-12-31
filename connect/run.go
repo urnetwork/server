@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/internal/loopbackpprof"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 )
 
@@ -213,6 +214,8 @@ func runWithDependencies(
 				flushStats()
 			}
 		}()
+		// the keys of the contracts' user side, held until the drain is over
+		go server.HandleError(func() { model.RunContractUserKeys(runCtx) })
 		exchange = NewExchangeFromEnv(runCtx, settings)
 		defer exchange.Close()
 		// the connect service's exchange takes part in the fleet's placement

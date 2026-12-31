@@ -53,6 +53,7 @@ Usage:
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
     bringyourctl db contract-origin-unlink [--mode=<mode>] [--max-rows-per-second=<n>] [--age-days=<n>] [--remove]
     bringyourctl db contract-horizon [--mode=<mode>] [--max-rows-per-second=<n>] [--horizon-days=<n>] [--past-published] [--final-usage=<mode>] [--remove]
+    bringyourctl db contract-user-cut [--side-records=<switch>]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
@@ -365,6 +366,9 @@ Options:
                    leaves a copy of its usage once every SN epoch that could
                    read it is recorded: drop leaves none, keep copies it to
                    the usage archive.
+    --side-records=<switch>  With db contract-user-cut, whether the rows that
+                   outlive a contract's settlement leave out its user: on,
+                   off, or default for the code's own (on).
     --age-days=<n> With db contract-origin-unlink, the window in whole days
                    (14 to 91): a contract keeps its origin until this long
                    past its creation and its close.
@@ -629,6 +633,8 @@ func main() {
 			dbContractOriginUnlink(opts)
 		} else if contractHorizon, _ := opts.Bool("contract-horizon"); contractHorizon {
 			dbContractHorizon(opts)
+		} else if contractUserCut, _ := opts.Bool("contract-user-cut"); contractUserCut {
+			dbContractUserCut(opts)
 		} else if usageArchiveExport, _ := opts.Bool("usage-archive-export"); usageArchiveExport {
 			dbUsageArchiveExport(opts)
 		} else if reindexIndex, _ := opts.Bool("reindex-index"); reindexIndex {
@@ -1397,6 +1403,34 @@ func contractHorizonControlChange(opts docopt.Opts, settings *model.ContractHori
 		return nil, false, errors.New("--remove deletes the control; set fields without it")
 	}
 	return
+}
+
+// dbContractUserCut prints the switches that keep a contract's user out of its
+// record (contract_user_cut, model/contract_user_cut.go), after changing the
+// ones the options name. Every process follows within half a minute.
+func dbContractUserCut(opts docopt.Opts) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cut := model.GetContractUserCut(ctx)
+	if change := contractUserCutChange(opts); *change != (model.ContractUserCutChange{}) {
+		var err error
+		if cut, err = model.SetContractUserCut(ctx, change); err != nil {
+			panic(err)
+		}
+	}
+	fmt.Printf("Contract user cut: side records %t\n", cut.SideRecords)
+}
+
+func contractUserCutChange(opts docopt.Opts) *model.ContractUserCutChange {
+	change := &model.ContractUserCutChange{}
+	for option, field := range map[string]*model.ContractUserCutSwitch{
+		"--side-records": &change.SideRecords,
+	} {
+		if value, _ := opts.String(option); value != "" {
+			*field = model.ContractUserCutSwitch(value)
+		}
+	}
+	return change
 }
 
 // dbUsageArchiveExport prints the usage archive export control

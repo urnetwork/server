@@ -2621,7 +2621,8 @@ Read direct PostgreSQL through the inventory-owned primary path. Take at most
 100 newest `transfer_contract` primary-key candidates; use their server-set
 `create_time`, not ULID time, to retain only positive-byte escrow contracts
 created within two minutes and no more than 30 seconds in the future. Exclude
-zero-byte anchor contracts and no-escrow contracts. For each retained contract,
+zero-byte anchor contracts, no-escrow contracts and closed ones, whose escrow
+goes with their charge. For each retained contract,
 the `(contract_id, balance_id)` primary-key prefix bounds a lateral escrow scan
 to 513 rows; the extra row signals that the 512-row coverage bound was reached.
 Return only aggregate candidate, contract, escrow, zero-row, affected-contract,

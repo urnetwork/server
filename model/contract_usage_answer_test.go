@@ -33,8 +33,13 @@ func TestContractUsageAnswerRoundTrips(t *testing.T) {
 					}
 					// answers a later release adds change nothing here
 					for bit := contractUsageAnswerOtherBit; bit < contractUsageAnswerSharesBit; bit++ {
-						if read, err := decodeContractUsageAnswer(value|1<<bit, count); err != nil || *read != *given {
-							t.Fatalf("%d providers: bit %d changes %+v to %+v, %v", count, bit, *given, read, err)
+						read, err := decodeContractUsageAnswer(value|1<<bit, count)
+						if err != nil {
+							t.Fatal(err)
+						}
+						read.judgement = contractUserJudgement{}
+						if *read != *given {
+							t.Fatalf("%d providers: bit %d changes %+v to %+v", count, bit, *given, *read)
 						}
 					}
 				}
