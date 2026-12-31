@@ -94,6 +94,8 @@ func newEncryptionResetPair(t testing.TB, ctx context.Context, settings *encrypt
 		clientSettings.ContractManagerSettings = connect.DefaultContractManagerSettingsNoNetworkEvents()
 		clientSettings.EncryptionSettings.Mode = connect.EncryptionModeRequired
 		clientSettings.EncryptionSettings.EncryptionControlUseCompanion = false
+		// what waits is sealed again for a peer that lost its session, as the sidecar's channel has it, and doesn't end with an error
+		clientSettings.EncryptionSettings.KeepBacklogOnPeerSessionLoss = true
 		// a send sequence that idles out between two identity proofs starts a new handshake, so the proofs end early
 		// (requireTestConnectClientRests)
 		clientSettings.EncryptionSettings.TlsTimeout = settings.ProgressTimeout
