@@ -409,6 +409,9 @@ func (self *userScrubListClaude) reports(t testing.TB, sessionId, event string, 
 		t.Fatal(err)
 	}
 	reply := self.process.call(&userGateHarnessOrder{Op: "run", Argv: self.inProject(words...), Body: string(data)})
+	if reply.Status == 0 && event == "SessionStart" && userRecordSessionContext([]byte(reply.Body)) {
+		return
+	}
 	if reply.Status != 0 || reply.Body != "" {
 		t.Fatalf("the %s hook ended with %d and %d bytes of output", event, reply.Status, len(reply.Body))
 	}
