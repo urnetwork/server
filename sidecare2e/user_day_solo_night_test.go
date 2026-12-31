@@ -7,7 +7,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -203,7 +202,8 @@ func (self *userDay1Night) checkRead(t testing.TB, reply userDayModelReply, dige
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(read), hex.EncodeToString(entryId.Bytes())) {
+		// record_query answers an entry's id with its dashes
+		if !strings.Contains(string(read), sidecar.ToolIdText(entryId)) {
 			t.Fatalf("the digest was written without reading %s", what)
 		}
 	}

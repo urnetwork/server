@@ -513,9 +513,11 @@ func approveUserDayRestore(ctx context.Context, t testing.TB, world *World, lapt
 		}
 		return false, nil
 	})
-	if item.Kind != sdk.SidecarApprovalKindRequest || item.Action != "restore" || item.Uses != 1 || item.Channel != "device" ||
-		!strings.Contains(item.Text, userDayReleasePath) || !strings.Contains(item.Text, preview.PreviewId) {
-		t.Fatal("the phone did not show the exact one-use preview")
+	// the card shows the preview's 32 digits, where run_restore answers it with dashes
+	if digits := sidecar.ToolIdDigits(preview.PreviewId); item.Kind != sdk.SidecarApprovalKindRequest || item.Action != "restore" || item.Uses != 1 ||
+		item.Channel != "device" || !strings.Contains(item.Text, userDayReleasePath) || !strings.Contains(item.Text, digits) {
+		t.Fatalf("the phone did not show the exact one-use preview %s of %s, but a %s %q for %d uses over %q:\n%s", digits, userDayReleasePath,
+			item.Kind, item.Action, item.Uses, item.Channel, item.Text)
 	}
 	s12SdkResult(ctx, t, "approve the release note restore", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
