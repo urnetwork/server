@@ -197,7 +197,7 @@ func userAttach7Limit(ctx context.Context, t testing.TB, desk *userAttachDesk, c
 		card.Tool != "" || card.Result != "" || card.Stopped != "" {
 		t.Errorf("the working task's card reads %+v", card)
 	}
-	desk.show(ctx, t, "a working task", run, run, "started")
+	desk.show(ctx, t, "a working task", run, sidecar.ToolIdTextOf(run), "started")
 	// one place is left, which no later word of its work may take
 	for range 2 {
 		desk.clock.advance(userAttach7Interval)
