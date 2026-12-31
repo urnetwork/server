@@ -79,6 +79,10 @@ type stEpochAmendedUsage struct {
 	// GetStEpochProviderUsageAtEpoch does: the usage statement's rows, every
 	// provider share of each snapshot added to its provider, and no pool
 	plain bool
+	// take, when set, gets each row with its checked snapshot instead of this
+	// reader: the week proof adds it to two readers of its own
+	// (st_week_proof.go). Nil in every settlement.
+	take func(row *stEpochUsageRow, snapshot *contractUsageSnapshot) error
 }
 
 // A reader of one epoch under the amendment, with nothing counted yet.
@@ -125,6 +129,9 @@ func stEpochUnlinkedOriginError(row *stEpochUsageRow) error {
 // contract row holds. A zero-byte contract moves nothing, so it is added
 // exactly as the reader before the amendment adds it.
 func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsageSnapshot) error {
+	if self.take != nil {
+		return self.take(row, snapshot)
+	}
 	if self.plain {
 		return self.addProviders(snapshot.Providers)
 	}

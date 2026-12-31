@@ -102,6 +102,9 @@ type stEpochRelayReader struct {
 	// the payer networks the operator declares for measurement or testing
 	measurementNetworkIds map[server.Id]bool
 	relay                 StEpochExtenderRelay
+	// take, when set, gets each contract instead of this reader, as
+	// stEpochAmendedUsage.take does. Nil in every settlement.
+	take func(row *stEpochUsageRow, snapshot *contractUsageSnapshot, partyClientIds []server.Id) error
 }
 
 // A reader of one epoch under the amendment, with nothing counted yet.
@@ -117,6 +120,9 @@ func newStEpochRelayReader(epoch uint64, amendment stExtenderAmendment, measurem
 // needs its usage origin and create time, as the amended usage read does. A
 // removed payer is the zero id, so a missing one still says unfunded.
 func (self *stEpochRelayReader) add(row *stEpochUsageRow, snapshot *contractUsageSnapshot, partyClientIds []server.Id) error {
+	if self.take != nil {
+		return self.take(row, snapshot, partyClientIds)
+	}
 	if snapshot.ByteCount == 0 || row.payerNetworkId == nil || self.measurementNetworkIds[*row.payerNetworkId] {
 		return nil
 	}
