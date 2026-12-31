@@ -64,7 +64,7 @@ func waitUserStore5NativeSeed(
 		if at, kept := strings.CutSuffix(value, ", kept"); matches && kept {
 			// The signed row reports its timestamp but the server's response
 			// arrival time is not the timestamp signed by the device.
-			if _, err := time.Parse("2006-01-02 15:04:05Z", at); err == nil {
+			if _, err := time.Parse(time.RFC3339, at); err == nil {
 				return nil
 			}
 		}
@@ -110,7 +110,7 @@ func TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability(t *testing.T) {
 		if calls <= 2 {
 			return []string{userStore5ExportDeliveryPending, userStore5ExportKeyPending}[calls-1] + "\n", fmt.Errorf("CLI: %w", userStore5TestCliExit{1})
 		}
-		return "version 1 at ref version 1 by sidecar synthetic-signer, 2026-01-02 03:04:05Z, kept\n", nil
+		return "version 1 at ref version 1 by sidecar synthetic-signer, 2026-01-02T03:04:05Z, kept\n", nil
 	}
 	if pendingCount, err := waitUserStore5NativeSeed(ctx, wait, run, "synthetic-repo", "main", "start.txt", "synthetic-signer", 1); err != nil || calls != 3 || pendingCount != 2 {
 		t.Fatalf("expected the signed seed after three reads, two of them with a pending key: %v (%d, %d)", err, calls, pendingCount)
@@ -148,7 +148,7 @@ func TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors(t *testing.T) 
 // A command exit of zero cannot establish possession without the exact seed
 // signer, path/ref versions, and kept state in the signed history row.
 func TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory(t *testing.T) {
-	const row = "version 1 at ref version 1 by sidecar synthetic-signer, 2026-01-02 03:04:05Z, kept"
+	const row = "version 1 at ref version 1 by sidecar synthetic-signer, 2026-01-02T03:04:05Z, kept"
 	for _, output := range []string{"", strings.Replace(row, "version 1 at", "version 2 at", 1),
 		strings.Replace(row, "ref version 1", "ref version 2", 1), strings.Replace(row, "synthetic-signer", "wrong-signer", 1),
 		strings.Replace(row, "kept", "removed", 1), row + ", ignored: prefix rule", row + "\n" + row,
