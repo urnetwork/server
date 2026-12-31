@@ -46,10 +46,19 @@ func bridgeTestController() *bridgetest.Controller {
 	}
 }
 
+// The settings of a Net whose clients ask server's controller. An actor waits there for Postgres, where no barrier sees it:
+// on a busy machine a contract can take longer than the 2 s after which the driver takes such an actor for blocked and lets
+// the next one run.
+func newBridgeTestNetSettings() *sidecartest.NetSettings {
+	settings := sidecartest.DefaultNetSettings()
+	settings.Barriers.StallTimeout = sidecartest.Scaled(30 * time.Second)
+	return settings
+}
+
 // Runs builder's schedule on a Net of its own whose BridgeNet takes server's platform, failing t with its trace.
 func bridgeM4RunSchedule(t testing.TB, ctx context.Context, name string, builder fault.Builder) {
 	t.Helper()
-	net := sidecartest.NewNet(ctx, nil)
+	net := sidecartest.NewNet(ctx, newBridgeTestNetSettings())
 	defer net.Close()
 	settings := sidecartest.DefaultBridgeNetSettings()
 	settings.Platform = newBridgeM4Platform(t, ctx)

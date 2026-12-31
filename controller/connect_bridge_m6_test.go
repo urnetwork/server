@@ -50,7 +50,7 @@ func newBridgeM6Platform(t testing.TB, ctx context.Context) *bridgetest.SharePla
 // share platform, failing t with its trace.
 func bridgeM6RunSchedule(t testing.TB, ctx context.Context, name string, builder fault.Builder) {
 	t.Helper()
-	netSettings := sidecartest.DefaultNetSettings()
+	netSettings := newBridgeTestNetSettings()
 	netSettings.ClockStart = server.NowUtc()
 	net := sidecartest.NewNet(ctx, netSettings)
 	defer net.Close()
