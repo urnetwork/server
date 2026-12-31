@@ -45,6 +45,7 @@ var closedInTheServer = map[string]string{
 	"evidencemove Settings.DryRun":                                            "false is on",
 	"geo/solve Settings.Huber":                                                "a choice of method",
 	"mcp fetchUsePlainHttpProxy":                                              "a test's",
+	"model ContractHorizonSettings.ZeroByteWithoutControl":                    "the network's operator, whose control asks for the pass",
 	"model ContractLegacySettlementSettings.ChargeLiveGrants":                 "the network's operator",
 	"model EgressIndexSettings.NativeReaderEnabled":                           "the network's operator",
 	"model EgressIndexSettings.RankMeasuredFirst":                             "the network's operator",
