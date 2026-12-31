@@ -163,7 +163,7 @@ func TestHostedDnsGatesUseTheVerifiedProjection(t *testing.T) {
 // does for a Pro network without a compute plan, which keeps its own storage too (DESIGN.md §11.13.1). The marker for a
 // Pro network whose log api holds, which stays api's (owner decision 1188), is a misanswer and still fails the load; a
 // network api answers with its log loads as before (TestHostedDnsGatesUseTheVerifiedProjection). A binary that links no
-// mark of a held log (MG2) takes every Pro network's for api's.
+// compute plans (MG-C1) takes every Pro network's for api's, and one with no mark of a held log (MG2) has none to set.
 func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
@@ -245,7 +245,7 @@ func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		misanswer := func(err error) bool {
 			return errors.Is(err, sidecar.ErrAclGateApiReply) && !errors.Is(err, sidecar.ErrAclGateLocalStore)
 		}
-		if err := load(proId); server.SidecarMg2Linked() && err != nil || !server.SidecarMg2Linked() && !misanswer(err) {
+		if err := load(proId); server.SidecarMgC1Linked() && err != nil || !server.SidecarMgC1Linked() && !misanswer(err) {
 			t.Fatalf("the Pro network without a compute plan: %v", err)
 		}
 		if err := load(proHeldId); !misanswer(err) {
