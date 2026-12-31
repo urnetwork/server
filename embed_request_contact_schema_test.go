@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// The migration is a plain SQL migration in the list, after the history's,
-// and its version is its position.
+// The migration is a plain SQL migration in the list, behind every migration
+// that was there before it, and its version is its position.
 func TestEmbedRequestContactMigrationIsAppended(t *testing.T) {
 	version := EmbedRequestContactSchemaMigrationVersion()
 	if version < 1 || len(migrations) < version {
@@ -18,8 +18,8 @@ func TestEmbedRequestContactMigrationIsAppended(t *testing.T) {
 	if sqlMigration, ok := migrations[version-1].(*SqlMigration); !ok || sqlMigration.sql != embedRequestContactSchemaSql {
 		t.Fatalf("Embed request contact migration version %d is not its position", version)
 	}
-	if version <= EmbedRequestHistorySchemaMigrationVersion() {
-		t.Fatalf("Embed request contact migration %d is not after the history's %d", version, EmbedRequestHistorySchemaMigrationVersion())
+	if previous := KeyColumnStatisticsMigrationVersion(); version <= previous {
+		t.Fatalf("Embed request contact migration %d is not behind the key columns' %d", version, previous)
 	}
 }
 

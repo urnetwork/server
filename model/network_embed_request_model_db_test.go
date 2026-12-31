@@ -587,3 +587,32 @@ func TestNetworkEmbedRequestWithoutACountryStaysReadable(t *testing.T) {
 		networkEmbedRequestTestApprove(t, ctx, network.networkId)
 	})
 }
+
+// A database at the head before the country and contact email, as a running
+// release left it, takes them by migrating, and then stores and reads a
+// request.
+func TestNetworkEmbedRequestOnAnUpgradedDatabase(t *testing.T) {
+	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		columns := func() (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT COUNT(*) FROM information_schema.columns
+						WHERE table_name IN ('embed_request', 'embed_request_history')
+						AND column_name IN ('country_code', 'contact_email')`,
+				).Scan(&count))
+			})
+			return
+		}
+		server.ApplyDbMigrationsUpTo(ctx, 1094)
+		connect.AssertEqual(t, columns(), 0)
+		server.ApplyDbMigrations(ctx)
+		connect.AssertEqual(t, columns(), 4)
+
+		network := newNetworkEmbedRequestTestNetwork(t, ctx, "embed-request-upgraded")
+		embed := networkEmbedRequestTestStored(t, network.request(t, testingEmbedRequestArgs()))
+		connect.AssertEqual(t, embed.Request.CountryCode, "de")
+		connect.AssertEqual(t, network.embed(t, ctx).Request.ContactEmail, "owner@app.synthetic.example")
+	})
+}
