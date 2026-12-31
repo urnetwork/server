@@ -330,7 +330,7 @@ func (self *thr6Work) want(ctx context.Context, t testing.TB, when string, quest
 		return review.Questions == questions && review.Work == work && review.Problems == 0
 	}
 	review := awaitThrLeft(ctx, t, self.desk.app, thr8Badge(questions, work)+" "+when, holds)
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	awaitThrLeft(ctx, t, self.phone.app, thr8Badge(questions, work)+" on the phone "+when, holds)
@@ -528,7 +528,7 @@ func (self *thr6Work) idle(ctx context.Context, t testing.TB) {
 
 // Whether the phone reads text in the transcript the record kept of a run.
 func (self *thr6Work) kept(ctx context.Context, runId sidecar.Id, text string) (bool, error) {
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		return false, err
 	}
 	reader := self.phoneRecord.Reader()

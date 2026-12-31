@@ -226,7 +226,7 @@ func TestE2eUserScrub6(t *testing.T) {
 		}
 		audit.addEvents("the desktop app", desk.events)
 		audit.addEvents("the app on the other computer", away.events)
-		if err := desk.laptopRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.laptopRecord); err != nil {
 			t.Fatal(err)
 		}
 		for _, runId := range []sidecar.Id{agent.runId, short.runId} {
@@ -234,7 +234,7 @@ func TestE2eUserScrub6(t *testing.T) {
 				t.Errorf("the record of run %s does not hold the marker", runId)
 			}
 		}
-		if err := desk.spareRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.spareRecord); err != nil {
 			t.Fatal(err)
 		}
 		audit.addRun(ctx, t, desk.phoneRecord, desk.vaultId, away.runId)
@@ -271,7 +271,7 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 	self.outside.install(t, self.spare.Sidecar())
 	runId := agent.runId
 	agent.close(t)
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.spareRecord.Reader().Sync(ctx, self.vaultId); err != nil {

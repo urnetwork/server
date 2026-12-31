@@ -59,6 +59,9 @@ func openUserTool4(ctx context.Context, t testing.TB, world *userToolWorld) *use
 			t.Fatal(err)
 		}
 	}
+	// a sign-in's token is sealed to each of Dana's devices whose key gkm serves at that moment: the desk's own, so that it
+	// holds what she connects on her phone, and seals it to the devices she adds (shareSealed)
+	awaitPassiveVaultT3(t, ctx, "gkm to take the desk's ReaderKey", func(context.Context) (bool, error) { return world.desk.device.HoldsReaderKey(), nil })
 	return services
 }
 
@@ -252,7 +255,7 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		checkUserTool4SignIns(t, services, refused)
 		// Dana's phone reads the desk's signed session, which holds the calls and
 		// none of the credentials that carried them.
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()

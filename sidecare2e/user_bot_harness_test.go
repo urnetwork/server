@@ -403,7 +403,7 @@ type userBotHarnessEvidence struct {
 func readUserBotHarnessEvidence(ctx context.Context, t testing.TB, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader,
 	vaultId, writerId, runId sidecar.Id) *userBotHarnessEvidence {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("flush the laptop's external session evidence: %v", err)
 	}
 	if err := reader.Sync(ctx, vaultId); err != nil {

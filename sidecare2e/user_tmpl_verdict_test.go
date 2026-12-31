@@ -177,7 +177,7 @@ func TestE2eUserTmpl3Broken(t *testing.T) {
 		// the run before this one ended with an error, which a wait for a first run takes for this one's
 		ask := "Open pull request: Guardrails, 12 fixes in " + tmplVerdictRepository
 		awaitPassiveVaultEveryT3(t, ctx, tmplChecksRunWait, tmplParkedLook, "the run to ask "+ask, func(step context.Context) (bool, error) {
-			if err := world.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
+			if err := flushCaseRecord(step, world.roomRecord); err != nil && churnLoadTransient(err) == "" {
 				return false, err
 			}
 			texts, _ := world.pendingNow()

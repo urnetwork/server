@@ -40,14 +40,18 @@ window.tierPage = (() => {
 
   const rowsOf = (table) =>
     all("tbody tr", table).map((row) => ({
-      name: parts(one("th", row)),
+      // A row's note stands under its name.
+      name: flat(one("th", row).firstChild),
+      note: flat(one("th small", row)),
       cells: all("td", row).map((cell) => flat(cell) || (one("svg", cell) ? "yes" : "")),
     }));
 
+  // Why the page has no live prices, and the way to read them again: under the cards, empty while they are there.
+  const notice = () => one("#free-trial-panel").previousElementSibling;
+
   // The hero, the plan cards, the comparison and the words about paying.
   const plans = () => {
-    const plansOf = one("#free-trial-panel").parentElement;
-    const cards = [...plansOf.firstElementChild.children].map((card) => ({
+    const cards = [...one("#free-trial-panel").parentElement.firstElementChild.children].map((card) => ({
       name: flat(one("h3", card)),
       words: flat(card),
       lines: all("li", card).map(flat),
@@ -59,19 +63,19 @@ window.tierPage = (() => {
     return {
       heading: flat(one("h1")),
       cards,
-      notice: flat(one('[role="status"]', plansOf)),
       columns: all("thead th", table).slice(1).map((th) => ({ name: flat(th.firstChild), price: flat(one("small", th)) })),
       rows: rowsOf(table),
       encryption: flat(encryption),
       audit: flat(audit),
       auditPath: audit && one("a", audit).getAttribute("href"),
       auditInside: !!audit && encryption.contains(audit),
+      notice: flat(notice()),
       words: flat(document.body),
     };
   };
 
-  // "What credits buy", with its raw columns open or shut, and the comparison with frontier models. A page without the
-  // price list has no table of models.
+  // "What credits buy", with its raw columns open or shut, and the comparison with frontier models. The table of the
+  // models is there once the list is read; before that, and without the list, the page has no model and no price.
   const prices = () => {
     const section = one("#what-credits-buy").closest("section");
     const models = one("[data-open]", section);
@@ -79,6 +83,7 @@ window.tierPage = (() => {
     const local = models && one("[data-local-model]", models);
     const card = one("#frontier-comparison")?.closest("section");
     return {
+      listed: !!models,
       open: models?.dataset.open === "true",
       columns: models ? all("thead th", models).map(flat) : [],
       local: local && {
@@ -89,7 +94,7 @@ window.tierPage = (() => {
         context: flat(one("[data-local-context]", models)),
         remote: flat(one("[data-local-remote]", models)),
       },
-      models: (models ? all("[data-model]", models) : []).map((row) => ({ name: row.dataset.model, words: parts(one("th", row)), cells: cells(row) })),
+      models: all("[data-model]", section).map((row) => ({ name: row.dataset.model, words: parts(one("th", row)), cells: cells(row) })),
       shapes: all("[data-shape]", section).map((row) => ({ name: row.dataset.shape, words: parts(one("th", row)), cells: cells(row) })),
       storage: flat(one('[data-item="storage"] td', section)),
       search: flat(one('[data-item="search"] td', section)),
@@ -120,7 +125,7 @@ window.tierPage = (() => {
   const height = (key) => center(one(`[data-layer="${key}"]`))[1];
 
   // A selection's picture: each layer's height, each leader's two ends, and what stands at the face of the layer, an app
-  // screen or its drawing.
+  // screen or a drawing.
   const layers = (key) => {
     const screen = one(`[data-layer="${key}"][data-screen] .uiwrap`);
     const face = screen ?? one(`[data-layer="${key}"] svg g[class]`);
@@ -143,12 +148,12 @@ window.tierPage = (() => {
     }
     if (face) {
       const b = face.getBoundingClientRect();
-      // The plate leans, so a corner of the box round a screen lies beside it: a point of the screen is where a mark
-      // laid on it comes out.
+      // The plate leans, so a corner of the box around it lies beside it: a point of a screen is where a mark laid on the
+      // screen comes out.
       const place = (u, v) => {
         if (!screen) return [b.left + b.width * u, b.top + b.height * v];
         const mark = screen.appendChild(document.createElement("i"));
-        mark.style.cssText = `position:absolute;left:${u * 100}%;top:${v * 100}%`;
+        mark.style.cssText = `position: absolute; left: ${u * 100}%; top: ${v * 100}%;`;
         const { x, y } = mark.getBoundingClientRect();
         mark.remove();
         return [x, y];
@@ -297,5 +302,8 @@ window.tierPage = (() => {
     return { start, rising };
   };
 
-  return { flat, all, one, until, frames, settled, plans, prices, captions, select, beam, still, tabs, scroll };
+  // The person asks for another try where the prices couldn't be read.
+  const again = () => one("button", notice()).click();
+
+  return { flat, all, one, until, frames, settled, plans, prices, again, captions, select, beam, still, tabs, scroll };
 })();

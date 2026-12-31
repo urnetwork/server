@@ -254,7 +254,7 @@ func TestE2eUserCache1(t *testing.T) {
 		userCacheRequireSettings(t, "the second agent's request", calls[0].Body, otherCalls[0].Body)
 
 		// the first run's requests rendered again on the second device
-		if err := dana.records[0].Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, dana.records[0]); err != nil {
 			t.Fatal(err)
 		}
 		userCache1RenderAgain(t, ctx, dana, desktopPath, agent, seller.called(agent.Id()))
@@ -324,7 +324,7 @@ func userCache1Picture(t testing.TB) []byte {
 // Dana reads the note on her other device and approves it there.
 func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork, gate *sidecar.ApprovalGate, path string) {
 	t.Helper()
-	if err := dana.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.records[0]); err != nil {
 		t.Fatal(err)
 	}
 	approver, err := dana.callers[1].device.Sidecar().ApprovalApprover()
@@ -343,7 +343,7 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := dana.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Inbox().Poll(ctx); err != nil {

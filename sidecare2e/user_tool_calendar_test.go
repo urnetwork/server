@@ -84,7 +84,7 @@ func runUserTool3(t *testing.T, qualification *userToolQualification) {
 
 		// Sam's phone reads both signed sessions, which hold what was written and
 		// neither the mail's text nor a credential.
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()

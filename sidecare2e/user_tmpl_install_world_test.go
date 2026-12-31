@@ -48,7 +48,7 @@ type tmplInstallCounts struct {
 // Counts them as writer's device sees them. git is nil where the case has no git host.
 func countTmplInstall(ctx context.Context, t testing.TB, core *sidecar.Sidecar, vault sidecar.Id, writer *sidecar.SidecarRecord, model *computetest.ScriptedModel, git *computetest.FakeGitHost) tmplInstallCounts {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	store, err := core.ProgramStore()

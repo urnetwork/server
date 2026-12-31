@@ -420,7 +420,7 @@ func (self *help1Desk) decide(ctx context.Context, t testing.TB, place *help1Pla
 	if self.support.AttemptCount(sent.ClientRef) != 0 {
 		t.Fatal("a message Sam has yet to decide reached the workspace")
 	}
-	if err := place.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, place.record); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {

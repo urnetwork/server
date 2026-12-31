@@ -72,7 +72,7 @@ func (self *userHstr10Nights) play(ctx context.Context, t testing.TB, turns func
 	agent.id = started[0].Agent
 	agent.HarnessAgent = userBotFileAgent(t, desk.build.core, agent.id)
 	run.events, run.id = agent.settled(t, 0), agent.Run().Id()
-	if err := desk.build.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.build.writer); err != nil {
 		t.Fatalf("send the night's record: %v", err)
 	}
 	return run
@@ -246,7 +246,7 @@ func (self *userHstr10Nights) fix(ctx context.Context, t testing.TB, row *sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("send Dana's Fixed: %v", err)
 	}
 	// the enclave's own list, which its next run is given from

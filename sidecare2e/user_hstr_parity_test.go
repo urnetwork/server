@@ -259,7 +259,7 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 		{line: "ur compute spend", tier: read, hstr17Step: &hstr17Step{command: "compute spend", name: "compute_spend", args: map[string]any{}}},
 		{line: "ur agents ls [--retired]", tier: read, hstr17Step: &hstr17Step{command: "agents ls --retired", name: "agent_list", args: map[string]any{"include_retired": true}}, grows: true},
 		{line: "ur agents find <task>", tier: read, hstr17Step: &hstr17Step{command: "agents find 'count lanterns'", name: "agent_find", args: map[string]any{"task": "count lanterns"}}, grows: true},
-		{line: "ur agents register [name]", tier: write, hstr17Step: registers},
+		{line: "ur agents register [<name>]", tier: write, hstr17Step: registers},
 		{line: "ur agents inbox", tier: read, first: []*hstr17Step{registers}, hstr17Step: &hstr17Step{command: "agents inbox", name: "agent_inbox", args: map[string]any{}}},
 		{line: "ur agents summary <text>", tier: write, first: []*hstr17Step{registers},
 			hstr17Step: &hstr17Step{command: "agents summary 'Counted forty.'", name: "agent_summary", args: map[string]any{"text": "Counted forty."}}},
@@ -272,7 +272,7 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 			hstr17Step: &hstr17Step{command: "agents stop {own}-helper", name: "agent_stop", args: map[string]any{"agent": "{own}-helper"}}},
 		{line: "ur harness ls [--enclave <name>] [--live] [--untrusted <withhold|include>]", tier: read,
 			hstr17Step: &hstr17Step{command: "harness ls", name: "harness_list", args: map[string]any{}}, grows: true},
-		{line: "ur harness models [model]", tier: read, taints: true, hstr17Step: &hstr17Step{command: "harness models", name: "harness_models", args: map[string]any{}}},
+		{line: "ur harness models [<model>]", tier: read, taints: true, hstr17Step: &hstr17Step{command: "harness models", name: "harness_models", args: map[string]any{}}},
 		// its own run is listed by the agent's label, which is a text of the record, beside the totals of every agent
 		{line: "ur harness runs [--agent <label or id>] [--size]", tier: read, alone: true, taints: true, recorded: true, grows: true,
 			hstr17Step: &hstr17Step{command: "harness runs --agent {agent}", name: "harness_runs", args: map[string]any{"agent": "{agent}"}}},
@@ -496,7 +496,7 @@ func (self *hstr17World) recorded(ctx context.Context, t testing.TB, way *hstr17
 		t.Fatal(err)
 	}
 	awaitPassiveVaultT3(t, ctx, way.agent.Name()+"'s run in the vault", func(ctx context.Context) (bool, error) {
-		if err := self.room.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.room.record); err != nil {
 			return false, err
 		}
 		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{AgentLabel: way.agent.Name()})

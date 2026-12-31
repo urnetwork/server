@@ -1333,7 +1333,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		version, text = version+1, rooms
 		notes.saved(open6Path, open6Tablet, text)
 		tablet.leave(ctx, t)
-		if err := thirdRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, thirdRecord); err != nil {
 			t.Fatal(err)
 		}
 		notes.want(ctx, t, "after the tablet's save", open6Path, version, text)
@@ -1604,20 +1604,20 @@ func TestE2eUserOpen11(t *testing.T) {
 		console.awaitPainted(ctx, t, "the chosen file's card", open6Holds("Plan 123 of the studio.", open6Ask))
 		console.press(t, userPar12Escape)
 
-		// also: Ctrl-D leaves the console, and the next ur comes back to the draft
+		// also: Ctrl-D leaves the console, and the next ur harness comes back to the draft
 		console.editor(ctx, t, open6Path, open6Rows(1, "Closing hours"))
 		console.press(t, "Early ")
 		early := open6Holds(open6Rows(1, "Early Closing hours"), open6Unsaved, open6Hint)
 		console.awaitPainted(ctx, t, "the last edit", early)
 		console.leave(ctx, t)
 		notes.want(ctx, t, "after Ctrl-D", open6Path, version, theirs)
-		next := startUserPar12Console(t, stack.terminal.command(ctx, stack.terminal.executable), open11Agent)
+		next := startUserPar12Console(t, stack.terminal.command(ctx, stack.terminal.executable, "harness"), open11Agent)
 		if screen := next.awaitPrompt(ctx, t, ""); !screen.holds(open11Agent) {
-			t.Errorf("the next ur opened another session:\n%s", screen)
+			t.Errorf("the next ur harness opened another session:\n%s", screen)
 		}
 		next.card(ctx, t, open6Path, "You have unsaved changes")
 		next.press(t, userPar12Enter)
-		next.awaitPainted(ctx, t, "the draft in the next ur", early)
+		next.awaitPainted(ctx, t, "the draft in the next ur harness", early)
 		next.press(t, open6Save)
 		version++
 		next.awaitSaid(ctx, t, "Saved notes/123.md · version "+strconv.FormatUint(version, 10)+" · +1 −1")
@@ -2068,7 +2068,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		console.awaitPainted(ctx, t, "the line she changed", open6Holds(open6Rows(1, "Paint comes last.", "# Budget", "Only Three desks for the new studio."), open6Unsaved))
 		laptop.awaitWork(ctx, t, stack, 1)
 		second := wait("edit-desks", "Make it four desks.", edit("edit-desks", "# Budget\nThree desks", "# Budget\nFour desks"))
-		refused := heard("edit-desks", "the editor released the file, but the write was refused: Could not find the exact text in notes/123.md.", userParText("I leave the desks as Dana has them."))
+		refused := heard("edit-desks", "the editor released the file, but the write was refused: Nothing was changed: oldText isn't in notes/123.md as it is written. The nearest is lines 2 to 3:\n# Budget\nOnly Three desks for the new studio.", userParText("I leave the desks as Dana has them."))
 		console.awaitPainted(ctx, t, "who waits again", open6Holds("Only Three desks", open7Waiting))
 		console.press(t, open6Save)
 		console.awaitSaid(ctx, t, "Saved notes/123.md · +1 −1")

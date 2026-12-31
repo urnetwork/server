@@ -78,7 +78,7 @@ type due6Record struct {
 func (self *due6Run) recorded(ctx context.Context, t testing.TB) *due6Record {
 	t.Helper()
 	desk := self.desk
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatalf("publish %s to the person's vault: %v", self.name, err)
 	}
 	reader := desk.record

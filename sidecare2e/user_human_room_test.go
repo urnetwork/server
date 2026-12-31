@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// A command with a private input in Dana's own enclave build1 (DESIGN-COMPUTE §37.16), by ur bash and MCP's
+// A command with a private input in Dana's own enclave build1 (DESIGN-COMPUTE §37.16), by ur bash --enclave and MCP's
 // enclave_exec: from her terminal, and from an agent of her recorded Claude Code session. The device that asks is the
 // one with her dialog and her presence check (QD-2000), so the stock ur here talks to a daemon over her app's own core.
 //
@@ -182,7 +182,7 @@ while [ ! -e %[1]q/psql.go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 echo "1 row"
 `
 
-// Dana's own ur bash at her laptop's terminal. A command that asks for nothing is confirmed there, one with a password
+// Dana's own ur bash --enclave at her laptop's terminal. A command that asks for nothing is confirmed there, one with a password
 // at the dialog, and build1 runs each with the value on a descriptor and in no argument list or environment. What it
 // prints of the value is redacted before the terminal shows it, as written and as base64 (HUMAN-2's ur bash). Cancel
 // runs nothing.
@@ -191,11 +191,11 @@ func TestE2eUserHuman5(t *testing.T) {
 	t.Cleanup(func() { stock.report(t) })
 	runUserHumanRoom(t, "HUMAN-5", "dana-human5", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		system := dana.room.system
-		declined := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "n"}}, "bash", "echo thistle-$((40+2))")
+		declined := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "n"}}, "bash", "--enclave", "echo thistle-$((40+2))")
 		if declined.err == nil || strings.Contains(declined.output, "thistle-42") || len(system.privates()) != 0 {
 			t.Fatalf("a command Dana declined: %v, %d ran\n%s", declined.err, len(system.privates()), declined.output)
 		}
-		confirmed := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "y"}}, "bash", "echo thistle-$((40+2))")
+		confirmed := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "y"}}, "bash", "--enclave", "echo thistle-$((40+2))")
 		if confirmed.err != nil || !strings.Contains(confirmed.output, "Run in your enclave, where your agents work:") || !strings.Contains(confirmed.output, "thistle-42") {
 			t.Fatalf("a command Dana confirmed: %v\n%s", confirmed.err, confirmed.output)
 		}
@@ -208,7 +208,7 @@ func TestE2eUserHuman5(t *testing.T) {
 		dana.program(t, "psql", fmt.Sprintf(userHumanPsql, gates))
 		userRestoreWriteFile(t, gates, "psql.sum", userHumanSha256(password))
 		const query = `PGPASSWORD="$(cat ⟦ask:password:Database⟧)" psql -h db -c "select 1"`
-		asked := dana.start(ctx, nil, "bash", query)
+		asked := dana.start(ctx, nil, "bash", "--enclave", query)
 		shown := dana.requireDialog(ctx, t, 1, "ur bash", query, "password", "Database")
 		stock.outage(ctx, t, dana.dana, func() { dana.dialog.submit(t, shown, userHumanUse{}, password) })
 		userRecoveryWait(ctx, t, "the database client in build1", func() (bool, error) {
@@ -229,14 +229,14 @@ func TestE2eUserHuman5(t *testing.T) {
 		}
 		userRestoreWriteFile(t, gates, "psql.go", "")
 		if answer := <-asked; answer.err != nil || strings.TrimSpace(answer.output) != "1 row" {
-			t.Fatalf("ur bash ended with %v\n%s", answer.err, answer.output)
+			t.Fatalf("ur bash --enclave ended with %v\n%s", answer.err, answer.output)
 		}
 
 		const token = "synthetic-harbor-token-91"
 		dana.values["the echoed token"] = token
 		dana.values["the echoed token's base64"] = base64.StdEncoding.EncodeToString([]byte(token))
 		const echo = `cat ⟦ask:token:Registry⟧; echo; base64 -w0 <⟦ask:token:Registry⟧; echo; echo done`
-		asked = dana.start(ctx, nil, "bash", echo)
+		asked = dana.start(ctx, nil, "bash", "--enclave", echo)
 		dana.dialog.submit(t, dana.requireDialog(ctx, t, 2, "ur bash", echo, "token", "Registry"), userHumanUse{}, token)
 		answer := <-asked
 		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(answer.output, "\r", "")), "\n")
@@ -246,7 +246,7 @@ func TestE2eUserHuman5(t *testing.T) {
 		}
 		dana.requireRan(t, 2, "base64 -w0", token)
 
-		asked = dana.start(ctx, nil, "bash", echo)
+		asked = dana.start(ctx, nil, "bash", "--enclave", echo)
 		dana.dialog.cancel(t, dana.requireDialog(ctx, t, 3, "ur bash", echo, "token", "Registry"))
 		if answer := <-asked; answer.err == nil || !strings.Contains(answer.output, "declined") || len(system.privates()) != 3 {
 			t.Fatalf("a dialog Dana cancelled: %v, %d ran\n%s", answer.err, len(system.privates()), answer.output)
@@ -362,7 +362,7 @@ for otp in "$@"; do :; done
 echo "+ demo-package@1.0.0 with $otp"
 `
 
-// HUMAN-6: Sam's recorded Claude Code session publishes from build1 through ur bash in its own shell. The dialog opens on the
+// HUMAN-6: Sam's recorded Claude Code session publishes from build1 through ur bash --enclave in its own shell. The dialog opens on the
 // device the session runs on and names the session's agent, the code goes to build1 alone, and the shell's output, the
 // transcript and the record hold the stand-in and a marker. A cancelled one publishes nothing.
 func TestE2eUserHuman6(t *testing.T) {
@@ -371,7 +371,7 @@ func TestE2eUserHuman6(t *testing.T) {
 	runUserHumanRoom(t, "HUMAN-6", "sam-human6", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {
 		const sessionId, code = "sam-publish-session", "synthetic-otp-402719"
 		const inside = `npm publish --otp "$(cat ⟦ask:code:npm one-time code⟧)"`
-		const command = `ur bash '` + inside + `'`
+		const command = `ur bash --enclave '` + inside + `'`
 		sam.values["the npm one-time code"] = code
 		gates := t.TempDir()
 		sam.program(t, "npm", fmt.Sprintf(userHumanRoomNpm, gates))

@@ -247,7 +247,7 @@ func (self *dueStack) openDesk(ctx context.Context, t testing.TB, executable str
 		t.Fatal(err)
 	}
 	for _, method := range slices.Concat(desk.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(desk.daemon), sidecar.ProgramScheduleDaemonMethods(desk.daemon),
-		// ur threads and a bare ur count what waits for the person's yes, and say so where they can't
+		// ur threads and the console of ur harness count what waits for the person's yes, and say so where they can't
 		sidecar.DaemonApprovalsAppMethods()) {
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
@@ -569,7 +569,7 @@ func (self *dueDesk) card(t testing.TB, id string) sidecar.HarnessRunCard {
 // laptop has published them.
 func (self *dueDesk) recordedDeadlines(ctx context.Context, t testing.TB, run sidecar.Id) []sidecar.HarnessDeadline {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatalf("publish the laptop's record: %v", err)
 	}
 	return dueRecordedDeadlines(ctx, t, self.laptopRecord, run)

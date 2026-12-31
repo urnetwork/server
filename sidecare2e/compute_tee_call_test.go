@@ -170,7 +170,7 @@ func TestComputeTeeCallEndToEnd(t *testing.T) {
 		}
 
 		// the record, as the member's other device reads it
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 		if err := reader.Sync(ctx, caller.vaultId); err != nil {

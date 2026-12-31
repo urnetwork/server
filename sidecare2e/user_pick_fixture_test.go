@@ -684,7 +684,7 @@ func (self *userPickWorld) checkCalls(t testing.TB, ctx context.Context, closing
 	for _, writer := range self.devices {
 		record, err := writer.Sidecar().Record()
 		if err == nil {
-			err = record.Flush(ctx)
+			err = flushCaseRecord(ctx, record)
 		}
 		if err != nil {
 			t.Fatalf("send %s's record: %v", writer.Name, err)

@@ -592,7 +592,7 @@ func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, s
 	if err != nil || mx.Connections() != connections || userMail3NewOutboxEntry(before, held) {
 		t.Fatalf("the pending burner reply opened an SMTP connection or queued mail: %v", err)
 	}
-	if err := self.senderRecord.Flush(step); err != nil {
+	if err := flushCaseRecord(step, self.senderRecord); err != nil {
 		t.Fatalf("file the sender's approval request: %v", err)
 	}
 	filed, err := self.senderRecord.Approvals().Pending(step)
@@ -618,7 +618,7 @@ func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, s
 	approveUserMailDraft(step, t, self.approver, requesterId, pending.ApprovalId, &sidecar.DaemonMailDraftParams{
 		From: args.From, To: args.To, Subject: args.Subject, Text: args.Text,
 	}, settings)
-	if err := self.approverRecord.Flush(step); err != nil {
+	if err := flushCaseRecord(step, self.approverRecord); err != nil {
 		t.Fatalf("file the other device's signed approval: %v", err)
 	}
 	decision, err := self.senderRecord.Approvals().Decision(step, pending.ApprovalId)

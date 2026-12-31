@@ -333,7 +333,9 @@ func (self *tierPage) close() {
 
 // One row of a table of the page.
 type tierPageRow struct {
-	Name  string
+	Name string
+	// The small words under the name, empty without any.
+	Note  string
 	Cells []string
 }
 

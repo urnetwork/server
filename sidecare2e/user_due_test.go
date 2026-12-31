@@ -57,12 +57,16 @@ func TestE2eUserDue1(t *testing.T) {
 		})
 		early.stall.Release()
 		refused := dueTail(script.request(ctx, t, bare))
-		if !strings.Contains(refused, "write what you understood first") {
+		if !strings.Contains(refused, "write what you understood first: work_plan's goal, done and first_pass") {
 			t.Fatalf("the first write ran with no plan:\n%s", refused)
 		}
 		bare.stall.Release()
-		refused = dueTail(script.request(ctx, t, first))
-		if !strings.Contains(refused, "work_plan's goal, done, first_pass and deadline") {
+		// the plan's own answer says what it lacks, and so does the refusal of the write after it (CO-252)
+		request := script.request(ctx, t, first)
+		if told := dueAnswer(t, request, "bare"); !strings.Contains(told, "It still needs first_pass before anything can be written") {
+			t.Fatalf("a plan with no first pass answered %q", told)
+		}
+		if refused := dueAnswer(t, request, "still-early"); !strings.Contains(refused, "write what you understood first: your plan still needs first_pass, so send work_plan again, whole") {
 			t.Fatalf("a plan with no first pass released a write:\n%s", refused)
 		}
 		agent.workspaceHolds(t, dueLoginPath, dueLoginBroken)
@@ -2597,7 +2601,7 @@ func TestE2eUserDue16(t *testing.T) {
 func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader *sidecar.SidecarRecord, host *dueHostDevice,
 	agent sidecar.HarnessAgent, calls []*computetest.ScriptedCall, words ...string) {
 	t.Helper()
-	if err := host.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, host.record); err != nil {
 		t.Fatal(err)
 	}
 	view, rebuilt := userBot4Rebuild(ctx, t, reader, self.vaultId, agent.Run().Id(), host.id(), computetest.ScriptedModelDefaultName, len(calls))

@@ -93,7 +93,7 @@ func (self *thrReviewer) await(ctx context.Context, t testing.TB, desk *due6Desk
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, what+" on "+self.name, func(ctx context.Context) (bool, error) {
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			return false, err
 		}
 		next, err := self.read()
@@ -169,7 +169,7 @@ func (self *due6Desk) recordedThread(ctx context.Context, t testing.TB, row stri
 // Every thread of the person's signed record.
 func (self *due6Desk) recordedThreads(ctx context.Context, t testing.TB) []*sidecar.ThreadVersion {
 	t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatalf("publish the laptop's threads: %v", err)
 	}
 	record := self.record

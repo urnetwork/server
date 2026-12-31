@@ -216,7 +216,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := writer.Flush(ctx); err != nil {
+				if err := flushCaseRecord(ctx, writer); err != nil {
 					t.Fatal(err)
 				}
 				approvals := phone.app.GetApprovals()
@@ -234,7 +234,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				s12SdkResult(ctx, t, "decide the exact pending request from the SDK phone", func(callback sdk.SidecarResultCallback) {
 					userDecideShown(approvals, item, decision, callback)
 				})
-				if err := phoneRecord.Flush(ctx); err != nil {
+				if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 					t.Fatal(err)
 				}
 				stored, err := writer.Approvals().Decision(ctx, approvalId)

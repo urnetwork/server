@@ -364,7 +364,7 @@ func (self *thr7Work) wait(ctx context.Context, t testing.TB) {
 			}
 		}
 	}
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	awaitThrLeft(ctx, t, self.phone.app, "the two that are left", func(shown *sidecar.ThreadReview) bool {

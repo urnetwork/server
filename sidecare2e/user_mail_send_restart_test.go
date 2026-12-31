@@ -166,7 +166,7 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		if entries, err := mailbox.ListOutbox(ctx); err != nil || len(entries) != 0 || shop.Mx().Connections() != 0 {
 			t.Fatalf("the approval hold already queued mail or opened an SMTP connection: %v, %v", entries, err)
 		}
-		if err := senderRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, senderRecord); err != nil {
 			t.Fatalf("filing the sender's approval request in the vault: %v", err)
 		}
 		filed, err := senderRecord.Approvals().Pending(ctx)
@@ -177,7 +177,7 @@ func TestE2eUserMail4SendAcrossEdgeRestart(t *testing.T) {
 		}
 		preview := approveUserMailDraft(ctx, t, approverDevice.Sidecar(), owner.Sidecar().Identity().SidecarId, *pending.ApprovalId, draft, settings.Mail)
 		showUserNet(closing, userMail4Phone, "the card of the draft", preview, draft.Subject, draft.Text, draft.To[0])
-		if err := approverRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, approverRecord); err != nil {
 			t.Fatalf("filing the other device's signed decision in the vault: %v", err)
 		}
 		if _, err := senderRecord.Approvals().Decision(ctx, *pending.ApprovalId); err != nil {

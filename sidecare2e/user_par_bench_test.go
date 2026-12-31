@@ -930,7 +930,7 @@ func (self *par16Host) timeline(start time.Time, agent string) []harnessbench.Pa
 
 // The run as its own signed record holds it, read by the vault's other member at the writer's last push.
 func (self *par16Host) read(ctx context.Context, runId sidecar.Id) (*record.Observation, error) {
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		return nil, err
 	}
 	reader := self.reader.Reader()

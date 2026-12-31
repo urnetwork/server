@@ -107,7 +107,7 @@ func TestE2eModel4StockNativeRefusal(t *testing.T) {
 		}
 		requireNoModelCalls := func() {
 			t.Helper()
-			if err := writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, writer); err != nil {
 				t.Fatal(err)
 			}
 			if err := reader.Sync(ctx, vaultId); err != nil {

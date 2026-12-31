@@ -468,7 +468,7 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 		!bytes.Equal(request.Action.Bytes, stored.Bytes) {
 		t.Fatalf("the decision request did not retain the crossing and its tainted run: %v", err)
 	}
-	if err := requestRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, requestRecord); err != nil {
 		t.Fatal(err)
 	}
 	pendingRows, err := phoneRecord.Approvals().Pending(ctx)
@@ -503,7 +503,7 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana confirms the crossing from her phone: %v", err)
 	}
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Inbox().Poll(ctx); err != nil {

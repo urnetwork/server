@@ -303,7 +303,7 @@ func (self *userAttach10) open(ctx context.Context, executable string) {
 // Uploads what Dana's record holds, for the case to read it back.
 func (self *userAttach10) flush(ctx context.Context) {
 	self.t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		self.t.Fatalf("push Dana's record: %v", err)
 	}
 }

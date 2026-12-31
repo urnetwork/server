@@ -121,7 +121,7 @@ func TestE2eUserFile11(t *testing.T) {
 		if turn.answer != userFile11Answer || turn.call(t, "read-plan").failed {
 			t.Fatalf("the agent answered %q after %v", turn.answer, turn.order)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		nodes := awaitUserFileSession(ctx, t, reach.phoneRecord, reach.vaultId, agent.Run().Id(), userFile11Answer)

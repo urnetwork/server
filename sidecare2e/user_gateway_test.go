@@ -1403,7 +1403,7 @@ func readUserGatewayProfile(t testing.TB, path string) *userGatewayProfile {
 func checkUserGatewayRecord(t testing.TB, ctx context.Context, vaultId sidecar.Id, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader,
 	runId sidecar.Id, responseId, prompt, answer string, inputTokens, outputTokens uint64) [3]*sidecar.RecordReadEntry {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("flush Dana's gateway record: %v", err)
 	}
 	if err := reader.Sync(ctx, vaultId); err != nil {

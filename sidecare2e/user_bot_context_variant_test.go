@@ -106,7 +106,7 @@ func userBot4PublishHistory(ctx context.Context, t testing.TB, core *sidecar.Sid
 			return false, err
 		}
 		caps = sizes.Caps
-		return caps != nil && !caps.Capped() && caps.HeldBodyCount == 0, record.Flush(ctx)
+		return caps != nil && !caps.Capped() && caps.HeldBodyCount == 0, flushCaseRecord(ctx, record)
 	})
 }
 

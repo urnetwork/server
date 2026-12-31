@@ -225,7 +225,7 @@ func openUserToolDeskIn(ctx context.Context, t testing.TB, world *World, device 
 		// over the daemon's own networks, as ur daemon registers them: without them no caller passes for the person
 		self.daemon.HarnessMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonComputeDisclosureMethods(nil),
-		// ur threads and a bare ur count what waits for the person's yes, and say so where they can't
+		// ur threads and the console of ur harness count what waits for the person's yes, and say so where they can't
 		sidecar.DaemonApprovalsAppMethods(),
 		methods,
 	) {
@@ -630,7 +630,7 @@ type userToolAsked struct {
 func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
 	approvalId, runId sidecar.Id) (*sdk.SidecarApprovalItem, *sidecar.StoredApprovalRequest) {
 	self.t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		self.t.Fatalf("publish the desk's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)

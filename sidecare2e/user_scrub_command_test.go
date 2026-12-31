@@ -137,7 +137,7 @@ func scrubEntryBody(entry *sidecar.RecordReadEntry) []byte {
 // entries and a rewrite's show no body to a reader and are left out.
 func (self *scrubDesk) records(ctx context.Context, t testing.TB) []*sidecar.RecordReadEntry {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	reader := self.phoneRecord.Reader()

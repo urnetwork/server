@@ -112,7 +112,7 @@ func (self *prog2Paid) save(ctx context.Context, t testing.TB) {
 		t.Fatalf("save the program: %v", err)
 	}
 	self.vault = saved.LogId
-	if err := self.approvals.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.approvals.records[0]); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -139,7 +139,7 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 		t.Fatalf("scheduling did not wait for Sam: %+v", pending)
 	}
 	laptop, phone := self.approvals.records[0], self.approvals.records[1]
-	if err := laptop.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, laptop); err != nil {
 		t.Fatal(err)
 	}
 	var card *sidecar.SidecarRequestItem
@@ -160,7 +160,7 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: card.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the schedule on the phone: %v", err)
 	}
-	if err := phone.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phone); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.approvals.gate.Inbox().Poll(ctx); err != nil {
@@ -170,7 +170,7 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 	if filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err); filed.State != sidecar.ProgramPageStateFiled {
 		t.Fatalf("file the approved schedule: %+v", filed)
 	}
-	if err := laptop.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, laptop); err != nil {
 		t.Fatal(err)
 	}
 }

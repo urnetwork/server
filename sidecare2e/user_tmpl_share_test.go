@@ -334,7 +334,7 @@ func tmpl18ShareWith(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link {
 		t.Fatalf("the approved share: %+v", shared)
 	}
-	if err := dana.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.writer); err != nil {
 		t.Fatal(err)
 	}
 	shares.origin, shares.page = "https://"+host, "/"+path

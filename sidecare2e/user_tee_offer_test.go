@@ -133,7 +133,7 @@ func (self *userTeeOffers) Decide(ctx context.Context, canonical []byte) (*bridg
 	if err := self.dana.running.Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		return nil, fmt.Errorf("the create waited for no approval: %w", err)
 	}
-	if err := self.dana.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.dana.writer); err != nil {
 		return nil, err
 	}
 	select {
@@ -322,7 +322,7 @@ func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, re
 	}
 	answers, err := self.dana.network.Clients[1].Sidecar().Record()
 	if err == nil {
-		err = answers.Flush(ctx)
+		err = flushCaseRecord(ctx, answers)
 	}
 	if err == nil {
 		err = self.gate.Inbox().Poll(ctx)
@@ -605,7 +605,7 @@ func TestE2eUserTee6(t *testing.T) {
 		if tools := world.offeredTools(); !slices.Contains(tools, "enclave_create") || slices.ContainsFunc(tools, func(tool string) bool { return strings.Contains(tool, "approv") }) {
 			t.Fatalf("her agent is offered the tools %q", tools)
 		}
-		if err := dana.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, dana.writer); err != nil {
 			t.Fatal(err)
 		}
 		shown, requestSha256 := offers.card(ctx, parked.ApprovalId)

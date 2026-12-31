@@ -247,7 +247,7 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save Dana's program: %v", err)
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	desk.script(
@@ -281,7 +281,7 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	})
 	reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	reach.closing.Screens().Says("laptop", "the app's view of the runs", userFile6Fits)
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	return program.Id, agent
@@ -428,7 +428,7 @@ func (self *userFile6Sam) importProgram(ctx context.Context, t testing.TB, file 
 	if imported.Name != userFile6Agent || imported.Trusted {
 		t.Errorf("Sam imported %+v", imported)
 	}
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -446,7 +446,7 @@ func (self *userFile6Sam) quotes(ctx context.Context, t testing.TB) {
 		userFileSays(&computetest.ScriptedMatch{UserText: quote}, "I can't open her sheet."))...)
 	self.desk.prompt(ctx, agent, first)
 	self.desk.prompt(ctx, agent, quote)
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	vaultId, err := self.desk.record.SessionReader().VaultId()

@@ -739,7 +739,7 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			if unwritten := userWebDnsZone(t, ctx, world, network); unwritten.Version != currentVersion {
 				t.Fatalf("pending %s advanced the zone from %d to %d", tool, currentVersion, unwritten.Version)
 			}
-			if err := requestRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, requestRecord); err != nil {
 				t.Fatalf("publish the real MCP request in Dana's vault: %v", err)
 			}
 			asked := userWebDnsApprove(t, ctx, approvals, approveRecord, vault, approvalId, tool, name, expectedValue)
@@ -751,7 +751,7 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			closing.Screens().Says("phone", tool+" request", words...)
 			toolCounts[tool] += 1
 			closing.Effects().Did(web6AgentEffect, web6AgentChange(tool, toolCounts[tool]))
-			if err := approveRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, approveRecord); err != nil {
 				t.Fatalf("publish Dana's signed decision: %v", err)
 			}
 			if err := gate.Inbox().Poll(ctx); err != nil {

@@ -281,7 +281,7 @@ func (self *open6Files) awaitWork(ctx context.Context, t testing.TB, stack *user
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "the count of open work on the "+self.device, func(ctx context.Context) (bool, error) {
-		if err := errors.Join(stack.writer.Flush(ctx), stack.phoneRecord.Flush(ctx)); err != nil {
+		if err := errors.Join(flushCaseRecord(ctx, stack.writer), flushCaseRecord(ctx, stack.phoneRecord)); err != nil {
 			return false, err
 		}
 		review = self.review(t)

@@ -233,7 +233,7 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, source); err != nil {
 		t.Fatal(err)
 	}
 	reader, writer := source.Reader(), device.Sidecar().Identity().SidecarId
@@ -455,7 +455,7 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(counting.workspace(t), "jars.txt"), []byte("three jars\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, call := range []*computetest.ScriptedToolCall{{Name: "count_jars", Arguments: `{}`}, {Name: "read", Arguments: `{"file":"jars.txt"}`},
+		for _, call := range []*computetest.ScriptedToolCall{{Name: "count_jars", Arguments: `{}`}, {Name: "read", Arguments: `{}`},
 			{Name: "read", Arguments: `{"path":"jars.txt"}`}, {Name: "read", Arguments: `{"path":"jars.txt"}`}} {
 			world.sellers[0].provider.Script(&computetest.FakeInferenceTurn{ToolCalls: []*computetest.ScriptedToolCall{call},
 				Usage: &computetest.FakeInferenceUsage{InputTokens: 70, OutputTokens: 20}})

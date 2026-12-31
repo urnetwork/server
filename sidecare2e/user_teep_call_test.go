@@ -125,7 +125,7 @@ func runUserTeep1(t *testing.T) {
 		world.requireScriptSpent(0)
 
 		// Her other device reads each call with the whole result of its own check.
-		if err := phone.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, phone.writer); err != nil {
 			t.Fatal(err)
 		}
 		served, recorded, runs := userTeeCallCounts(service.Calls()), map[string]int{}, map[sidecar.Id]bool{}

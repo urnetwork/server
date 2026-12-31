@@ -537,7 +537,7 @@ func (self *pay3Keeper) restartAfterFunding(ctx context.Context) *computeservice
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("send the stop's entry: %v", err)
 	}
 	facts, err := self.keeper.Observe(ctx, self.target)

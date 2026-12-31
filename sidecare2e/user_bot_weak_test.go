@@ -241,7 +241,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		}
 		return fmt.Sprintf("%d entries to %s", len(entries), entries[len(entries)-1].entry.Id()), nil
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	awaitPassiveVaultT3(t, ctx, "the phone to read the run's session", func(ctx context.Context) (bool, error) {
@@ -325,7 +325,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied || len(userTool2Requests(dana.public, userBot7MirrorHost)) != 1 {
 		t.Errorf("the denied address came to %s", told.ended[0].Outcome)
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	schedule.at(ctx, t, dana.World, userBot7AfterPage, reread)
@@ -632,7 +632,7 @@ func checkUserBot7Asked(t testing.TB, dana *userBot7Dana, url string) func(*sdk.
 // The run's session as the laptop reads its own record.
 func (self *userToolDesk) sessionOf(ctx context.Context, t testing.TB, vaultId, runId sidecar.Id) []*userBot7Entry {
 	t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatalf("publish the run's session: %v", err)
 	}
 	var entries []*userBot7Entry
@@ -750,7 +750,7 @@ func checkUserBot7Summary(ctx context.Context, t testing.TB, dana *userBot7Dana)
 // edit a branch of its own, each caller renamed once, and all after the page as untrusted.
 func checkUserBot7Record(ctx context.Context, t testing.TB, dana *userBot7Dana, runId sidecar.Id, renamed int) {
 	t.Helper()
-	if err := dana.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.desk.record); err != nil {
 		t.Fatalf("publish the session: %v", err)
 	}
 	writerId, transcript := dana.desk.core.Identity().SidecarId, ""
@@ -882,7 +882,7 @@ func compactUserBot7Ledger(ctx context.Context, t testing.TB, dana *userBot7Dana
 		t.Errorf("the ledger was in %d requests and then gone %t, the app showed %d compactions and the model made %d summaries", held, gone, compactions, made)
 	}
 
-	if err := dana.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.desk.record); err != nil {
 		t.Fatalf("publish the session: %v", err)
 	}
 	reread := func(ctx context.Context) (string, error) {

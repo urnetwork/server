@@ -1003,7 +1003,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		}
 		copilot.look(ctx, t)
 		stack.checkCard(t, agent, map[*sidecar.HarnessWaitRecord]time.Duration{wait: 0})
-		copilot.work(ctx, t, <-sent, task, answer)
+		copilot.work(ctx, t, harnessRunDigits(t, <-sent), task, answer)
 		copilot.rest(ctx, t)
 		if end := waits.end(ctx, t, wait); end.Ended != sidecar.HarnessWaitDone {
 			t.Fatalf("the session's answer ended its wait as %s", end.Ended)

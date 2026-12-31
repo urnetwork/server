@@ -287,11 +287,11 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := session.benRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, session.benRecord); err != nil {
 			t.Fatalf("send Ben's request: %v", err)
 		}
 		disturbed()
-		if err := errors.Join(session.desktopRecord.Ingester().Ingest(ctx, session.recordId), session.desktopRecord.Flush(ctx)); err != nil {
+		if err := errors.Join(session.desktopRecord.Ingester().Ingest(ctx, session.recordId), flushCaseRecord(ctx, session.desktopRecord)); err != nil {
 			t.Fatalf("take Ben's request into the Team's record: %v", err)
 		}
 		// nothing is his before Dana answers

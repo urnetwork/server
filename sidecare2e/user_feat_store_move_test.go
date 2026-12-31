@@ -1958,7 +1958,7 @@ func featState(ctx context.Context, t testing.TB, core *sidecar.Sidecar, vaultId
 	if err != nil {
 		t.Fatalf("the statement: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("the statement's push: %v", err)
 	}
 	for _, entry := range entries {

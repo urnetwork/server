@@ -138,7 +138,7 @@ func newEnclaveSourceApprover(ctx context.Context, sponsor *enclaveSponsor) *enc
 
 // One look at the phone's requests, once the laptop's have left it.
 func (self *enclaveSourceApprover) pass(ctx context.Context) error {
-	if err := self.sponsor.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.sponsor.record); err != nil {
 		return err
 	}
 	approvals, err := self.sponsor.approver.Sidecar().ApprovalApprover()
@@ -161,7 +161,7 @@ func (self *enclaveSourceApprover) pass(ctx context.Context) error {
 		self.approved = append(self.approved, item.Render.Kind)
 		self.stateLock.Unlock()
 	}
-	return self.sponsor.approves.Flush(ctx)
+	return flushCaseRecord(ctx, self.sponsor.approves)
 }
 
 // Checks what the person has approved so far.

@@ -476,7 +476,7 @@ func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, an
 	if err := anaRecord.Ingester().Ingest(ctx, teamLogId); err != nil {
 		t.Fatalf("Ana reads Ben's signed deposit: %v", err)
 	}
-	if err := anaRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, anaRecord); err != nil {
 		t.Fatalf("Ana lands Ben's queued team projection: %v", err)
 	}
 	if err := anaRecord.Reader().Sync(ctx, teamLogId); err != nil {

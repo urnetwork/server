@@ -340,9 +340,9 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
 			sizes = runs()
 			if sizes.Caps.HeldBodyCount == 0 {
-				return true, record.Flush(ctx)
+				return true, flushCaseRecord(ctx, record)
 			}
-			err := record.Flush(ctx)
+			err := flushCaseRecord(ctx, record)
 			// the erasure's own bytes may have filled the old storage, which the store holds the network to until it reads
 			// the new one
 			if refusal := (*sidecar.RecordStreamRefusal)(nil); errors.As(err, &refusal) && refusal.Code == protocol.EvsRefusalCode_EVS_REFUSAL_QUOTA_LIMIT {

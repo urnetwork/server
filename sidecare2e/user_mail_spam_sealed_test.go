@@ -48,7 +48,7 @@ func TestE2eUserMail6SealedModel(t *testing.T) {
 				for _, client := range sam.network.Clients {
 					record, err := client.Sidecar().Record()
 					if err == nil {
-						err = record.Flush(ctx)
+						err = flushCaseRecord(ctx, record)
 					}
 					if err != nil {
 						return false, err

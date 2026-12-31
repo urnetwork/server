@@ -241,7 +241,7 @@ func (self *due6Phone) answer(t testing.TB, run *due6Run, choice int) {
 // The approval of the laptop's held call, once the phone shows it.
 func (self *due6Phone) approval(ctx context.Context, t testing.TB, id sidecar.Id) *sdk.SidecarApprovalItem {
 	t.Helper()
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatalf("publish the laptop's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), id)
@@ -259,7 +259,7 @@ func (self *due6Phone) approve(ctx context.Context, t testing.TB, id sidecar.Id)
 	s12SdkResult(ctx, t, "approve the laptop's call", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(self.phone.app.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatalf("publish the phone's answer: %v", err)
 	}
 	if err := self.desk.gate.Inbox().Poll(ctx); err != nil {

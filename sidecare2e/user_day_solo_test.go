@@ -190,7 +190,7 @@ func runUserDay1HostedDevelopment(t *testing.T, stock *userDay1Qualification, cl
 		if err := review.harness.SessionEnd(review.sessionId, "prompt_input_exit"); err != nil {
 			t.Fatalf("seal the checkout review: %v", err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the signed review and push: %v", err)
 		}
 		checkout.daemon.Close()
@@ -492,7 +492,7 @@ func approveUserDayRestore(ctx context.Context, t testing.TB, world *World, lapt
 		t.Fatal(err)
 	}
 	userRestoreCheckFile(t, run.repo, userDayReleasePath, draft)
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("file the pending restore in Dana's vault: %v", err)
 	}
 	approvals := phone.GetApprovals()
@@ -522,7 +522,7 @@ func approveUserDayRestore(ctx context.Context, t testing.TB, world *World, lapt
 	s12SdkResult(ctx, t, "approve the release note restore", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatalf("file the phone's signed one-use decision: %v", err)
 	}
 	decision, err := writer.Approvals().Decision(ctx, approvalId)

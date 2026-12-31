@@ -71,7 +71,7 @@ func (self *userParStack) lead(ctx context.Context, t testing.TB, work string) s
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save Dana's program: %v", err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	started := userBot4Decode[sidecar.ProgramRunResult](t, func() (string, error) {

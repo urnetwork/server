@@ -1180,7 +1180,7 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	// the laptop, whose call it was, cancels the request once the call is withdrawn, so a yes on the card she still has
 	// open is refused
 	awaitPassiveVaultT3(t, ctx, "the dropped push's request cancelled on the phone", func(ctx context.Context) (bool, error) {
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			return false, err
 		}
 		_, err := desk.phone.record.Approvals().Decision(ctx, parked.ApprovalId)

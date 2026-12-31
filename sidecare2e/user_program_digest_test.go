@@ -315,7 +315,7 @@ func (self *prog2Sam) scheduleAtTerminal(ctx context.Context, t testing.TB, prog
 		t.Fatalf("ur program schedule ended with %d:\n%s", code, shown)
 	}
 	sayUserReview(prog2Desktop, "ur program schedule", shown, "in time zone "+zone, "Scheduled program "+program.Id.String())
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -341,7 +341,7 @@ func (self *prog2Sam) scheduleInApp(ctx context.Context, t testing.TB, program *
 	if filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err); filed.State != sidecar.ProgramPageStateFiled {
 		t.Fatalf("file the approved schedule: %+v", filed)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -687,7 +687,7 @@ func TestE2eUserMerge14(t *testing.T) {
 		if err != nil || !slices.Equal(revoked.Revoked, []string{review.ShareId}) {
 			t.Fatalf("revoke the first share: %+v, %v", revoked, err)
 		}
-		if err := shares.desk.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 			t.Fatal(err)
 		}
 		withdrawn()

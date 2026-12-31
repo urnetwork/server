@@ -278,7 +278,7 @@ func (self *tmplCiWorld) install(ctx context.Context, template, repository strin
 func (self *tmplCiWorld) approve(ctx context.Context, id sidecar.Id, shown string) {
 	t := self.t
 	t.Helper()
-	if err := self.laptop.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptop.record); err != nil {
 		t.Fatal(err)
 	}
 	self.asked()
@@ -286,7 +286,7 @@ func (self *tmplCiWorld) approve(ctx context.Context, id sidecar.Id, shown strin
 		return strings.Contains(self.pocket.run(t, ctx, "approve"), id.String()), nil
 	})
 	self.pocket.confirm(t, ctx, shown, "y", "approve", id.String())
-	if err := self.phone.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.phone.record); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.laptop.gate.Inbox().Poll(ctx); err != nil {

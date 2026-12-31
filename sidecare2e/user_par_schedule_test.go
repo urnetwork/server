@@ -123,7 +123,7 @@ func (self *userParDesk) schedule(ctx context.Context, t testing.TB, model strin
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("keep the program: %v", err)
 	}
-	if err := self.laptop.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptop.writer); err != nil {
 		t.Fatalf("send the program: %v", err)
 	}
 	sheet, err := core.ProgramSchedules()

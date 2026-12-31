@@ -1560,7 +1560,7 @@ func (self *userTeePerson) pairs() []*sidecar.InferTeePairForTest {
 // the bodies of her sessions, which no case here opens on that device, are not fetched.
 func (self *userTeePerson) modelCalls(ctx context.Context) []*userTeeModelCall {
 	self.world.t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		self.world.t.Fatal(err)
 	}
 	if err := self.reader.Sync(ctx, self.vaultId); err != nil {

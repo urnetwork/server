@@ -56,7 +56,7 @@ func awaitHimp14Raise(ctx context.Context, t testing.TB, devices *userPay4Device
 	t.Helper()
 	var raise *sidecar.SidecarRequestItem
 	awaitPassiveVaultT3(t, ctx, "the run's raise on Dana's phone", func(step context.Context) (bool, error) {
-		if err := devices.approval.records[0].Flush(step); err != nil {
+		if err := flushCaseRecord(step, devices.approval.records[0]); err != nil {
 			return false, step.Err()
 		}
 		items, err := devices.approval.approvals.Pending(step)
@@ -122,7 +122,7 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 		}
 		flush := func() {
 			t.Helper()
-			if err := devices.approval.records[0].Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, devices.approval.records[0]); err != nil {
 				t.Fatal(err)
 			}
 		}

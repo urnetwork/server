@@ -1214,7 +1214,7 @@ func (self *userRedactTeam) deposit(ctx context.Context, t testing.TB, core *sid
 	if err := self.ben.Ingester().Ingest(ctx, self.logId); err != nil {
 		t.Fatalf("Ben's device reads %s's deposit: %v", device.Name, err)
 	}
-	if err := errors.Join(self.ben.Flush(ctx), self.ben.Reader().Sync(ctx, self.logId), self.ben.Ingester().Ingest(ctx, self.logId)); err != nil {
+	if err := errors.Join(flushCaseRecord(ctx, self.ben), self.ben.Reader().Sync(ctx, self.logId), self.ben.Ingester().Ingest(ctx, self.logId)); err != nil {
 		t.Fatalf("Ben's device lands %s's deposit: %v", device.Name, err)
 	}
 	entry, ok := self.ben.Reader().EntryOfLeaf(self.logId, refs[at].Leaf)

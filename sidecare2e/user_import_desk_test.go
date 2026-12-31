@@ -391,7 +391,7 @@ func (self *userImportProvider) Decide(ctx context.Context, canonical []byte) (*
 		defer self.stateLock.Unlock()
 		self.filed = append(self.filed, pending.ApprovalId)
 	}()
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		return nil, err
 	}
 	poll := time.NewTicker(100 * time.Millisecond)

@@ -798,7 +798,7 @@ func awaitUserFindVaultPage(ctx context.Context, t testing.TB, search *sdk.Sidec
 // its next try. They are filed now.
 func settleUserFindRecord(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error { return record.Flush(ctx) }); err != nil {
+	if err := s5Wait(ctx, func() error { return flushCaseRecord(ctx, record) }); err != nil {
 		t.Fatalf("file the entries the device kept: %v", err)
 	}
 }

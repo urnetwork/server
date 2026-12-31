@@ -232,7 +232,7 @@ func TestE2eUserMail4(t *testing.T) {
 			t.Helper()
 			approveCtx, cancel := context.WithTimeout(ctx, settings.Mail.Timeout)
 			defer cancel()
-			if err := writer.Flush(approveCtx); err != nil {
+			if err := flushCaseRecord(approveCtx, writer); err != nil {
 				t.Fatalf("filing the sender's signed approval request for %v: %v", kind, err)
 			}
 			for {
@@ -252,7 +252,7 @@ func TestE2eUserMail4(t *testing.T) {
 						}, sidecar.SidecarActConfirmed, nil); err != nil {
 							t.Fatalf("approve the phone's displayed request for %v: %v", kind, err)
 						}
-						if err := approverRecord.Flush(approveCtx); err != nil {
+						if err := flushCaseRecord(approveCtx, approverRecord); err != nil {
 							t.Fatalf("file the phone's signed decision for %v: %v", kind, err)
 						}
 						decision, err := writer.Approvals().Decision(approveCtx, pending.ApprovalId)

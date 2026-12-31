@@ -196,7 +196,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		if err := world.Start(WorldBlockEvs); err != nil || world.Block(WorldBlockEvs).RunCount() != evsRuns+1 {
 			t.Fatalf("restart hosted EVS after the recorded changes: %v", err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the run captured during the EVS cut: %v", err)
 		}
 		reader := phoneRecord.Reader()
@@ -219,7 +219,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		cutEvsAt(userRecordAfterOriginal, evidence.modelEntryId)
 		recall := harness.askFromAnotherRun(ctx, t, vaultId, run.RunId, evidence, verifyLifecycle)
 		if stock.at(userRecordAfterRecall) {
-			if err := writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, writer); err != nil {
 				t.Fatalf("upload the recall before the EVS cut: %v", err)
 			}
 			if err := reader.Sync(ctx, vaultId); err != nil {
@@ -250,7 +250,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		}
 		harness.hook(ctx, t, forkSessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 		harness.checkChangedConfig(ctx, t)
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the resumed and forked runs: %v", err)
 		}
 		if err := reader.Sync(ctx, vaultId); err != nil {

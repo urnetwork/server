@@ -43,7 +43,7 @@ func (self *help1Desk) touchLaptop(ctx context.Context, t testing.TB) {
 func (self *help1Desk) approveFile(ctx context.Context, t testing.TB, sent *help1Sent, text string, name string, content string) *sidecartest.FakeSupportMessage {
 	t.Helper()
 	approvalId := sent.asked(t)
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
@@ -78,7 +78,7 @@ func (self *help1Desk) approveFile(ctx context.Context, t testing.TB, sent *help
 		!strings.Contains(before, "| "+line) {
 		t.Fatalf("ur asked Sam before it showed him the message and its file whole: %q", printed)
 	}
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	decision, err := self.laptopRecord.Approvals().Decision(ctx, approvalId)

@@ -21,7 +21,7 @@ import (
 // stands in it too, under words that call it no approval (safeHistoryApprovals), apart from what it approved.
 func (self *safeDesk) history(ctx context.Context, t testing.TB) *safeDeskHistory {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	read := func(shown []byte) *sidecar.SafetyHistory {
@@ -92,7 +92,7 @@ type safeDeskLedger struct {
 // Every decision and automatic verdict of Dana's vault, as her phone verified them.
 func (self *safeDesk) ledger(ctx context.Context, t testing.TB) *safeDeskLedger {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	reader := self.phoneRecord.Reader()

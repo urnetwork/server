@@ -312,6 +312,14 @@ func (self *himp12Link) ask(t testing.TB, line map[string]any) (json.RawMessage,
 	return answered, response
 }
 
+// Whether said, ur's answer to ur harness rpc --harness pig, names the option it doesn't have and then the forms it has,
+// none of which holds that option.
+func himp12NoSuchOption(said string) bool {
+	refusal, usage, found := strings.Cut(said, "Usage:")
+	return found && strings.Contains(refusal, "ur harness rpc has no option --harness") && strings.Contains(usage, "ur harness rpc --manage") &&
+		!strings.Contains(usage, "--harness")
+}
+
 // The hello a device sends that wants a harness.
 func himp12Hello(harness string) map[string]any {
 	hello := sidecar.NewHarnessRpcHelloArgs(sidecar.HarnessRpcModeManage, harness)
@@ -474,12 +482,11 @@ func TestE2eUserHimp12(t *testing.T) {
 		if err := <-refusing.ended; !errors.Is(err, sidecar.ErrHarnessRpcHandshake) {
 			t.Errorf("the session of a hello that wants PiG ended as %v", err)
 		}
-		if stdout, stderr, err := desk.run(ctx, "harness", "rpc", "--harness", "pig"); err == nil || stdout != "" ||
-			!strings.Contains(stderr, "Usage:") || !strings.Contains(stderr, "ur harness rpc --manage") || strings.Contains(stderr, "--harness") {
+		if stdout, stderr, err := desk.run(ctx, "harness", "rpc", "--harness", "pig"); err == nil || stdout != "" || !himp12NoSuchOption(stderr) {
 			t.Errorf("ur harness rpc --harness pig on the desk: %v\n%s%s", err, stdout, stderr)
 		}
 		there := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "ur harness rpc --harness pig")
-		if _, usage, found := strings.Cut(there.output, "Usage:"); there.err == nil || !found || !strings.Contains(usage, "ur harness rpc --manage") || strings.Contains(usage, "--harness") {
+		if there.err == nil || !himp12NoSuchOption(there.output) {
 			t.Errorf("ur harness rpc --harness pig in %s: %v\n%s", name, there.err, there.output)
 		}
 		managed := openHimp12Link(ctx, t, room.room.guest.Sidecar(), desk.core.Identity().SidecarId)

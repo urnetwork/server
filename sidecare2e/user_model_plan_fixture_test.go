@@ -980,7 +980,7 @@ func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	reader := record.Reader()

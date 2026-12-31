@@ -923,7 +923,7 @@ func (self *safeDesk) fork(ctx context.Context, t testing.TB, runId sidecar.Id, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	_, next, _, _ := self.events.since(0)
@@ -947,7 +947,7 @@ func (self *safeDesk) fork(ctx context.Context, t testing.TB, runId sidecar.Id, 
 // The first node of run whose text holds text, from the member's vault: where a person forks from.
 func (self *safeDesk) node(ctx context.Context, t testing.TB, runId sidecar.Id, text string) sidecar.Id {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	view, err := self.laptopRecord.SessionReader().Open(ctx, self.vaultId, runId)
@@ -1180,7 +1180,7 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 func (self *safeDeskAgent) decideAtTerminal(ctx context.Context, t testing.TB, callId string, verdict string, say string) {
 	t.Helper()
 	desk, wait := self.desk, self.waits[callId]
-	if err := desk.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := desk.spareRecord.Reader().Sync(ctx, desk.vaultId); err != nil {
@@ -1212,7 +1212,7 @@ func (self *safeDeskAgent) decideAtTerminal(ctx context.Context, t testing.TB, c
 	if output, err := answerUserCliPrompt(t, command, strings.Join(lines[:state], "\n"), verdict+" it? [y/N] ", "y", nil); err != nil {
 		t.Fatalf("ur approve on Dana's spare computer: %v\n%s", err, output)
 	}
-	if err := desk.spareRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.spareRecord); err != nil {
 		t.Fatal(err)
 	}
 	desk.atTerminal[wait.ApprovalId] = true
@@ -1258,7 +1258,7 @@ func safeSameRequest(kind string, laptop string, phone string, flagged bool) boo
 // value makes a call of an untainted run ask, and that run's entries carry no flag.
 func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait, flagged bool) *sidecar.StoredApprovalRequest {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
@@ -1295,7 +1295,7 @@ func (self *safeDesk) decideOnPhone(ctx context.Context, t testing.TB, approvalI
 	s12SdkResult(ctx, t, "sign Dana's decision on her phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, shown, verdict, callback)
 	})
-	if err := self.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	phone := self.phone.app.Core()

@@ -141,7 +141,7 @@ func TestE2eUserTmpl12(t *testing.T) {
 		if said := world.laptop.confirm(t, ctx, tmpl12Place(4), "y", "program", "checks", "mutation", "--not-useful="+row.Findings[index].Id.String()); !strings.Contains(said, "Marked not useful.") {
 			t.Fatalf("the terminal's mark said %s", said)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		if after := world.files(ctx, t, repository); after[".gremlins.yaml"] != settings || after[ignored] != "" && strings.Contains(after[ignored], "limit.go") {

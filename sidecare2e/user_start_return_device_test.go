@@ -102,6 +102,8 @@ func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testi
 				return team.atClose(laptop, written, statements...)
 			}
 		}
+		// both cases end with a laptop that is no device any more, which another device may have been sending something
+		expectUserStartGone(tb, closing, "Cleo's laptop, which was removed or replaced", place.laptop.Binding.ClientId.String())
 		act(ctx, tb, closing, place)
 		closing.finish(ctx, tb)
 	})

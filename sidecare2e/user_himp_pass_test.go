@@ -268,7 +268,7 @@ func (self *himpDana) works(ctx context.Context, t testing.TB) []*sidecar.InferR
 // Holds a run to its signed session: one call for each answer her model gave, and her own prompt once.
 func (self *himpDana) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, answers int) {
 	t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatal(err)
 	}
 	view, err := self.record.SessionReader().Open(ctx, self.caller.vaultId, runId)
@@ -381,7 +381,7 @@ func (self *himpBench) fault(run *userVariantRun) {
 
 const (
 	himpLookedAt = "base/round-1/trajectory.txt"
-	himpMissed   = "Could not find the exact text"
+	himpMissed   = "Nothing was changed"
 	himpRefused  = "invalid character"
 	himpFinished = "That is done."
 )

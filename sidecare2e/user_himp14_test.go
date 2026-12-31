@@ -162,7 +162,7 @@ func himp14Program(worker string) *sidecar.Program {
 // A definition is Dana's once her vault holds it.
 func (self *himp14Desk) push(ctx context.Context) {
 	self.t.Helper()
-	if err := self.dana.world.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.dana.world.desk.record); err != nil {
 		self.t.Fatalf("push release's version: %v", err)
 	}
 }
@@ -690,7 +690,7 @@ func TestE2eUserHimp14(t *testing.T) {
 			t.Errorf("Dana's memory took from a refined run: %s, before %s (%v)", after, memory, err)
 		}
 		self.checkRunSpend(started.Run, plain.Run)
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, started.Run)

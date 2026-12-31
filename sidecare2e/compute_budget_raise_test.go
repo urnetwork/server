@@ -278,7 +278,7 @@ func (self *computeBudgetApproval) file(ctx context.Context, args *sidecar.Compu
 func (self *computeBudgetApproval) review(ctx context.Context, approvalId sidecar.Id) (*sidecar.StoredApprovalRequest, *sidecar.SidecarRequestItem) {
 	t := self.world.t
 	t.Helper()
-	if err := self.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.records[0]); err != nil {
 		t.Fatalf("publish the approval request: %v", err)
 	}
 	state, err := self.ledger.State(approvalId)
@@ -339,7 +339,7 @@ func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sideca
 func (self *computeBudgetApproval) deliver(ctx context.Context) {
 	t := self.world.t
 	t.Helper()
-	if err := self.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.records[1]); err != nil {
 		t.Fatalf("publish the second device's decision: %v", err)
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {

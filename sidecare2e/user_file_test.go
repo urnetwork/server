@@ -232,7 +232,7 @@ func TestE2eUserFile1(t *testing.T) {
 		if rows := userFileRows(t, turn, "former"); rows[0] != "docs/new.md — renamed from old.md" {
 			t.Errorf("the find of the old page printed %v", rows)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		calls := reach.awaitCallLinks(ctx, t, agent.Run().Id(), "look", "move")
@@ -824,7 +824,7 @@ func TestE2eUserFile3(t *testing.T) {
 		script = append(script, userFileStep(&computetest.ScriptedMatch{UserText: sheet}, userToolScriptedCall(t, "sheet", "read", map[string]any{"path": "finance/budget.md"})), userFileSays(userFileAfter("sheet"), read))
 		desk.script(script[len(script)-2:]...)
 		desk.prompt(ctx, agent, sheet)
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		if calls := len(desk.model.Calls()) - asked; calls != len(script) {
@@ -1052,7 +1052,7 @@ func TestE2eUserFile4(t *testing.T) {
 		if turn := desk.prompt(ctx, writer, ask); turn.call(t, "write").failed {
 			t.Fatalf("write the notes: %s", turn.call(t, "write").text)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		phoneView := userBot4PhoneView(t, reach.phone.app)
@@ -1290,7 +1290,7 @@ func TestE2eUserFile5(t *testing.T) {
 				}
 			}
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		runId, deskId := agent.Run().Id(), desk.core.Identity().SidecarId
@@ -1322,7 +1322,7 @@ func TestE2eUserFile5(t *testing.T) {
 		closing.Plant(closing.currentCapture(), "a file's text", strings.TrimSpace(userFile5Text))
 		closing.Screens().Says("laptop", "a mention's card", "renamed from docs/a.md")
 
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		awaitUserFileMessages(ctx, t, reach.phoneRecord, reach.vaultId, runId, renamed)
@@ -1438,7 +1438,7 @@ func checkUserFile5Fork(ctx context.Context, t testing.TB, reach *userFileReach,
 		t.Fatalf("the app did not open the fork: %v", err)
 	}
 	// the fork is a session of the vault once the laptop has filed its nodes
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	if mentions := userFile5Mentions(t, reach, "laptop", desk.app, fork.NewRunId); !slices.EqualFunc(mentions, wanted, sameUserFile5Mention) {
@@ -1447,7 +1447,7 @@ func checkUserFile5Fork(ctx context.Context, t testing.TB, reach *userFileReach,
 	const prompt = "Say it once more."
 	desk.script(userFileSays(&computetest.ScriptedMatch{UserText: prompt}, "By the harbor, as before."))
 	desk.prompt(ctx, agent, prompt)
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	if mentions := userFile5Mentions(t, reach, "laptop", desk.app, fork.NewRunId); !slices.EqualFunc(mentions, wanted, sameUserFile5Mention) {
@@ -1528,7 +1528,7 @@ func TestE2eUserFile5PhoneRename(t *testing.T) {
 		desk.script(userFileSays(&computetest.ScriptedMatch{UserText: first}, answer))
 		prompt(open)
 		prompt(first)
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		runId := agent.Run().Id()
@@ -1597,7 +1597,7 @@ func TestE2eUserFile5Search(t *testing.T) {
 		if turn := desk.prompt(ctx, agent, prompt); turn.call(t, "lit").failed {
 			t.Fatalf("search: %s", turn.call(t, "lit").text)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		stubs := 0

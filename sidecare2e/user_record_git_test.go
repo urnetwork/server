@@ -273,7 +273,7 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 		if got, err := os.ReadFile(skillPath); err != nil || string(got) != publishedSkill {
 			t.Fatalf("the file repo's guide changed the installed skill: %v", err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the checkout and commit record: %v", err)
 		}
 		recorded := verifyUserRecordGitOnPhone(ctx, t, git, phone, phoneRecord.Reader(), notesId, repoIds["notes"], vaultId,

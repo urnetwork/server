@@ -228,7 +228,7 @@ func seedUserFile10(ctx context.Context, t testing.TB, reach *userFileReach, har
 			t.Fatalf("the agent could not write %s: %s", file.path, saved.text)
 		}
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	last := userFile10History[len(userFile10History)-1]
@@ -736,7 +736,7 @@ func (self *userFile10Cross) save(t testing.TB, opened *sidecar.FileEditorResult
 // run_coverage. No Coverage of the run may hold a name, a word or a text of the bench's.
 func (self *userFileReach) userFile10Coverage(ctx context.Context, t testing.TB, session *mcpclient.ClientSession, runId sidecar.Id) *protocol.FileCounts {
 	t.Helper()
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {

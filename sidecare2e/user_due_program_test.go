@@ -89,7 +89,7 @@ func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	approvals := self.phone.GetApprovals()
@@ -101,7 +101,7 @@ func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision st
 	s12SdkResult(ctx, t, decision+" on Dana's phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, shown, decision, callback)
 	})
-	if err := self.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
@@ -179,7 +179,7 @@ func (self *dueDesk) saveProgram(ctx context.Context, t testing.TB, model string
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save %s: %v", program.Name, err)
 	}
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	return program.Id

@@ -136,7 +136,7 @@ func (self *merge8Desk) ask(ctx context.Context, t testing.TB, settings *sidecar
 	if result != nil || !errors.As(err, &pending) {
 		t.Fatalf("%s is published with nobody's approval: %+v, %v", settings.Host, result, err)
 	}
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatal(err)
 	}
 	return pending.ApprovalId
@@ -210,7 +210,7 @@ func (self *merge8Desk) answer(ctx context.Context, t testing.TB, who *merge8App
 	s12SdkResult(ctx, t, who.name+" approves "+host, func(callback sdk.SidecarResultCallback) {
 		userDecideShown(who.approvals, card, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := who.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, who.record); err != nil {
 		t.Fatal(err)
 	}
 }

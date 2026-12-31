@@ -172,7 +172,7 @@ func checkUserTeeNoHolder(ctx context.Context, world *userTeeWorld, dana *userTe
 		t.Fatalf("a message of a model with no TEE carries %v and %v: %q, %q", turn.labels, turn.attestations, turn.answer, turn.failure)
 	}
 
-	if err := phone.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phone.writer); err != nil {
 		t.Fatal(err)
 	}
 	calls := slices.DeleteFunc(dana.modelCalls(ctx), func(call *userTeeModelCall) bool { return call.runId != chat.runId })
@@ -517,7 +517,7 @@ func checkUserTeeOwnCloudRecord(ctx context.Context, t testing.TB, dana *userTee
 	if err := recorder.Stop(ctx, target, sidecar.EnclaveStopRecord{Cause: sidecar.EnclaveStopPerson}); err != nil {
 		t.Fatalf("record that she stopped it: %v", err)
 	}
-	if err := dana.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.writer); err != nil {
 		t.Fatal(err)
 	}
 	if err := dana.reader.Sync(ctx, dana.vaultId); err != nil {

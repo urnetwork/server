@@ -390,7 +390,7 @@ func runUserCache15(t *testing.T) {
 				said--
 			}
 		}
-		if err := records[0].Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, records[0]); err != nil {
 			world.t.Fatalf("publish the laptop's record: %v", err)
 		}
 		showCacheStackRecord(world.t, ctx, records[1], records[0], said)
@@ -903,7 +903,7 @@ func (self *cache15Case) deadline(agent *cache15Agent) *sidecar.HarnessDeadline 
 func (self *cache15Case) approve(ctx context.Context, approver *sidecar.ApprovalApprover, record *sidecar.SidecarRecord, approvalId sidecar.Id) {
 	t := self.t
 	t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatal(err)
 	}
 	requestSha256 := ""
@@ -925,7 +925,7 @@ func (self *cache15Case) approve(ctx context.Context, approver *sidecar.Approval
 	if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana approves on her other device: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {

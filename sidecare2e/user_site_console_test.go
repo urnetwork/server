@@ -182,7 +182,7 @@ func TestE2eUserSite5(t *testing.T) {
 		if _, ok := record.Reader().Entry(archive.vault.RepoId(), archive.entryId); !ok {
 			t.Fatal("Ben's phone does not show Cleo's record")
 		}
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 		team.awaitReceipts(ctx, t, archive, team.ben.phone.Sidecar().Identity().SidecarId)
@@ -381,7 +381,7 @@ func newSite5Team(ctx context.Context, t testing.TB, world *userVariantWorld, no
 	if _, err := directory.AnnounceRepo(ctx, &sidecar.DirectoryRepoAnnounceArgs{RepoId: team.repoId, DisplayName: site5RepoName, Confirmed: true}); err != nil {
 		t.Fatalf("Ana announces the repo: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	team.dropId = dropSite5History(ctx, t, world.World, team.ana, team.repoId, site5AgendaPath, 2)

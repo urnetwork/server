@@ -528,7 +528,7 @@ func (self *userDay3MailSchedule) runReview(ctx context.Context, t testing.TB, r
 	if err != nil || !stored.Tainted || !slices.Contains(stored.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Fatalf("day %d's mail read did not durably taint its run: %v", review.day, err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("flush day %d's signed review: %v", review.day, err)
 	}
 	return runId, receiptId

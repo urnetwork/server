@@ -192,16 +192,16 @@ func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTier
 			t.Errorf("the comparison's %s reads %q", name, cells)
 		}
 	}
-	// Every plan has its own domains, and the site says how many addresses on them.
-	for i, cell := range self.row(t, "Addresses on your own domains") {
+	// Every plan has its own domains, and the site says how many addresses on them and what each one counts as.
+	const ownDomains = "Addresses on your own domains"
+	for i, cell := range self.row(t, ownDomains) {
 		if count, _ := strconv.Atoi(strings.TrimSuffix(cell, " per seat")); count <= 0 {
 			t.Errorf("the comparison gives %s %q addresses on its own domains", plans[i].site, cell)
 		}
 	}
-	// How many addresses on its own domains a plan has: some, on every one.
-	for i, cell := range self.row(t, "Addresses on your own domains Each one counts as a DNS entry") {
-		if cell == "" || cell[0] < '1' || '9' < cell[0] {
-			t.Fatalf("%s has %q addresses on its own domains", plans[i].site, cell)
+	for _, row := range self.Rows {
+		if row.Name == ownDomains && row.Note != "Each one counts as a DNS entry" {
+			t.Errorf("the comparison says of the addresses on a plan's own domains %q", row.Note)
 		}
 	}
 	const (
