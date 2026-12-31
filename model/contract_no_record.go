@@ -8,7 +8,9 @@
 // settles the contract on the other party's count while its usage stays
 // expired_unconfirmed, so SN25 credits none of the bytes only one side
 // confirmed (contract_usage_expiry.go). A checkpoint the party did report
-// stands, and the sweep finalizes it on its count.
+// stands, and the sweep finalizes it on its count. Only a sender's use report
+// is none (contract_use_report.go): a sender that made nothing else counts as
+// one that never reported.
 package model
 
 import (

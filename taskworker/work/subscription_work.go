@@ -140,7 +140,7 @@ func closeExpiredContractsRunOnce(blockSize int, blockIndex int) *task.RunOnceOp
 // Allow two default receive-owner lifetimes before synthesizing an absent report.
 // The bounded cursor and accounting/intent gates remain authoritative.
 func closeExpiredContractsCutoff(now time.Time) time.Time {
-	return now.Add(-12 * time.Minute)
+	return now.Add(-model.ContractUnreportedExpiryTimeout)
 }
 
 func CloseExpiredContracts(

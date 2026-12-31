@@ -132,10 +132,13 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 			rows.Close()
 			return nil, err
 		}
-		proof.Reports[party] = report
 		if lastReport.Before(reported) {
 			lastReport = reported
 		}
+		if contractCloseIsUseReport(party, report.ByteCount, report.Checkpoint) {
+			continue
+		}
+		proof.Reports[party] = report
 		switch party {
 		case ContractPartySource:
 			state.sourceCloseTime, state.sourceUsedTransferByteCount, state.sourceCheckpoint = &reported, &report.ByteCount, &report.Checkpoint
