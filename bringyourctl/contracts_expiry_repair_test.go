@@ -29,6 +29,7 @@ func TestPrivateContractExpiryRepairRejectsInputBeforeModel(t *testing.T) {
 		strings.Replace(good, syntheticRepairPayer, "00000000-0000-0000-0000-000000000000", 1),
 		strings.Replace(good, syntheticRepairContract, "not-an-id", 1),
 		strings.Replace(good, `"`+syntheticRepairContract+`"`, `"`+syntheticRepairContract+`","`+syntheticRepairContract+`"`, 1),
+		strings.Replace(good, `"`+syntheticRepairContract+`"`, `"`+syntheticRepairContract+`","`+strings.ReplaceAll(syntheticRepairContract, "-", "")+`"`, 1),
 	}
 	for index, raw := range cases {
 		t.Run(string(rune('a'+index)), func(t *testing.T) {

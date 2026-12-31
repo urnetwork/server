@@ -29,8 +29,10 @@ func TestTriageStatusNeedsExpectedSeq(t *testing.T) {
 		if response := world.triage(credential, path, key, write); response.Status != http.StatusCreated || !response.fields(t)["final"].(bool) {
 			t.Fatalf("close returned %d", response.Status)
 		}
-		if response := world.triage(credential, path, key, write); response.Status != http.StatusOK || !response.entry(t).Replayed {
-			t.Fatal("status retry did not replay")
+		for _, key := range []string{key, server.RequireParseId(key).String()} {
+			if response := world.triage(credential, path, key, write); response.Status != http.StatusOK || !response.entry(t).Replayed {
+				t.Fatalf("status retry did not replay under %s", key)
+			}
 		}
 		write.To, write.Reason = "received", ""
 		if response := world.triage(credential, path, testFeedbackClientRef(), write); response.Status != http.StatusConflict {

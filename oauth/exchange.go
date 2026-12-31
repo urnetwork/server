@@ -232,8 +232,9 @@ func isScopeToken(scope string) bool {
 	return true
 }
 
-// The scopes a form asks for, each once in the order first asked, and at most
-// §7.8's 64 repo: scopes: a 65th is refused, not dropped.
+// The scopes a form asks for, each once in the order first asked, its id in the
+// one text the services compare, and at most §7.8's 64 repo: scopes: a 65th is
+// refused, not dropped.
 func exchangeScopes(scope string) ([]string, error) {
 	scopes := []string{}
 	seen := map[string]bool{}
@@ -241,6 +242,7 @@ func exchangeScopes(scope string) ([]string, error) {
 		if !isScopeToken(s) {
 			return nil, fmt.Errorf("%w: not a scope", ErrInvalidScope)
 		}
+		s = canonicalExchangeScope(s)
 		if seen[s] {
 			continue
 		}

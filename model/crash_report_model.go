@@ -25,6 +25,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -175,8 +176,9 @@ func NormalizeCrashReport(report *CrashReport, settings *CrashReportSettings) (*
 	if report == nil {
 		return nil, errors.New("no report")
 	}
-	if !isCrashReportHex(report.ReportId, 32) {
-		return nil, errors.New("report_id is not 32 lower case hex digits")
+	reportId, ok := crashReportIdOf(report.ReportId)
+	if !ok {
+		return nil, errors.New("report_id is not an id")
 	}
 	if !slices.Contains(crashReportPlatforms, report.Platform) {
 		return nil, fmt.Errorf("unknown platform")
@@ -188,7 +190,7 @@ func NormalizeCrashReport(report *CrashReport, settings *CrashReportSettings) (*
 		return nil, fmt.Errorf("unknown kind")
 	}
 	out := &CrashReport{
-		ReportId:           report.ReportId,
+		ReportId:           reportId,
 		Platform:           report.Platform,
 		Source:             report.Source,
 		Kind:               report.Kind,
@@ -385,6 +387,16 @@ func isCrashReportHex(value string, length int) bool {
 		}
 	}
 	return true
+}
+
+// a report's id as its object is named: 32 lower case hex digits, whatever the
+// spelling it came in
+func crashReportIdOf(value string) (string, bool) {
+	reportId, err := server.ParseId(value)
+	if err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(reportId.Bytes()), true
 }
 
 // a day yyyy-mm-dd, "" otherwise
@@ -594,7 +606,8 @@ var ErrCrashReportNotFound = errors.New("crash report not found")
 
 // Reads one stored report by its id.
 func GetCrashReport(ctx context.Context, store server.BlobStore, reportId string, settings *CrashReportSettings) (*StoredCrashReport, error) {
-	if !isCrashReportHex(reportId, 32) {
+	reportId, ok := crashReportIdOf(reportId)
+	if !ok {
 		return nil, ErrCrashReportNotFound
 	}
 	objects, err := store.List(ctx, store.Prefix()+"/")

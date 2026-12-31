@@ -20,6 +20,14 @@ func TestAgentKeyClientId(t *testing.T) {
 	parsed, ok := AgentKeyIdOfClientId(clientId)
 	connect.AssertEqual(t, ok, true)
 	connect.AssertEqual(t, parsed, apiKeyId)
+	// the key's id is taken in either spelling, and both name one client
+	plainId := AgentKeyClientIdPrefix + strings.ReplaceAll(apiKeyId.String(), "-", "")
+	parsed, ok = AgentKeyIdOfClientId(plainId)
+	connect.AssertEqual(t, ok, true)
+	connect.AssertEqual(t, parsed, apiKeyId)
+	connect.AssertEqual(t, sameAgentKeyClientId(clientId, plainId), true)
+	connect.AssertEqual(t, sameAgentKeyClientId(clientId, AgentKeyClientId(server.NewId())), false)
+	connect.AssertEqual(t, sameAgentKeyClientId(clientId, "another client"), false)
 	for _, other := range []string{"", "urn_agent_", "urn_agent_nope", "https://client.example/meta.json", strings.ToUpper(clientId)} {
 		_, ok := AgentKeyIdOfClientId(other)
 		connect.AssertEqual(t, ok, false)

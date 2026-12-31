@@ -206,12 +206,11 @@ func UsageToolHandler(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk
 // catalog's branch).
 func usageNetworkIsOwn(clientSession *session.ClientSession, network string) bool {
 	network = strings.TrimSpace(network)
-	if network == "" || network == clientSession.ByJwt.NetworkId.String() {
+	if network == "" {
 		return true
 	}
-	if _, err := server.ParseId(network); err == nil {
-		// another network's id
-		return false
+	if networkId, err := server.ParseId(network); err == nil {
+		return networkId == clientSession.ByJwt.NetworkId
 	}
 	tokenNetwork := model.GetNetwork(clientSession)
 	return tokenNetwork != nil && tokenNetwork.NetworkName == network

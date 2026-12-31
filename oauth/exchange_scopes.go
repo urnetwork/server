@@ -294,6 +294,17 @@ func parseExchangeRepoScope(scope string) (repoId sidecar.Id, role string, ok bo
 	return repoId, role, true
 }
 
+// A scope with the id it names in its one text, and every other scope as it is.
+func canonicalExchangeScope(scope string) string {
+	if repoId, role, ok := parseExchangeRepoScope(scope); ok {
+		return ServiceTokenRepoScopePrefix + repoId.String() + ":" + role
+	}
+	if memberId, ok := parseExchangeRecoveryScope(scope); ok {
+		return ServiceTokenRecoveryScopePrefix + memberId.String()
+	}
+	return scope
+}
+
 // The member a recovery scope names, false for a scope that is not
 // recovery:<member_id>.
 func parseExchangeRecoveryScope(scope string) (sidecar.Id, bool) {

@@ -31,8 +31,8 @@ type CloudInviteArgs struct {
 	EnclaveId       *server.Id `json:"enclave_id,omitempty"`
 }
 
-// Accept exactly one duration_seconds and at most one enclave_id. Unknown names, duplicate fields, case variants and an
-// id that isn't written the one way all fail.
+// Accept exactly one duration_seconds and at most one enclave_id. Unknown names, duplicate fields and case variants all
+// fail.
 func (self *CloudInviteArgs) UnmarshalJSON(data []byte) error {
 	refused := errors.New("a cloud invite requires duration_seconds, and takes enclave_id for the network's indexer enclave alone")
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -59,7 +59,7 @@ func (self *CloudInviteArgs) UnmarshalJSON(data []byte) error {
 				return refused
 			}
 			id, err := server.ParseId(text)
-			if err != nil || id.String() != text || id == (server.Id{}) {
+			if err != nil || id == (server.Id{}) {
 				return refused
 			}
 			args.EnclaveId = &id

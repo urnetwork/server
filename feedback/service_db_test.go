@@ -89,12 +89,22 @@ func TestFeedbackEntryIdempotentByClientRef(t *testing.T) {
 		if again.Status != http.StatusOK || again.entry(t).Id != answer.Id || !again.entry(t).Replayed {
 			t.Fatalf("a replay answered %d: %s", again.Status, again.Body)
 		}
+		// and so does the same client_ref with dashes
+		dashed := server.RequireParseId(clientRef).String()
+		again = world.postMessage(device, "", testFeedbackBody(dashed, "", "The panel stops at the last step.", ""))
+		if again.Status != http.StatusOK || again.entry(t).Id != answer.Id || !again.entry(t).Replayed {
+			t.Fatalf("a replay with dashes answered %d: %s", again.Status, again.Body)
+		}
 		var count int
 		server.Db(world.ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(world.ctx, `SELECT count(*) FROM feedback_entry WHERE network_id = $1`, networkId).Scan(&count))
 		})
 		if count != 1 {
 			t.Fatalf("a replay filed %d items", count)
+		}
+		if lookup := world.call(device, http.MethodGet, "/v1/entries?client_ref="+dashed, nil, nil); lookup.Status != http.StatusOK ||
+			!strings.Contains(string(lookup.Body), `"id":"`+answer.Id+`"`) {
+			t.Fatalf("the lookup with dashes answered %d: %s", lookup.Status, lookup.Body)
 		}
 
 		// the lookup finds the sender's own post alone

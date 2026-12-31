@@ -217,7 +217,23 @@ func TestVerifySimulationAssignmentFilterV2RejectsNonCanonicalOrderHashesAndDupl
 	if _, err := verifySimulationAssignmentExclusions(fixture.Validators[0]); err != nil {
 		t.Fatalf("canonical filter was rejected: %v", err)
 	}
+	// ids are read and compared as ids: one without its dashes stands in the same order and names the same client
+	plain := func(encoded string) string { return strings.ReplaceAll(encoded, "-", "") }
+	respelled := cloneVerifySimulationAssignmentFilterV2(base)
+	respelled.Rules[0].ExcludedClientIDs[0] = plain(respelled.Rules[0].ExcludedClientIDs[0])
+	if err := writeVerifySimulationAssignmentFilterV2(fixture.Path, respelled); err != nil {
+		t.Fatal(err)
+	}
+	if exclusions, err := verifySimulationAssignmentExclusions(fixture.Validators[1]); err != nil || !slices.Equal(exclusions, fixture.ClientIDs[:2]) {
+		t.Fatalf("a filter with an id without dashes: %v %v", exclusions, err)
+	}
 	mutations := []func(*verifySimulationAssignmentFilterV2){
+		func(filter *verifySimulationAssignmentFilterV2) {
+			filter.Rules[0].ExcludedClientIDs[1] = plain(filter.Rules[0].ExcludedClientIDs[0])
+		},
+		func(filter *verifySimulationAssignmentFilterV2) {
+			filter.Rules[1].ExcludedClientIDs[0] = plain(filter.Rules[0].ExcludedClientIDs[0])
+		},
 		func(filter *verifySimulationAssignmentFilterV2) { filter.PlanHash = strings.ToUpper(filter.PlanHash) },
 		func(filter *verifySimulationAssignmentFilterV2) {
 			filter.GenesisHash = strings.ToUpper(filter.GenesisHash)

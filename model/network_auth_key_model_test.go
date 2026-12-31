@@ -344,10 +344,11 @@ func TestAuthKeyRefusals(t *testing.T) {
 		// tags are ids, never names
 		for _, tags := range [][]string{
 			{"tag:ci"},
-			{strings.Repeat("AB", 16)},
+			{"abababab-abababab-abab-abababababab"},
 			{strings.Repeat("ab", 15)},
 			{strings.Repeat("00", 15) + "0e"},
 			{strings.Repeat("ab", 16), strings.Repeat("ab", 16)},
+			{strings.Repeat("ab", 16), "ABABABAB-abab-abab-abab-abababababab"},
 		} {
 			result, err := createAuthKeyAt(&CreateAuthKeyArgs{DurationSeconds: 300, MaxUses: 1, Tags: tags}, clientSession, DefaultNetworkAuthKeySettings(), now)
 			if err != nil || result.Error == nil {

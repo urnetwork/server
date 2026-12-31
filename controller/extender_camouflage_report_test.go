@@ -371,8 +371,9 @@ func TestExtenderCamouflageReportRetryIsCountedOnce(t *testing.T) {
 	if result := harness.post(body); result.Outcome != ExtenderCamouflageReportAccepted {
 		t.Fatalf("first = %+v", result)
 	}
-	for range 3 {
-		if result := harness.post(body); result.Outcome != ExtenderCamouflageReportDuplicate {
+	// the id in its other spellings is the same report
+	for _, reportId := range []string{"0123456789abcdef0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef", "0123456789ABCDEF0123456789ABCDEF"} {
+		if result := harness.post(`{"report_id":"` + reportId + `","client":{"both_failed":5}}`); result.Outcome != ExtenderCamouflageReportDuplicate {
 			t.Fatalf("retry = %+v", result)
 		}
 	}
@@ -481,7 +482,7 @@ func TestExtenderCamouflageReportHoldsItsBounds(t *testing.T) {
 		{"nothing to count", literal(`{"report_id":"0123456789abcdef0123456789abcdef"}`), extenderCamouflageReportOutcomeOutOfBounds},
 		{"no id", edit(func(fields map[string]any) { delete(fields, "report_id") }), extenderCamouflageReportOutcomeOutOfBounds},
 		{"a short id", edit(func(fields map[string]any) { fields["report_id"] = "abc" }), extenderCamouflageReportOutcomeOutOfBounds},
-		{"an upper case id", edit(func(fields map[string]any) { fields["report_id"] = strings.Repeat("A", 32) }), extenderCamouflageReportOutcomeOutOfBounds},
+		{"a dash out of its place", edit(func(fields map[string]any) { fields["report_id"] = "0123-456789abcdef0123456789abcdef" }), extenderCamouflageReportOutcomeOutOfBounds},
 		{"a key in the id", edit(func(fields map[string]any) { fields["report_id"] = strings.Repeat("*", 32) }), extenderCamouflageReportOutcomeOutOfBounds},
 		{"a long version", edit(func(fields map[string]any) {
 			fields["client_version"] = strings.Repeat("1", extenderCamouflageReportMaxClientVersionByteCount+1)
@@ -1052,7 +1053,7 @@ func TestExtenderCamouflageReportAgainstRedisAndTheDatabase(t *testing.T) {
 			}
 		})
 
-		reportId := strings.Repeat("ab", extenderCamouflageReportIdLength/2)
+		reportId := strings.Repeat("ab", 16)
 		first, err := claimExtenderCamouflageReport(ctx, reportId)
 		if err != nil || !first {
 			t.Fatalf("first claim = %v, %v", first, err)

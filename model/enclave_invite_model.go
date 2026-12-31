@@ -86,7 +86,7 @@ func (self *EnclaveInviteArgs) UnmarshalJSON(data []byte) error {
 		return refused
 	}
 	id, err := server.ParseId(enclaveId)
-	if err != nil || id.String() != enclaveId || id == (server.Id{}) || args.DurationSeconds < 1 || incarnation < 1 {
+	if err != nil || id == (server.Id{}) || args.DurationSeconds < 1 || incarnation < 1 {
 		return refused
 	}
 	args.EnclaveId, args.Incarnation = id, uint64(incarnation)
