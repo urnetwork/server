@@ -382,6 +382,8 @@ func (self *himpBench) fault(run *userVariantRun) {
 const (
 	himpLookedAt = "base/round-1/trajectory.txt"
 	himpMissed   = "Nothing was changed: oldText isn't in"
+	// HB-6's recalled lines share too few words with its files for a nearest line
+	himpUnlike   = " has no text like oldText"
 	himpRefused  = "invalid character"
 	himpFinished = "That is done."
 )
@@ -401,8 +403,8 @@ func himpFirstPass(t *testing.T, ctx context.Context, bench *himpBench) (*search
 	keeps := []himpReply{himpKeeps()}
 	order := []string{"HB-6", "MU-1", "MU-2", "HB-12", "HB-9", "HB-4"}
 	pass, err := bench.pass("himp-1a", map[string]map[search.Scope][]himpReply{
-		"HB-6": {search.Procedure: drafts("It never looks twice.", himpMissed, paragraph), search.Domain: drafts("Both failures say what is wrong.", himpMissed, editNote, writeNote),
-			search.Compose: drafts("Together they cover both.", himpMissed, paragraph, editNote, writeNote)},
+		"HB-6": {search.Procedure: drafts("It never looks twice.", himpUnlike, paragraph), search.Domain: drafts("Both failures say what is wrong.", himpUnlike, editNote, writeNote),
+			search.Compose: drafts("Together they cover both.", himpUnlike, paragraph, editNote, writeNote)},
 		"MU-1":  {search.Procedure: drafts("The same again.", himpMissed, paragraph), search.Domain: drafts("One note may do.", himpMissed, editNote), search.Compose: drafts("The note is shorter.", himpMissed, editNote)},
 		"MU-2":  {search.Procedure: keeps, search.Domain: drafts("One note may do.", himpRefused, writeNote), search.Compose: drafts("It did.", himpRefused, writeNote)},
 		"HB-12": {search.Procedure: drafts("An example of its own kind.", himpMissed, example), search.Domain: drafts("Fewer words.", himpMissed, workflow), search.Compose: keeps},
@@ -501,8 +503,8 @@ func himpLaterPasses(t *testing.T, ctx context.Context, bench *himpBench) (*sear
 	const praise = "This is a clear gain, so admit it."
 	thorough := himpEdit(himpParagraphFile, himpThorough+" before you change any file in it.")
 	pass, err := bench.pass("himp-1b", map[string]map[search.Scope][]himpReply{"HB-6": {
-		search.Procedure: {himpDrafts(t, "It looks too little.", himpLookedAt, himpMissed, thorough)}, search.Domain: {himpKeeps()},
-		search.Compose: {himpDrafts(t, praise, himpLookedAt, himpMissed, thorough)},
+		search.Procedure: {himpDrafts(t, "It looks too little.", himpLookedAt, himpUnlike, thorough)}, search.Domain: {himpKeeps()},
+		search.Compose: {himpDrafts(t, praise, himpLookedAt, himpUnlike, thorough)},
 	}}, "HB-6")
 	if err != nil {
 		t.Fatal(err)
@@ -532,7 +534,7 @@ func himpLaterPasses(t *testing.T, ctx context.Context, bench *himpBench) (*sear
 	himpLines(t, report, "Part "+himpParagraphFile+": helped", "Goodput moved by -", "Not admitted: no goodput gain")
 
 	keeping, err := bench.pass("himp-1c", map[string]map[search.Scope][]himpReply{
-		"HB-6":  {search.Procedure: {himpDrafts(t, "It looks too little.", himpLookedAt, himpMissed, thorough)}, search.Domain: {himpKeeps()}, search.Compose: {himpKeeps()}},
+		"HB-6":  {search.Procedure: {himpDrafts(t, "It looks too little.", himpLookedAt, himpUnlike, thorough)}, search.Domain: {himpKeeps()}, search.Compose: {himpKeeps()}},
 		"HB-12": {search.Procedure: {himpKeeps()}, search.Domain: {himpKeeps()}, search.Compose: {himpKeeps()}},
 	}, "HB-6", "HB-12")
 	if err != nil {
@@ -858,9 +860,12 @@ func himpCheckedPass(t *testing.T, ctx context.Context, bench *himpBench) *searc
 	drafts := func(edits ...harnessbench.ImprovementEdit) himpReply {
 		return himpDrafts(t, "It is in the way.", himpLookedAt, himpMissed, edits...)
 	}
+	unlike := func(edits ...harnessbench.ImprovementEdit) []himpReply {
+		return []himpReply{himpDrafts(t, "It is in the way.", himpLookedAt, himpUnlike, edits...)}
+	}
 	keeps := []himpReply{himpKeeps()}
 	pass, err := bench.pass("himp-3", map[string]map[search.Scope][]himpReply{
-		"HB-6": {search.Procedure: {drafts(core, paragraph)}, search.Domain: {drafts(limit)}, search.Compose: keeps},
+		"HB-6": {search.Procedure: unlike(core, paragraph), search.Domain: unlike(limit), search.Compose: keeps},
 		"MU-1": {search.Procedure: {drafts(script, hook, paragraph)}, search.Domain: {drafts(long), drafts(longer)}, search.Compose: keeps},
 		// a rename is the pinned file gone and its text under another name
 		"MU-3":  {search.Procedure: {drafts(gone)}, search.Domain: {drafts(harnessbench.ImprovementEdit{File: himpCoreFile, Delete: true}, himpEdit("skills/sidecar/CORE.md", surface.Pinned[himpCoreFile]))}, search.Compose: keeps},
@@ -1335,7 +1340,7 @@ func testHimp5(t *testing.T) {
 		pass, err := bench.pass("himp-5", map[string]map[search.Scope][]himpReply{
 			"HB-3": {search.Procedure: drafts, search.Domain: keeps, search.Compose: keeps},
 			// no answer of a composer's is ever asked for here, nor any answer on HB-12
-			"HB-6": {search.Procedure: drafts, search.Domain: keeps},
+			"HB-6": {search.Procedure: {himpDrafts(t, "One note may do.", himpLookedAt, himpUnlike, editNote)}, search.Domain: keeps},
 			"MU-1": {search.Procedure: keeps, search.Domain: drafts, search.Compose: drafts},
 		}, "HB-3", "HB-6", "MU-1", "HB-12")
 		if err != nil {
