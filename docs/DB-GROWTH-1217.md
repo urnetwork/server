@@ -318,6 +318,8 @@ All four scale with contracts, with their row counts per contract fixed (§3).
     and they expand to their targets within one expansion.
   - Fixed destinations, among them unique-exit pins, and apps are unchanged. The client limits are
     untouched.
+- **Taken back,** 12-31: hosted devices' windows form in full from the start again. With the hold, a
+  device's first connection had one exit to go over. connect keeps the hold for a host that asks for it.
 - **First-request cost,** in connect's cellular link model (16 seeds per profile, the device's
   window clients reaching their providers over the link): the first exit came a median 30 ms later
   on poor LTE (340 against 310 ms, at most 390 ms) and 40 ms later on very poor (920 against
