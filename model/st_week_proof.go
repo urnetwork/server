@@ -337,8 +337,12 @@ type stWeekProofSlice struct {
 	refused                   StWeekProofContracts
 }
 
+// A usage reader of the epoch. The settlement's logs its first answer that
+// differs from the names, by contract; a proof counts them and logs none.
 func (self *StWeekProofSpec) newUsageReader() *stEpochAmendedUsage {
-	return newStEpochAmendedUsage(self.Epoch, self.Amendment, self.MeasurementNetworkIds)
+	reader := newStEpochAmendedUsage(self.Epoch, self.Amendment, self.MeasurementNetworkIds)
+	reader.answerDiffered = true
+	return reader
 }
 
 func (self *StWeekProofSpec) newRelayReader() *stEpochRelayReader {
@@ -849,10 +853,8 @@ func (self *StWeekProof) slice(ctx context.Context, save func(state []byte) erro
 		if err != nil {
 			return stopped(err)
 		}
-		for _, plan := range plans {
-			if err := plan.check(self.settings.MaxScanCost); err != nil {
-				return err
-			}
+		if err := checkStWeekProofPlans(plans, self.settings.MaxScanCost); err != nil {
+			return err
 		}
 		self.plannedDay = day
 	}
@@ -1120,55 +1122,59 @@ func StWeekProofPlans(ctx context.Context, spec *StWeekProofSpec, settings *StWe
 	return plans, nil
 }
 
+// One statement to plan, with the planner's settings its read sets.
+type stWeekProofStatement struct {
+	name     string
+	sql      string
+	args     []any
+	settings []string
+}
+
 // Plans the statements of a slice from start, in the sessions and with the
 // planner's settings the reads use.
-func stWeekProofPlansAt(ctx context.Context, spec *StWeekProofSpec, settings *StWeekProofSettings, start time.Time, end time.Time) (plans []*StWeekProofPlan, returnErr error) {
-	statements := []struct {
-		name  string
-		sql   string
-		args  []any
-		whole bool
-		noJit bool
-	}{
-		{name: "bound", sql: stEpochProviderUsageBoundSql, args: []any{start, end, payoutartifact.MaxClosedWorkRecords + 1}},
-		{name: "contracts", sql: stEpochAmendedUsageSql, args: []any{start, end}, whole: true},
-		{name: "relay", sql: stEpochExtenderRelaySql, args: []any{start, start.Add(settings.RelaySpan), spec.StartTime, spec.EndTime}, noJit: true},
+func stWeekProofPlansAt(ctx context.Context, spec *StWeekProofSpec, settings *StWeekProofSettings, start time.Time, end time.Time) ([]*StWeekProofPlan, error) {
+	from := " from " + start.UTC().Format(time.RFC3339)
+	return stWeekProofExplain(ctx, []*stWeekProofStatement{
+		{name: "bound" + from, sql: stEpochProviderUsageBoundSql, args: []any{start, end, payoutartifact.MaxClosedWorkRecords + 1}},
+		{name: "contracts" + from, sql: stEpochAmendedUsageSql, args: []any{start, end}, settings: stEpochProviderUsageWholeWindowSettings},
+		{name: "relay" + from, sql: stEpochExtenderRelaySql, args: []any{start, start.Add(settings.RelaySpan), spec.StartTime, spec.EndTime}, settings: []string{stEpochExtenderRelaySliceJitSql}},
+	})
+}
+
+// Asks the planner for each statement's plan, in a read-only transaction of its
+// own that runs none of them.
+func stWeekProofExplain(ctx context.Context, statements []*stWeekProofStatement) (plans []*StWeekProofPlan, returnErr error) {
+	explain := func(conn server.PgConn, statement *stWeekProofStatement) (*StWeekProofPlan, error) {
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		// read only, so a rollback ends it
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		for _, setting := range statement.settings {
+			if _, err := tx.Exec(ctx, setting); err != nil {
+				return nil, err
+			}
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+statement.sql, statement.args...).Scan(&raw); err != nil {
+			return nil, err
+		}
+		var explained []struct {
+			Plan *stWeekProofPlanNode `json:"Plan"`
+		}
+		if err := json.Unmarshal(raw, &explained); err != nil {
+			return nil, err
+		}
+		if len(explained) != 1 || explained[0].Plan == nil {
+			return nil, errors.New("no plan")
+		}
+		return &StWeekProofPlan{Statement: statement.name, root: explained[0].Plan}, nil
 	}
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
 		plans, returnErr = nil, nil
 		for _, statement := range statements {
-			plan, err := func() (*StWeekProofPlan, error) {
-				tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-				if err != nil {
-					return nil, err
-				}
-				// read only, so a rollback ends it
-				defer tx.Rollback(context.WithoutCancel(ctx))
-				if statement.whole {
-					if err := stEpochProviderUsageWholeWindowPlanInTx(ctx, tx); err != nil {
-						return nil, err
-					}
-				}
-				if statement.noJit {
-					if _, err := tx.Exec(ctx, stEpochExtenderRelaySliceJitSql); err != nil {
-						return nil, err
-					}
-				}
-				var raw []byte
-				if err := tx.QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+statement.sql, statement.args...).Scan(&raw); err != nil {
-					return nil, err
-				}
-				var explained []struct {
-					Plan *stWeekProofPlanNode `json:"Plan"`
-				}
-				if err := json.Unmarshal(raw, &explained); err != nil {
-					return nil, err
-				}
-				if len(explained) != 1 || explained[0].Plan == nil {
-					return nil, errors.New("no plan")
-				}
-				return &StWeekProofPlan{Statement: statement.name + " from " + start.UTC().Format(time.RFC3339), root: explained[0].Plan}, nil
-			}()
+			plan, err := explain(conn, statement)
 			if err != nil {
 				returnErr = fmt.Errorf("week proof: plan of the %s statement: %w", statement.name, err)
 				return
@@ -1177,6 +1183,16 @@ func stWeekProofPlansAt(ctx context.Context, spec *StWeekProofSpec, settings *St
 		}
 	}, server.OptReadOnly())
 	return
+}
+
+// Refuses the first of plans that reads a contract table whole.
+func checkStWeekProofPlans(plans []*StWeekProofPlan, maxScanCost float64) error {
+	for _, plan := range plans {
+		if err := plan.check(maxScanCost); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The kinds of a map of counts in name order.

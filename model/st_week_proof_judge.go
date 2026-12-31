@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -56,12 +57,49 @@ type StWeekProofJudgement struct {
 	Times     StWeekProofTimes `json:"times"`
 }
 
+// The judge's settings as they are, and over the contracts without their users.
+func stWeekProofJudges(judge *ProviderZeroCarrySettings) (named *ProviderZeroCarrySettings, nameless *ProviderZeroCarrySettings) {
+	withNames, withoutNames := *judge, *judge
+	withNames.contractsSql, withoutNames.contractsSql = "", stWeekProofJudgedContractsSql()
+	return &withNames, &withoutNames
+}
+
+// StWeekProofJudgePlans plans every statement CompareStWeekProofJudge runs at
+// now, for a batch of providers that do not exist, without running any.
+func StWeekProofJudgePlans(ctx context.Context, now time.Time, judge *ProviderZeroCarrySettings) ([]*StWeekProofPlan, error) {
+	return stWeekProofExplain(ctx, stWeekProofJudgeStatements(now.UTC(), judge))
+}
+
+func stWeekProofJudgeStatements(now time.Time, judge *ProviderZeroCarrySettings) []*stWeekProofStatement {
+	named, nameless := stWeekProofJudges(judge)
+	statements := []*stWeekProofStatement{{name: "judge's page", sql: providerZeroCarryPageSql(),
+		args: []any{server.Id{}, named.PageSize, now, ProvideModePublic, now.Add(-ProviderEgressHealthMaxAge)}}}
+	contractIdFloor := providerZeroCarryContractIdFloor(now.Add(-ProviderZeroCarryWindow))
+	for _, side := range []struct {
+		name     string
+		settings *ProviderZeroCarrySettings
+	}{{"with names", named}, {"without names", nameless}} {
+		for _, confirming := range []bool{false, true} {
+			name, count := "judge's evidence ", side.settings.EvidenceBatchSize
+			args := []any{}
+			if confirming {
+				name, count = "judge's confirmation ", side.settings.ConfirmationBatchSize
+				args = append(args, side.settings.OlderSearchLimit)
+			}
+			evidenceFroms := slices.Repeat([]time.Time{now.Add(-ProviderZeroCarryWindow)}, count)
+			args = slices.Concat([]any{make([]server.Id, count), evidenceFroms, now, contractIdFloor, side.settings.ContractReadLimit}, args)
+			statements = append(statements, &stWeekProofStatement{name: name + side.name, sql: side.settings.evidenceSql(confirming), args: args})
+		}
+	}
+	return statements
+}
+
 // CompareStWeekProofJudge asks the judge about every connected provider at now,
 // with the names and without, a page of providers at a time and paced as a week
-// proof is. now lies far enough back that no contract can still close before it.
+// proof is, once the plans of its statements read no contract table whole. now
+// lies far enough back that no contract can still close before it.
 func CompareStWeekProofJudge(ctx context.Context, now time.Time, judge *ProviderZeroCarrySettings, settings *StWeekProofSettings) (*StWeekProofJudgement, error) {
-	named, nameless := *judge, *judge
-	named.contractsSql, nameless.contractsSql = "", stWeekProofJudgedContractsSql()
+	named, nameless := stWeekProofJudges(judge)
 	now = now.UTC()
 	judgement := &StWeekProofJudgement{Time: now}
 	pace := newStWeekProofPace(settings)
@@ -72,6 +110,16 @@ func CompareStWeekProofJudge(ctx context.Context, now time.Time, judge *Provider
 		}
 		return err
 	}
+	if err := pace.brake(ctx); err != nil {
+		return judgement, stopped(err)
+	}
+	plans, err := StWeekProofJudgePlans(ctx, now, judge)
+	if err == nil {
+		err = checkStWeekProofPlans(plans, settings.MaxScanCost)
+	}
+	if err != nil {
+		return judgement, stopped(err)
+	}
 	for cursor, last := (server.Id{}), false; !last; {
 		if err := pace.brake(ctx); err != nil {
 			return judgement, stopped(err)
@@ -81,7 +129,7 @@ func CompareStWeekProofJudge(ctx context.Context, now time.Time, judge *Provider
 		err := func() (returnErr error) {
 			// the judge's reads raise what they meet
 			server.HandleError(func() {
-				page = readProviderZeroCarryPage(ctx, now, cursor, &named)
+				page = readProviderZeroCarryPage(ctx, now, cursor, named)
 			}, func(err error) { returnErr = err })
 			return
 		}()
@@ -116,15 +164,15 @@ func CompareStWeekProofJudge(ctx context.Context, now time.Time, judge *Provider
 			err := func() (returnErr error) {
 				server.HandleError(func() {
 					positives := []providerZeroCarryPageRow{}
-					namedEvidence := readProviderZeroCarryEvidence(ctx, now, batch, &named, false)
-					namelessEvidence := readProviderZeroCarryEvidence(ctx, now, batch, &nameless, false)
+					namedEvidence := readProviderZeroCarryEvidence(ctx, now, batch, named, false)
+					namelessEvidence := readProviderZeroCarryEvidence(ctx, now, batch, nameless, false)
 					for _, candidate := range batch {
 						if namedEvidence[candidate.clientId].ZeroCarry() || namelessEvidence[candidate.clientId].ZeroCarry() {
 							positives = append(positives, candidate)
 						}
 					}
-					namedVerdicts = readProviderZeroCarryEvidence(ctx, now, positives, &named, true)
-					namelessVerdicts = readProviderZeroCarryEvidence(ctx, now, positives, &nameless, true)
+					namedVerdicts = readProviderZeroCarryEvidence(ctx, now, positives, named, true)
+					namelessVerdicts = readProviderZeroCarryEvidence(ctx, now, positives, nameless, true)
 				}, func(err error) { returnErr = err })
 				return
 			}()

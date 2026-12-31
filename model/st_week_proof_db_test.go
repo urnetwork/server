@@ -568,6 +568,9 @@ func TestStWeekProofComparesTheJudge(t *testing.T) {
 			}
 		})
 
+		// the judge reads the providers a pass has measured
+		egressTestPasses(ctx, t)
+
 		server.RequirePgReadOnly()
 		defer server.Testing_ReleasePgReadOnly()
 		settings := DefaultStWeekProofSettings()
@@ -589,5 +592,33 @@ func TestStWeekProofComparesTheJudge(t *testing.T) {
 				t.Fatalf("%d verdicts were made", verdicts)
 			}
 		})
+
+		// its page, and two statements on each side; over the view of the
+		// contracts the plans walk the index they walk over the table
+		statements := stWeekProofJudgeStatements(server.NowUtc(), DefaultProviderZeroCarrySettings())
+		for _, statement := range statements {
+			// so few rows would be read whole
+			statement.settings = append(statement.settings, `SET LOCAL enable_seqscan = off`)
+		}
+		plans, err := stWeekProofExplain(ctx, statements)
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexes := map[string][]string{}
+		for _, plan := range plans {
+			used := []string{}
+			plan.root.walk(0, func(_ int, node *stWeekProofPlanNode) {
+				if node.IndexName != "" && node.Relation == "transfer_contract" {
+					used = append(used, node.IndexName)
+				}
+			})
+			indexes[plan.Statement] = used
+		}
+		for _, name := range []string{"judge's evidence ", "judge's confirmation "} {
+			named, nameless := indexes[name+"with names"], indexes[name+"without names"]
+			if len(plans) != 5 || len(named) == 0 || !slices.Equal(named, nameless) {
+				t.Errorf("%d plans; %sreads contracts by %q with names and by %q without", len(plans), name, named, nameless)
+			}
+		}
 	})
 }

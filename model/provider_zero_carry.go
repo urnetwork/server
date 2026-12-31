@@ -1027,6 +1027,19 @@ func readProviderZeroCarryPage(ctx context.Context, now time.Time, cursor server
 	return page
 }
 
+// The evidence read's statement, or the confirming read's, over the settings'
+// rows.
+func (self *ProviderZeroCarrySettings) evidenceSql(confirming bool) string {
+	query := providerZeroCarryEvidenceSql()
+	if confirming {
+		query = providerZeroCarryConfirmationSql()
+	}
+	if self.contractsSql != "" {
+		query = `WITH transfer_contract AS NOT MATERIALIZED (` + self.contractsSql + `)` + query
+	}
+	return query
+}
+
 // Reads the evidence of every candidate: the evidence read
 // (providerZeroCarryEvidenceSql), EvidenceBatchSize at a time, or when
 // confirming the confirming read (providerZeroCarryConfirmationSql),
@@ -1050,13 +1063,7 @@ func readProviderZeroCarryEvidence(
 	if len(candidates) == 0 || batchSize <= 0 || readLimit <= 0 || (confirming && olderSearchLimit <= 0) {
 		return evidence
 	}
-	query := providerZeroCarryEvidenceSql()
-	if confirming {
-		query = providerZeroCarryConfirmationSql()
-	}
-	if settings.contractsSql != "" {
-		query = `WITH transfer_contract AS NOT MATERIALIZED (` + settings.contractsSql + `)` + query
-	}
+	query := settings.evidenceSql(confirming)
 	contractIdFloor := providerZeroCarryContractIdFloor(now.Add(-ProviderZeroCarryWindow))
 	providerZeroCarryRead(ctx, settings.StatementTimeout, func(conn server.PgCanQuery) {
 		for start := 0; start < len(candidates); start += batchSize {

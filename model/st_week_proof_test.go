@@ -219,6 +219,34 @@ func TestStWeekProofFindsEachWrongAnswer(t *testing.T) {
 	}
 }
 
+// The settlement's reader logs its first wrong answer by contract. A proof
+// counts it, and its log names no contract.
+func TestStWeekProofLogsNoContract(t *testing.T) {
+	user := usageAnswerTestNetwork(5)
+	spec := weekProofTestSpec(StWeekProofStoredAnswers)
+	contract := weekProofTestContract(t, user, &user, 100, ContractParticipant{ClientId: contractPayoutTestId(31), NetworkId: usageAnswerTestNetwork(6)})
+	contract.row.contractId = server.NewId()
+	contract.row.answer = new((&contractUsageAnswer{funding: contractUsageFunded, payerIsOrigin: true, ownShares: 1}).encode())
+	logged := func(add func() error) bool {
+		t.Helper()
+		var err error
+		text := captureStderr(t, func() { err = add() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(text, contract.row.contractId.String())
+	}
+	if !logged(func() error {
+		return newStEpochAmendedUsage(spec.Epoch, spec.Amendment, spec.MeasurementNetworkIds).add(&contract.row, contract.snapshot)
+	}) {
+		t.Fatal("the settlement's reader logs no contract, so this test shows nothing")
+	}
+	slice := newWeekProofTestSlice(spec)
+	if logged(func() error { return slice.takeUsage(&contract.row, contract.snapshot) }) || slice.counts.AnswersDiffer[StWeekProofAnswerShares] == nil {
+		t.Fatalf("the proof logged the contract, or missed it: %+v", slice.counts)
+	}
+}
+
 // A share of an extender said to be on the user's network is missing from its
 // relayed bytes.
 func TestStWeekProofFindsAWrongAnswerInTheRelayedBytes(t *testing.T) {

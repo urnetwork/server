@@ -21,7 +21,8 @@ package main
 //	    the running epoch, from the answers its closes stored
 //	st v2-week-proof --answers=stored --judge --progress=<path> --metrics=<url> --brake=<promql>
 //	    the judge of zero-carry providers, asked by the names and by the stored
-//	    answers of its last day (model st_week_proof_judge.go); no week is read
+//	    answers of its last day (model st_week_proof_judge.go); no week is read;
+//	    with --plans, the plans of the judge's statements alone
 //
 // It exits 0 when the sums are equal, 1 when they are not or the read failed,
 // and 3 when it stopped before its end with nothing wrong found.
@@ -291,12 +292,23 @@ func stWeekProofContext(opts docopt.Opts) (context.Context, context.CancelFunc) 
 const stWeekProofJudgeLag = 1 * time.Hour
 
 func stWeekProofJudge(opts docopt.Opts, options *controller.StWeekProofOptions, settings *model.StWeekProofSettings) (exit int) {
-	if options.Answers != model.StWeekProofStoredAnswers || settings.Brake == nil {
-		panic(errors.New("--judge reads --answers=stored, with a brake and without --plans"))
+	if options.Answers != model.StWeekProofStoredAnswers {
+		panic(errors.New("--judge reads --answers=stored"))
 	}
 	ctx, stop := stWeekProofContext(opts)
 	defer stop()
-	judgement, err := model.CompareStWeekProofJudge(ctx, server.NowUtc().Add(-stWeekProofJudgeLag), model.DefaultProviderZeroCarrySettings(), settings)
+	now, judge := server.NowUtc().Add(-stWeekProofJudgeLag), model.DefaultProviderZeroCarrySettings()
+	if planned, _ := opts.Bool("--plans"); planned {
+		plans, err := model.StWeekProofJudgePlans(ctx, now, judge)
+		if err != nil {
+			panic(err)
+		}
+		for _, plan := range plans {
+			fmt.Println(plan)
+		}
+		return 0
+	}
+	judgement, err := model.CompareStWeekProofJudge(ctx, now, judge, settings)
 	fmt.Printf("WEEK PROOF, THE JUDGE at %s: %d connected providers, %d candidates; zero-carry by names and answers %d, by the names alone %d, by the answers alone %d, undecided %d; %s reading, %s at rest, %s waiting\n",
 		judgement.Time.Format(time.RFC3339), judgement.Providers, judgement.Candidates, judgement.Both, judgement.Names, judgement.Answers, judgement.Undecided,
 		judgement.Times.Read.Round(time.Second), judgement.Times.Rest.Round(time.Second), judgement.Times.Brake.Round(time.Second))

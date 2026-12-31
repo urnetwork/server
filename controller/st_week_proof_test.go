@@ -221,6 +221,8 @@ func TestStSettlementReadsContractsOnlyWhereTheProofLooks(t *testing.T) {
 		// an operator that keeps the signed originals, whose closes keep the
 		// names (contract_unlink.go)
 		"model/st_provider_close_originals.go": {"contract_close_report", "contract_close_report_evidence", "transfer_contract"},
+		// the proof's own view for the judge of zero-carry providers
+		"model/st_week_proof_judge.go": {"transfer_contract"},
 	}
 	got := map[string][]string{}
 	for _, pattern := range []string{"../model/st_*.go", "../controller/st_*.go"} {
