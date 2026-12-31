@@ -356,7 +356,7 @@ func (self *cacheTeeWorld) prompt(ctx context.Context, text string) {
 func (self *cacheTeeWorld) terminalPrompt(ctx context.Context, text string) string {
 	self.t.Helper()
 	self.promptCount++
-	command := self.cli.command(ctx, self.cli.executable, "harness", "--agent="+self.agent.Name())
+	command := self.cli.command(ctx, self.cli.executable, "harness", "--plain", "--agent="+self.agent.Name())
 	command.Stdin = strings.NewReader(text + "\n")
 	output, err := runUserCliWithoutTty(command)
 	if err != nil {

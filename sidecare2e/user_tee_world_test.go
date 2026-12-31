@@ -1622,7 +1622,7 @@ func (self *userTeeAgent) writeFile(name string, text string) {
 // Sends text from ur harness: what the terminal printed until the agent was idle.
 func (self *userTeeAgent) terminal(ctx context.Context, text string) string {
 	self.person.world.t.Helper()
-	command := self.person.cli.command(ctx, self.person.cli.executable, "harness", "--agent="+self.agent.Name())
+	command := self.person.cli.command(ctx, self.person.cli.executable, "harness", "--plain", "--agent="+self.agent.Name())
 	command.Stdin = strings.NewReader(text + "\n")
 	output, err := runUserCliWithoutTty(command)
 	if err != nil {
