@@ -4,8 +4,8 @@ package proxy
 // urnetwork_proxy_ingress_admissions_total), with a bounded reason.
 //
 // The proxy library owns each request's dial attempts: an HTTP CONNECT is
-// retried within its 30 s budget, and every attempt calls the dial callbacks
-// in server.go. The callbacks used to count each failed attempt as
+// retried within its budget (hostedProxyConnectBudget), and every attempt calls
+// the dial callbacks in server.go. The callbacks used to count each failed attempt as
 // dial_failed, so one CONNECT that waited out its budget counted up to six,
 // and the client's own departure counted as a failure too: 4.65M dial_failed
 // an hour against 4.39M clients gone (2026-12-06). Now each callback returns
@@ -23,9 +23,9 @@ package proxy
 //   - client_gone: the client left, or the proxy shut down, while the request
 //     was dialing
 //   - timeout: the request's dial budget ran out, or its dial got no answer
-//     within the tunnel's own limit. The two are the same 30 s and either can
-//     end first, so a SOCKS dial that got no answer counted as a timeout or as
-//     dial_failed by chance (2026-12-23)
+//     within the tunnel's own limit. The two were the same 30 s and either
+//     could end first, so a SOCKS dial that got no answer counted as a timeout
+//     or as dial_failed by chance (2026-12-23). Both count as a timeout
 //   - dial_failed: a dial failed and the request is not dialed again (a SOCKS
 //     dial is made once)
 

@@ -33,8 +33,8 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Long enough that a payer's failures gather, and that a CONNECT's 30 s budget
-// is a small part of it.
+// Long enough that a payer's failures gather, and that a CONNECT's budget is a
+// small part of it.
 const proxyDialPayersWindow = 5 * time.Minute
 
 // The most payers one window counts apart, for each protocol. A later payer's

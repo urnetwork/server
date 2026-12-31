@@ -73,8 +73,8 @@ func TestHttpConnectRetriesADeviceOpenThatMayPass(t *testing.T) {
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			statusCode, elapsed, buildCount := goneTestConnect(t, passingErr)
-			if statusCode != http.StatusGatewayTimeout || elapsed != 30*time.Second || buildCount != 6 {
-				t.Errorf("%v: answered %d after %s and %d constructions, want 504 after the 30s budget and 6", passingErr, statusCode, elapsed, buildCount)
+			if statusCode != http.StatusGatewayTimeout || elapsed != hostedProxyConnectBudget || buildCount != 6 {
+				t.Errorf("%v: answered %d after %s and %d constructions, want 504 after the %s budget and 6", passingErr, statusCode, elapsed, buildCount, hostedProxyConnectBudget)
 			}
 		})
 	}
