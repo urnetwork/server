@@ -17,7 +17,10 @@ package controller
 //     its subscription is over (customer.subscription.deleted ends it at once,
 //     subscription_stripe_deleted.go), or, while its first charge is retried, a
 //     day after its period. That also brings the windows credited before this
-//     rule, whose free periods carried the 30-day grace, to it.
+//     rule, whose free periods carried the 30-day grace, to it;
+//   - a paid year credited before the manual-payment grace ran 30 days ends a
+//     day after its period. It gets the 30 days when its renewal fails
+//     (stripeExtendPaidYearGraceInTx).
 //
 // Whether a window was paid for is read from the invoice that credited it, not
 // from the network's history: a network that paid on another subscription or
