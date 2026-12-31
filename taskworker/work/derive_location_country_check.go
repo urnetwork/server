@@ -215,9 +215,10 @@ type deriveCountryDisagreement struct {
 	// two networks' extenders answered too quickly for any place of the listed
 	// country
 	ruledOut bool
-	// how far from the country the detours name the provider may still be, by the
-	// reachable distance; 0 when they name none
-	reachKm float64
+	// the country the detours name, "" when they name none, and how far from it the
+	// provider may still be, by the reachable distance
+	namedCountryCode string
+	reachKm          float64
 	// a fresh egress probe saw the exit in the listed country
 	probed bool
 }
@@ -635,6 +636,7 @@ func judgeCountry(
 	}) {
 		return true, false, disagreement
 	}
+	disagreement.namedCountryCode = quickestCountryCode
 	disagreement.reachKm = reachKm(quickestCountryCode)
 	if !ruledOut || disagreement.reachKm <= settings.MaxMoveReachKm {
 		disagreement.measuredCountryCode = quickestCountryCode
@@ -769,7 +771,7 @@ func summarizeCountryVerdicts(
 		if disagreement.probed {
 			probedCounts[group] += 1
 		}
-		if disagreement.ruledOut && 0 < disagreement.reachKm {
+		if disagreement.ruledOut && disagreement.namedCountryCode != "" {
 			reachCounts[slices.IndexFunc(reachesKm, func(reachKm float64) bool {
 				return disagreement.reachKm <= reachKm
 			})] += 1

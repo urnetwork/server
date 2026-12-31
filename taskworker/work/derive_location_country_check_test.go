@@ -241,21 +241,25 @@ func TestCountryCheckSummarizesTheLastingVerdicts(t *testing.T) {
 	check := &deriveCountryCheck{}
 	verdicts := []*model.DeriveCountryVerdict{}
 	add := func(runs int, disagreement deriveCountryDisagreement) {
+		if disagreement.measuredCountryCode != "" {
+			disagreement.namedCountryCode = disagreement.measuredCountryCode
+		}
 		clientId := server.NewId()
 		disagreement.nodeId = deriveNodeId(model.DerivedLocationNodeKindProvider, clientId)
 		check.disagreements = append(check.disagreements, &disagreement)
 		verdicts = append(verdicts, &model.DeriveCountryVerdict{ClientId: clientId, Runs: runs})
 	}
 	add(2, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 900})
+	add(2, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 0})
 	add(3, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 1500, probed: true})
 	add(1, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 900})
-	add(2, deriveCountryDisagreement{ruledOut: true, reachKm: 2600, probed: true})
-	add(2, deriveCountryDisagreement{ruledOut: true, reachKm: 9000})
+	add(2, deriveCountryDisagreement{ruledOut: true, namedCountryCode: "de", reachKm: 2600, probed: true})
+	add(2, deriveCountryDisagreement{ruledOut: true, namedCountryCode: "de", reachKm: 9000})
 	add(2, deriveCountryDisagreement{ruledOut: true})
 	add(2, deriveCountryDisagreement{probed: true})
 	add(2, deriveCountryDisagreement{measuredCountryCode: "de", reachKm: 9000})
 	connect.AssertEqual(t, summarizeCountryVerdicts(check, verdicts, settings),
-		"moved 2 (1 probed in the listed country), dropped 3 (1) with the listed country out of reach and 1 (1) by detours, unproven 1 (0); reach of a named country up to 1000 km 1, 1500 km 1, 2000 km 0, 3000 km 1, farther 1")
+		"moved 3 (1 probed in the listed country), dropped 3 (1) with the listed country out of reach and 1 (1) by detours, unproven 1 (0); reach of a named country up to 1000 km 2, 1500 km 1, 2000 km 0, 3000 km 1, farther 1")
 }
 
 // Long round trips alone contradict no country: providers that stand where
