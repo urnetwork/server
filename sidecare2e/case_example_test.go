@@ -12,6 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar/caseexample"
 )
 
 // One command of the person, by its number in the case's record.
@@ -62,4 +65,20 @@ func casePrinted(command *exec.Cmd, text string) {
 	if typed != nil {
 		closing.Steps().Printed(typed.home, typed.number, text)
 	}
+}
+
+// What the person of a case sees that has no world, and so no close: an installer's case. The case says it by Shown, and
+// this leaves the record as the test ends, where the run asks for records. It changes nothing in the case and fails nothing.
+func newCaseSeen(t *testing.T, caseId string) *caseexample.Recorder {
+	seen := caseexample.NewRecorder()
+	if records := os.Getenv(caseexample.RecordsEnv); records != "" {
+		t.Cleanup(func() {
+			record := seen.Record()
+			record.Case, record.Test, record.Passed = caseId, t.Name(), !t.Failed() && !t.Skipped()
+			if err := record.Write(records); err != nil {
+				t.Logf("%s: the case's record: %v", caseId, err)
+			}
+		})
+	}
+	return seen
 }

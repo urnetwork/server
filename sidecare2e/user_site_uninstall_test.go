@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar/caseexample"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -149,6 +150,7 @@ func visitInst20(t *testing.T, site string, variant string, address string) *ins
 // each is the copy the newest release's signed sums list.
 func TestE2eUserInst20(t *testing.T) {
 	run := newUserVariantRun(t, "INST-20", "node", "headless")
+	seen := newCaseSeen(t, "INST-20")
 	site := site1Input(t, "UR_INST20_SITE")
 	requireLoopbackOnly(t, "INST-20")
 	kit := newReleaseKit(t, 120)
@@ -224,7 +226,7 @@ func TestE2eUserInst20(t *testing.T) {
 	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh", "ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
 		t.Fatalf("the CLI page's install box shows %+v", box)
 	}
-	runInst20Commands(t, run, kit, newest, guide.Commands)
+	runInst20Commands(t, run, seen, kit, newest, guide.Commands)
 
 	// Also: a visitor of any locale gets the same page, and no command of it changes.
 	if len(visit.Locales) != len(inst20Locales) {
@@ -294,7 +296,7 @@ var inst20Switch = regexp.MustCompile(`\[switch\]\$(\w+)`)
 // Every command the guide shows is one the scripts and ur take. The shell's are run, in the guide's order, on a computer
 // that has the newest release, and the last removes it; PowerShell's switches are held against the script's own list,
 // since there is no PowerShell to run them here.
-func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, release *computetest.FakeRelease, commands []string) {
+func runInst20Commands(t *testing.T, run *userVariantRun, seen *caseexample.Recorder, kit *releaseKit, release *computetest.FakeRelease, commands []string) {
 	t.Helper()
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
 	bare := releaseKitInstalled(t, on)
@@ -347,7 +349,9 @@ func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, relea
 			}
 			// "check the copy", as the guide's own part says: the sums and every file whose name begins with theirs
 			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs "+computetest.FakeReleaseSshsigName+"; do curl -fsSLO "+computetest.FakeReleaseUrl+"/latest/download/$name || exit; done", 0)
-			if said := do("ur release verify .", 0); !regexp.MustCompile(`(?m)^.*uninstall\.sh.*\bgood\b|^.*\bgood\b.*uninstall\.sh`).MatchString(said) {
+			said := do("ur release verify .", 0)
+			seen.Shown("computer", "ur release verify .", said)
+			if !regexp.MustCompile(`(?m)^.*uninstall\.sh.*\bgood\b|^.*\bgood\b.*uninstall\.sh`).MatchString(said) {
 				t.Fatalf("ur does not say that the saved copy is good:\n%s", said)
 			}
 		case "less uninstall.sh":
@@ -356,6 +360,7 @@ func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, relea
 			}
 		case "sh uninstall.sh --dry-run", "curl -fsSL https://ur.io/app/uninstall.sh | sh -s -- --dry-run":
 			said := do(command, 0)
+			seen.Shown("computer", command, said)
 			if !strings.Contains(said, "Remove /usr/local/bin/ur (script install)") || !strings.HasSuffix(said, "Dry run. Nothing changed.\n") {
 				t.Fatalf("%s:\n%s", command, said)
 			}
