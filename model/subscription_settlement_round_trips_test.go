@@ -100,16 +100,36 @@ func (self *settlementTrace) take() []settlementRoundTrip {
 	return trips
 }
 
+// Reads the value and keeps it until the returned release, however long that takes.
+func holdContractTxCache[T any](ctx context.Context, cache *contractTxCache[T]) (release func()) {
+	start, clock := time.Now(), cache.now
+	cache.now = func() time.Time { return start }
+	cache.forget()
+	server.Db(ctx, func(conn server.PgConn) { cache.get(ctx, conn) })
+	return func() { cache.now = clock }
+}
+
 // Installs the trace on the fixture pools. The caller defers the returned
 // close inside its environment callback, as server.TestPgQueryScope requires.
+// Until then the process keeps what it reads every 30 seconds and not at every
+// close, its switches and what it knows of the networks: read again in between,
+// it would be one statement more of whichever close came first.
 func traceSettlementRoundTrips(t testing.TB, ctx context.Context) (*settlementTrace, func()) {
 	t.Helper()
+	releases := []func(){
+		holdContractTxCache(ctx, contractUserCuts),
+		holdContractTxCache(ctx, contractMeasurementNetworks),
+		holdContractTxCache(ctx, contractPlatformEndpoints),
+	}
 	trace := &settlementTrace{}
 	scope, err := server.NewTestPgQueryScope(ctx, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return trace, func() {
+		for _, release := range releases {
+			release()
+		}
 		if err := scope.Close(); err != nil {
 			t.Error(err)
 		}
@@ -408,9 +428,6 @@ func TestContractCloseSettlementRoundTrips(t *testing.T) {
 			})
 			return trips
 		}
-		// what a process reads once in 30 seconds and not at every close, its
-		// switches and what it knows of the networks, is read by a close before
-		run(false)
 		sequential := run(true)
 		batched := run(false)
 		t.Logf("sender's final, sequential settlement:\n%s", settlementRoundTripLog(sequential.sender))
