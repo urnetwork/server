@@ -132,9 +132,10 @@ func (self *userOffComputer) RequireExtension(ctx context.Context, t testing.TB)
 	}
 }
 
-// Opens a session of a recorded harness that the person leaves open after its turn. The answer ends it, as the person
-// who closes its window does.
-func (self *userOffComputer) OpenSession(t testing.TB, harness string, script *inst1Script) func() {
+// Opens a session of a recorded harness that the person leaves open after its turn, and returns once the turn is over:
+// the daemon counts the run from the session's first hook on, while the turn still runs ur. The answer ends the session,
+// as the person who closes its window does.
+func (self *userOffComputer) OpenSession(ctx context.Context, t testing.TB, harness string, script *inst1Script) func() {
 	t.Helper()
 	open := *script
 	open.Stay = true
@@ -153,6 +154,22 @@ func (self *userOffComputer) OpenSession(t testing.TB, harness string, script *i
 		process.Stop()
 	}
 	t.Cleanup(end)
+	ctx, cancel := userOffStep(ctx)
+	defer cancel()
+	var report *inst1Report
+	if err := s5Wait(ctx, func() error {
+		stdout, stderr := process.Output()
+		report = &inst1Report{}
+		if err := json.NewDecoder(strings.NewReader(stdout)).Decode(report); err != nil {
+			return fmt.Errorf("its turn is not over: %w\n%s", err, stderr)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: the recorded %s session: %v", self.Name, harness, err)
+	}
+	if report.Error != "" {
+		t.Fatalf("%s: the recorded %s session: %s", self.Name, harness, report.Error)
+	}
 	return end
 }
 
@@ -213,7 +230,7 @@ func TestE2eUserInst23(t *testing.T) {
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		on.Session(ctx, t, "codex", &inst1Script{Trust: true})
 		script := userDocScript(privacy, "a prompt of a session left open")
-		end := on.OpenSession(t, "codex", script)
+		end := on.OpenSession(ctx, t, "codex", script)
 		on.AwaitOpenRuns(ctx, t, 1)
 		on.Do(ctx, t, 0, "sudo", "rm", "-r", "/opt/ur")
 		if err := os.Remove(on.Host(on.Home() + "/" + userDocManifest)); err != nil {
