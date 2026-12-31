@@ -44,6 +44,8 @@ type testGateSource struct {
 	rereadCount int
 	// §21.5's state as the source reads it; nil is a read that failed
 	breaker *smtpedgeservice.SmtpBreakerState
+	// when set, a facts load waits for its close
+	hold chan struct{}
 	// signalled, when set, each time a refresh has read the breaker and gone on to Community's limits
 	refreshed chan struct{}
 }
@@ -64,6 +66,9 @@ func (self *testGateSource) setBreaker(breaker *smtpedgeservice.SmtpBreakerState
 }
 
 func (self *testGateSource) Facts(ctx context.Context, networkId sidecar.Id, reread bool) (*smtpedgeservice.SmtpGateFacts, error) {
+	if self.hold != nil {
+		<-self.hold
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.loads[networkId] += 1
@@ -106,7 +111,8 @@ func (self *testGateSource) loadCount(networkId sidecar.Id) int {
 func TestHostGateLoadsOnAMissAndAnswersFromMemory(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
-	source := &testGateSource{loads: map[sidecar.Id]int{}, facts: &smtpedgeservice.SmtpGateFacts{Label: "n1", MailEnableTime: clock.Now().Add(-48 * time.Hour)}}
+	source := &testGateSource{loads: map[sidecar.Id]int{}, facts: &smtpedgeservice.SmtpGateFacts{Label: "n1", MailEnableTime: clock.Now().Add(-48 * time.Hour)},
+		hold: make(chan struct{})}
 	gate := newHostGate(ctx, source, clock, DefaultHostGateSettings())
 	networkId := sidecar.NewId()
 	// a miss answers not loaded and asks for one load, however many preambles miss before it lands
@@ -115,7 +121,9 @@ func TestHostGateLoadsOnAMissAndAnswersFromMemory(t *testing.T) {
 			t.Fatal("a cold gate answered")
 		}
 	}
+	// it lands once the gate's own refresh is over, which would load a network it finds again
 	cancel()
+	close(source.hold)
 	gate.wait()
 	if count := source.loadCount(networkId); count != 1 {
 		t.Fatalf("%d loads for one network", count)

@@ -83,6 +83,15 @@ func networkLogMoveUnavailable(err error) error {
 	return &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 }
 
+// An error where this binary links no table of bound devices or of moves: nobody here can say whose device calls or where
+// its storage is, which is unavailable and no refusal.
+func networkLogMoveLinked() error {
+	if !server.SidecarMg1Linked() || !server.SidecarMg2Linked() {
+		return networkLogMoveUnavailable(errors.New("this binary links no moves of a network's storage"))
+	}
+	return nil
+}
+
 // Ends a removed device's move, and queues the deletion of what it left half written. Asked again after each call that
 // such a move may be in the way of, and each hour by taskworker, so a queue that failed once is made up for.
 func networkLogMoveClear(ctx context.Context, networkId server.Id) {
@@ -232,8 +241,13 @@ func networkLogMoveReserve(args *NetworkConfigAdoptArgs, clientSession *session.
 func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigAdoptResult, error) {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	if _, ok := configOwnerMember(clientSession); !ok && configClientSidecar(clientSession) == (server.Id{}) {
-		return nil, configUnadmitted("a move is shown to the network's devices")
+	if _, ok := configOwnerMember(clientSession); !ok {
+		if err := networkLogMoveLinked(); err != nil {
+			return nil, err
+		}
+		if configClientSidecar(clientSession) == (server.Id{}) {
+			return nil, configUnadmitted("a move is shown to the network's devices")
+		}
 	}
 	head, err := model.GetNetworkAclHead(ctx, networkId)
 	if err != nil && !errors.Is(err, model.ErrNetworkAclHeadUnavailable) {
@@ -297,6 +311,9 @@ type NetworkStorageMoveReportResult struct {
 }
 
 func NetworkStorageMoveReport(args *NetworkStorageMoveReportArgs, clientSession *session.ClientSession) (*NetworkStorageMoveReportResult, error) {
+	if err := networkLogMoveLinked(); err != nil {
+		return nil, err
+	}
 	sidecarId := configClientSidecar(clientSession)
 	if sidecarId == (server.Id{}) {
 		return nil, configUnadmitted("a move is told by a bound device")
@@ -382,6 +399,9 @@ type NetworkStorageMoveDevice struct {
 // GET /network/storage/move, for a sign-in to the network and for each of its bound devices: another client, a third
 // party's among them, reads no device's name.
 func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorageMoveResult, error) {
+	if err := networkLogMoveLinked(); err != nil {
+		return nil, err
+	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	if clientSession.ByJwt.ClientId != nil && configClientSidecar(clientSession) == (server.Id{}) {

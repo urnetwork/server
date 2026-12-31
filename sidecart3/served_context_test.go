@@ -11,6 +11,27 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// A client's context whose deadline passes when expire is called.
+type expiringTestContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (self *expiringTestContext) expire() { close(self.done) }
+
+func (self *expiringTestContext) Deadline() (time.Time, bool) { return time.Now().Add(time.Hour), true }
+
+func (self *expiringTestContext) Done() <-chan struct{} { return self.done }
+
+func (self *expiringTestContext) Err() error {
+	select {
+	case <-self.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // A handler of the api's or of a service's hears that its client is gone as a server does, as a canceled request, and
 // never the deadline that ended the client's wait: that one is the client's alone. Handed it, the api reported each
 // over-limit read that evs gave up after its two seconds as an unexpected error of the server's own.
@@ -26,8 +47,11 @@ func TestT3ApiKeepsAClientsDeadlineFromItsHandlers(t *testing.T) {
 		err      error
 	}
 	heard := make(chan *served, 2)
+	var clientCtx *expiringTestContext
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, deadline := request.Context().Deadline()
+		// the client's wait is over while its call is served: one that is over before sends nothing
+		clientCtx.expire()
 		select {
 		case <-request.Context().Done():
 		case <-ctx.Done():
@@ -38,13 +62,11 @@ func TestT3ApiKeepsAClientsDeadlineFromItsHandlers(t *testing.T) {
 	if err := t3Api.ServeService("evs", handler); err != nil {
 		t.Fatal(err)
 	}
-	// a client whose own wait is over by the time its call is served
-	clientCtx, cancelClient := context.WithDeadline(ctx, time.Now().Add(-time.Second))
-	defer cancelClient()
 	for _, url := range []string{
 		t3Api.Settings().ApiOrigin + server.InternalGatePathPrefix + "over-limit",
 		t3Api.ServiceOrigin("evs") + "/evs/v1/subscriptions",
 	} {
+		clientCtx = &expiringTestContext{Context: ctx, done: make(chan struct{})}
 		request, err := http.NewRequestWithContext(clientCtx, http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatal(err)
