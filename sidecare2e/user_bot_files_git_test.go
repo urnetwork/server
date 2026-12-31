@@ -146,8 +146,9 @@ func userBot1HostSteps(prefix string, host *userBot1Host) []userBotFileStep {
 		step("find", "find", "a .. component", map[string]any{"pattern": "*.txt", "path": ".."}),
 		step("write", "write", "an absolute path", map[string]any{"path": host.path, "content": "replaced"}),
 		step("metadata", "write", "a .git component", map[string]any{"path": userBot1CloneDir + "/.git/hooks/post-commit", "content": "#!/bin/sh"}),
-		{id: prefix + "-git-outside", name: sidecar.HarnessToolGit, result: "-C names a directory inside",
-			args: map[string]any{"args": []string{"-C", filepath.Dir(host.path), "status"}}},
+		// git works in the clones of the workspace, and the refusal names the one there is (DESIGN-COMPUTE §31.5)
+		step("git-outside", sidecar.HarnessToolGit, filepath.Dir(host.path)+" isn't in it: git -C "+userBot1CloneDir,
+			map[string]any{"args": []string{"-C", filepath.Dir(host.path), "status"}}),
 		// the checkout keeps an outward link as its text, so this reads the repo's own bytes and not the host's
 		{id: prefix + "-link", name: "read", args: map[string]any{"path": userBot1CloneDir + "/" + userBot1LinkPath}, result: host.path},
 	}

@@ -30,7 +30,7 @@ const (
 	// Where the browser stand-in keeps the address it was given.
 	inst8Browser = "/tmp/browser"
 	inst8Next    = "\ninstall.sh: Next: ur setup\ninstall.sh: ur checks for updates once a day: ur update --daily off turns that off.\n"
-	inst8Help    = "ur setup is ur login, then ur install. Anything it does, those two do."
+	inst8Help    = "Runs ur login, then ur install, and does nothing that those two don't."
 	inst8Write   = "Write these changes to 1 harness's files and seal them? "
 	// What clears the terminal before each drawing of the checklist, and the last words of one.
 	inst8Clear    = "\x1b[H\x1b[2J"
@@ -368,8 +368,8 @@ func TestE2eUserInst8(t *testing.T) {
 			}
 		}
 
-		// Also: the help says what it is.
-		if help := laptop.Do(ctx, t, 0, "ur", "setup", "--help"); !strings.Contains(help, inst8Help) {
+		// Also: the help says what it is, in the words of its page (DESIGN-COMPUTE 7.11), whose lines are 80 columns at most.
+		if help := laptop.Do(ctx, t, 0, "ur", "setup", "--help"); !strings.Contains(strings.Join(strings.Fields(help), " "), inst8Help) {
 			t.Errorf("ur setup --help says\n%s", help)
 		}
 

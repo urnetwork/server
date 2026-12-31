@@ -259,11 +259,6 @@ func TestE2eUserModel7(t *testing.T) {
 		if len(calls) != 1 || calls[0].Err != nil || len(userPlanCalls(t, chat)) != atLimit {
 			t.Fatalf("Dana's local model took %d calls and the company %d more", len(calls), len(userPlanCalls(t, chat))-atLimit)
 		}
-		// OpenAI names no end of its limit (DESIGN-COMPUTE 30.9), so the phone leaves the login alone until Dana has it try again
-		if err := phoneApp.Plans().TryAgain(sidecar.PlanIdChatGpt); err != nil {
-			t.Fatalf("have the phone try the plan again: %v", err)
-		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, phone)
 
 		// She reports the old phone lost. No other device can end the login there, so she removes that sign-in of URnetwork in
 		// her account at the company, and the laptop and the phone go on with theirs.

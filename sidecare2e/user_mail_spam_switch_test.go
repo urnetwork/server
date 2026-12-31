@@ -156,10 +156,13 @@ func TestE2eUserMail6ModelSwitch(t *testing.T) {
 		}
 		awaitOnPhone("the prize out of Spam", prize, notSpam)
 
-		// He switches the model. A provider that can read what it is sent isn't picked before he accepts its terms.
+		// He switches the model. A provider that can read what it is sent isn't picked before he accepts its terms. The page
+		// calls none of these sealed: the model in Chutes' TEE is Privacy light, since the device doesn't check all of the code
+		// that reads the mail there (owner decision CO-204, DESIGN-COMPUTE §59).
 		page.await(ctx, t, "the providers' models", func(shown *sdk.SidecarMailSpamSnapshot) bool {
 			seller, inTee := userSpamChoiceOf(shown, sellerName), userSpamChoiceOf(shown, sealedName)
-			return seller != nil && seller.KindId == sdk.SidecarMailSpamKindProvider && inTee != nil && inTee.KindId == sdk.SidecarMailSpamKindSealed
+			return seller != nil && seller.KindId == sdk.SidecarMailSpamKindProvider && seller.TierId == sdk.SidecarModelTierNotPrivate &&
+				inTee != nil && inTee.KindId == sdk.SidecarMailSpamKindProvider && inTee.TierId == sdk.SidecarModelTierLight
 		})
 		page.Choose(sellerName)
 		page.await(ctx, t, "that the seller waits for Sam's word", func(shown *sdk.SidecarMailSpamSnapshot) bool {
