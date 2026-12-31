@@ -209,7 +209,7 @@ func (self *userRec4) act(ctx context.Context, t testing.TB) {
 	}
 	clone := userRec4Step(t, how, "git clone <url>", map[string]string{"<url>": notes.Url}) + " notes"
 	userRec4Shell(t, session, clone, "")
-	userRec4Shell(t, session, userRec4Step(t, how, "ur mount add <dir> --repo=<repo_id>", map[string]string{"<dir>": "notes", "<repo_id>": notes.Id}), "")
+	userRec4Shell(t, session, userRec4Step(t, how, "ur mount add <dir> --repo=<repo>", map[string]string{"<dir>": "notes", "<repo>": notes.Id}), "")
 	if reply := session.shell(t, "cat notes/"+userRec4NotesPath); reply.Output != self.notes {
 		t.Fatalf("the harness reads %q in its clone", reply.Output)
 	}
