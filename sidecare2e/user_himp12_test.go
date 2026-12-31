@@ -474,8 +474,9 @@ func TestE2eUserHimp12(t *testing.T) {
 		if err := <-refusing.ended; !errors.Is(err, sidecar.ErrHarnessRpcHandshake) {
 			t.Errorf("the session of a hello that wants PiG ended as %v", err)
 		}
-		if stdout, stderr, err := desk.run(ctx, "harness", "rpc", "--harness", "pig"); err == nil || stdout != "" ||
-			!strings.Contains(stderr, "Usage:") || !strings.Contains(stderr, "ur harness rpc --manage") || strings.Contains(stderr, "--harness") {
+		stdout, stderr, err := desk.run(ctx, "harness", "rpc", "--harness", "pig")
+		if _, usage, found := strings.Cut(stderr, "Usage:"); err == nil || stdout != "" || !found ||
+			!strings.Contains(usage, "ur harness rpc --manage") || strings.Contains(usage, "--harness") {
 			t.Errorf("ur harness rpc --harness pig on the desk: %v\n%s%s", err, stdout, stderr)
 		}
 		there := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "ur harness rpc --harness pig")
