@@ -22,8 +22,10 @@ const userParQuestionTimeout = 45 * time.Minute
 
 const (
 	userParAnswered = "[sidecar] The person answered: "
-	userParDecided  = "[sidecar] Question timed out. Decided for you: "
-	userParGoOn     = "Go on with what the answer won't change; the answer comes as a message."
+	userParDecided  = "[sidecar] Nobody answered in time, so what you recommended yourself holds, which is not your person's word. Decided for you: "
+	// what the answer to a call says of the agent's own choice, where no one attends the run (CO-252)
+	userParOwnChoice = "nobody answered: this is the option that you recommended, and not your person's word."
+	userParGoOn      = "Go on with what the answer won't change; the answer comes as a message."
 )
 
 // One question of a PAR case, its first choice the recommended one.
@@ -462,7 +464,7 @@ func testUserParUnattended(ctx context.Context, t testing.TB, desk *userParDesk,
 		agent.after("ask-night", &computetest.ScriptedTurn{Text: []string{"I went with 2.4."}}))
 	events := agent.settled(t, agent.prompt(t, prompt))
 	call := userParCallOf(t, events, 0, "ask-night")
-	if call.failed || !strings.Contains(call.text, `"source":"unattended"`) ||
+	if call.failed || !strings.Contains(call.text, `"source":"unattended"`) || !strings.Contains(call.text, userParOwnChoice) ||
 		slices.ContainsFunc(userParWaitsOf(events, 0), func(wait *userParWait) bool { return wait.start.Cause == sidecar.HarnessWaitPerson }) {
 		t.Fatalf("ask_person answered %q in a run no one attends", call.text)
 	}

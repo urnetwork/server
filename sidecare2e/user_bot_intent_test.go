@@ -39,7 +39,7 @@ const (
 	userBot14Fixes = "Fixes."
 	userBot14Tidy  = "Faster sync, and fixes. See [the changelog](../CHANGELOG.md)."
 	// what the strong harness answers a write that comes before the plan
-	userBot14First = "write what you understood first: work_plan's goal, done, first_pass and deadline"
+	userBot14First = "write what you understood first: work_plan's goal, done and first_pass"
 )
 
 // A strong model, a strong one with a small working budget, and a weak one.

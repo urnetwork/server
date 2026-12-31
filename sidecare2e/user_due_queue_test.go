@@ -866,12 +866,13 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 			Steps: []dueStep{{Id: "summary", Title: "Write the summary", State: "doing", Pass: 1, Estimate: 10, Makes: []string{summary}},
 				{Id: "appendix", Title: "Write the appendix", State: "doing", Pass: "later", Estimate: 5, Makes: []string{appendix}}}}
 
-		// as many searches as the agent has places for, each of them long
+		// as many searches as the agent has places for, each of them long: one that only reads becomes a job after 5 seconds
+		// (CO-249), and all have to be at work while both writes ask
 		count := sidecar.DefaultHarnessSettings().JobConcurrentCount
 		searches, names := []*computetest.ScriptedToolCall{}, []string{}
 		for i := range count {
 			names = append(names, fmt.Sprintf("search-%d", i))
-			searches = append(searches, dueCall(t, names[i], "grep", map[string]any{"pattern": fmt.Sprintf("%s|atlas-%d", due13Pattern, i), "path": "archive", "background": true}))
+			searches = append(searches, dueCall(t, names[i], "grep", map[string]any{"pattern": fmt.Sprintf("%s|atlas-%d", due13LongPattern(), i), "path": "archive", "background": true}))
 		}
 		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
 		searched := role.turn(t, "", searches...)

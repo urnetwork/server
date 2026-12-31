@@ -2068,7 +2068,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		console.awaitPainted(ctx, t, "the line she changed", open6Holds(open6Rows(1, "Paint comes last.", "# Budget", "Only Three desks for the new studio."), open6Unsaved))
 		laptop.awaitWork(ctx, t, stack, 1)
 		second := wait("edit-desks", "Make it four desks.", edit("edit-desks", "# Budget\nThree desks", "# Budget\nFour desks"))
-		refused := heard("edit-desks", "the editor released the file, but the write was refused: Could not find the exact text in notes/123.md.", userParText("I leave the desks as Dana has them."))
+		refused := heard("edit-desks", "the editor released the file, but the write was refused: Nothing was changed: oldText isn't in notes/123.md as it is written. The nearest is lines 2 to 3:\n# Budget\nOnly Three desks for the new studio.", userParText("I leave the desks as Dana has them."))
 		console.awaitPainted(ctx, t, "who waits again", open6Holds("Only Three desks", open7Waiting))
 		console.press(t, open6Save)
 		console.awaitSaid(ctx, t, "Saved notes/123.md · +1 −1")

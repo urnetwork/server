@@ -24,6 +24,8 @@ import (
 //     check shows on a few providers.
 //   - One run whose pings agree with the listed country ends it. The verdict starts over
 //     from there, so a doubtful provider stays where it is listed.
+//   - A verdict whose country is unproven (derive_location_country_check.go) is never
+//     confirmed, so it moves nobody. It does not renew a move either.
 //   - Pings that say nothing change nothing: the provider stopped pinging, or no place
 //     explains its pings. After model.ProviderCountryVerdictMaxAge without a run that
 //     contradicts the listed country, the verdict lapses.
@@ -89,16 +91,20 @@ func continueCountryActions(
 		}
 		for clientId, action := range acting {
 			verdict := clientIdVerdicts[clientId]
+			// what moved the provider is not proven any more
+			unproven := verdict != nil && verdict.Unproven && action.MeasuredCountryCode != ""
 			switch {
 			case agreedClientIds[clientId]:
 				changes.returned += 1
-			case verdict == nil && runTime.Sub(action.LastTime) < model.ProviderCountryVerdictMaxAge:
-				next[clientId] = action
-			case verdict != nil && verdict.Listed == action.ListedCountryCode:
+			case verdict != nil && verdict.Listed != action.ListedCountryCode:
+				changes.lapsed += 1
+			case verdict != nil && !unproven:
 				// whatever country the pings name now, they contradict the listed one
 				continued := *action
 				continued.LastTime = runTime.UTC()
 				next[clientId] = &continued
+			case runTime.Sub(action.LastTime) < model.ProviderCountryVerdictMaxAge:
+				next[clientId] = action
 			default:
 				changes.lapsed += 1
 			}

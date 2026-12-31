@@ -1401,6 +1401,14 @@ func DefaultProxyDeviceSettingsWithBufferSize(bufferSize int) *ProxyDeviceSettin
 		SequenceBufferSize:           bufferSize,
 		MemoryTargetByteCount:        defaultProxyDeviceMemoryTargetByteCount,
 		HostedEvaluationPoolMultiple: defaultHostedEvaluationPoolMultiple,
+		ResolverNamedTlsTimeout:      1500 * time.Millisecond,
+		// the hello takes the round trip the connect took, with half as much
+		// again for its jitter and the exit's own work
+		ResolverNamedTlsConnectMultiple: 1.5,
+		ResolverDialTimeout:             8 * time.Second,
+		// the connect, that wait, and as long again for each of the connect
+		// and the handshake of the dial without the name
+		ResolverDialConnectMultiple: 5.5,
 	}
 }
 
@@ -1471,6 +1479,29 @@ type ProxyDeviceSettings struct {
 	// window the device builds (connect ReliabilitySettings
 	// EvaluationPoolMultiple). Nonpositive keeps the connect default.
 	HostedEvaluationPoolMultiple int
+	// How long the tun's resolver waits, once connected, for a server's hello
+	// to a handshake that carries the operator's name before it dials that
+	// server again without one (connect TunSettings.DohNamedTlsTimeout). It
+	// covers a round trip through a distant exit, about a second, with room.
+	// Nonpositive keeps connect's default.
+	ResolverNamedTlsTimeout time.Duration
+	// The tun runs in a data center, but the exit may be a phone on a slow
+	// link: the wait is at least this multiple of what the connection's own
+	// connect took (connect TunSettings.DohNamedTlsConnectMultiple).
+	// Nonpositive leaves ResolverNamedTlsTimeout as it is.
+	ResolverNamedTlsConnectMultiple float64
+	// How long one connection of the tun's resolver may take in all, its tcp
+	// connect and handshakes together (connect TunSettings.DohDialTlsTimeout):
+	// the in-tunnel resolver's handshake bound in the apps, and about a quarter
+	// of a request's dial budget, so that a lookup whose server's path went
+	// silent goes on over another server while the request still waits.
+	// Nonpositive leaves the connect and the handshakes to their own bounds.
+	ResolverDialTimeout time.Duration
+	// Over an exit on a slow link a connection that stands may take at least
+	// this multiple of its connect (connect
+	// TunSettings.DohDialTlsConnectMultiple). Nonpositive leaves
+	// ResolverDialTimeout as it is.
+	ResolverDialConnectMultiple float64
 	// Chooses the edge each of the device's windows dials (see
 	// ProxyDeviceManagerSettings). Nil resolves the platform host.
 	PlatformPlacement  connect.PlatformPlacement
@@ -1862,6 +1893,10 @@ func proxyDeviceTunSettings(settings *ProxyDeviceSettings) *connect.TunSettings 
 	server.CapServerTunIPv4(tunSettings)
 	tunSettings.UdpReceiveBufferByteCount = 128 * 1024
 	tunSettings.UdpSendBufferByteCount = 128 * 1024
+	tunSettings.DohNamedTlsTimeout = settings.ResolverNamedTlsTimeout
+	tunSettings.DohNamedTlsConnectMultiple = settings.ResolverNamedTlsConnectMultiple
+	tunSettings.DohDialTlsTimeout = settings.ResolverDialTimeout
+	tunSettings.DohDialTlsConnectMultiple = settings.ResolverDialConnectMultiple
 	return tunSettings
 }
 
