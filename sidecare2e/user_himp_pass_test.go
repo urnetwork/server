@@ -381,7 +381,7 @@ func (self *himpBench) fault(run *userVariantRun) {
 
 const (
 	himpLookedAt = "base/round-1/trajectory.txt"
-	himpMissed   = "Could not find the exact text"
+	himpMissed   = "Nothing was changed"
 	himpRefused  = "invalid character"
 	himpFinished = "That is done."
 )

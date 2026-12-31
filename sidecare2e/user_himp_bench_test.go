@@ -519,7 +519,7 @@ func himpEdit(file, text string) harnessbench.ImprovementEdit {
 
 // The two pitfall notes a search of these tasks drafts.
 func himpNotes() (harnessbench.ImprovementEdit, harnessbench.ImprovementEdit) {
-	return himpEdit(himpEditNoteFile, "---\ntool: edit\nmatch: Could not find\n---\n"+himpEditNote+"\n"),
+	return himpEdit(himpEditNoteFile, "---\ntool: edit\nmatch: Nothing was changed\n---\n"+himpEditNote+"\n"),
 		himpEdit(himpWriteNoteFile, "---\ntool: write\nmatch: invalid character\n---\n"+himpWriteNote+"\n")
 }
 
