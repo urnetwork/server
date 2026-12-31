@@ -48,9 +48,12 @@ func (self *closeReportRoundTripProbe) SendBatch(ctx context.Context, batch *pgx
 	return self.PgTx.SendBatch(ctx, batch)
 }
 
-// Runs one close in its own committed transaction behind a probe.
+// Runs one close in its own committed transaction behind a probe. The process
+// reads its switches again every 30 seconds, in whichever close comes first;
+// they are read before this one, so that read is never among its round trips.
 func closeReportRoundTrips(t testing.TB, ctx context.Context, close func(server.PgTx)) *closeReportRoundTripProbe {
 	t.Helper()
+	defer holdContractTxCache(ctx, contractUserCuts)()
 	var probe *closeReportRoundTripProbe
 	server.Tx(ctx, func(tx server.PgTx) {
 		probe = &closeReportRoundTripProbe{PgTx: tx}
