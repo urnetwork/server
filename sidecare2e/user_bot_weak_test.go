@@ -293,7 +293,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 			return nil
 		}, text: "The changelog has left my context."})
 	from = desk.events.count()
-	command := desk.cli.command(ctx, desk.cli.executable, "harness", "--agent="+userBot7Agent)
+	command := desk.cli.command(ctx, desk.cli.executable, "harness", "--plain", "--agent="+userBot7Agent)
 	command.Stdin = strings.NewReader(userBot7PagePrompt + "\n")
 	output, err := runUserCliWithoutTty(command)
 	if err != nil {

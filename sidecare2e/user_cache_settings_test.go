@@ -178,7 +178,7 @@ func (self *cache16World) checkChoice(ctx context.Context, mode string) {
 	if err := json.Unmarshal([]byte(raw), state); err != nil || state.Unreadable || state.CacheLonger != mode || state.CacheLongerLine != cache16Line {
 		t.Fatalf("the app shows the switch as %q with the line %q, want %q: %v", state.CacheLonger, state.CacheLongerLine, mode, err)
 	}
-	command := self.desk.cli.command(ctx, self.desk.cli.executable, "harness", "--agent=cache-switch")
+	command := self.desk.cli.command(ctx, self.desk.cli.executable, "harness", "--plain", "--agent=cache-switch")
 	command.Stdin = strings.NewReader("/cache-longer\n")
 	output, err := runUserCliWithoutTty(command)
 	switched := "Longer cache where it pays is " + mode + ". " + cache16Line
