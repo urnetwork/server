@@ -197,16 +197,30 @@ func checkUserReviewCommands(t testing.TB, ctx context.Context, desk *userReview
 			t.Errorf("the native ur still holds %q", name)
 		}
 	}
-	for command, role := range map[string]string{"ur harness mentor <mentor_model>": "mentor", "ur harness reviewer <review_model>": "review"} {
-		found := false
-		for line := range strings.Lines(desk.run(t, ctx, "harness", "--help")) {
-			if strings.Contains(line, command) {
-				found = true
-				checkUserReviewRole(t, "ur harness --help", line, role)
+	// ur harness --help lists both with what each is for, and says where the page of one is, which has its usage line
+	harness := desk.run(t, ctx, "harness", "--help")
+	if !strings.Contains(harness, "ur harness <command> -h tells about one of them.") {
+		t.Error("ur harness --help does not say where one of its commands is told about")
+	}
+	for command, role := range map[string]string{"mentor": "mentor", "reviewer": "review"} {
+		for _, page := range []struct {
+			name string
+			text string
+			line string
+		}{
+			{name: "ur harness --help", text: harness, line: "  " + command + " "},
+			{name: "ur harness " + command + " -h", text: desk.run(t, ctx, "harness", command, "-h"), line: "  ur harness " + command + " <" + role + "_model>"},
+		} {
+			found := false
+			for line := range strings.Lines(page.text) {
+				if strings.HasPrefix(line, page.line) {
+					found = true
+					checkUserReviewRole(t, page.name, line, role)
+				}
 			}
-		}
-		if !found {
-			t.Errorf("ur harness --help has no %q", command)
+			if !found {
+				t.Errorf("%s has no line %q", page.name, page.line)
+			}
 		}
 	}
 	checkUserReviewRole(t, "ur help mentor ask", desk.run(t, ctx, "help", "mentor", "ask"), "mentor")
