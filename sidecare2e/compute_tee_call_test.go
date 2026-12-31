@@ -463,8 +463,8 @@ func TestComputeTeeChutesPaidInGamma(t *testing.T) {
 		kept("after a paid call", settings.AccountMicroUsd)
 
 		world.seller.SetBalance(hotkey, 0)
-		// refused before an answer began, the call goes on to the next instance, and to two at most
-		refuses("nothing left at Chutes", 3)
+		// a refusal of URnetwork's own account ends the call at once: every instance there charges that account
+		refuses("nothing left at Chutes", 1)
 		kept("after an unpaid call", settings.AccountMicroUsd)
 
 		world.restartAndRead(ctx, caller)
