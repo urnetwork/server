@@ -66,6 +66,17 @@ func testT3Seed(t testing.TB) []byte {
 	return seed
 }
 
+// The sessions of a client with settings read a peer's key from the platform where the peer's contract carries none, as
+// a sidecar's own clients do (connect.NewOperatorClientSettings). The platform stores the key a client publishes a moment
+// after the client may be reached, and a contract granted in between has no key for the peer's identity proof.
+func readTestT3PeerKeys(settings *connectlib.ClientSettings) {
+	settings.EncryptionSettings.NewPeerClientPublicKeyFetcher = func(peerId connectlib.Id) func(context.Context) ([]byte, error) {
+		return func(ctx context.Context) ([]byte, error) {
+			return model.GetClientPublicKey(ctx, server.Id(peerId))
+		}
+	}
+}
+
 func TestSidecarSubprotocolT3HelloHeadCheckAndSealedData(t *testing.T) {
 	if testing.Short() {
 		return
@@ -92,6 +103,7 @@ func TestSidecarSubprotocolT3HelloHeadCheckAndSealedData(t *testing.T) {
 			identitySeed := testT3Seed(t)
 			clientSettings := newPeerDiscoveryClientSettings()
 			sidecar.ApplySidecarClientSettings(clientSettings)
+			readTestT3PeerKeys(clientSettings)
 			clientSettings.ClientKeySeed = bytes.Clone(clientKeySeed)
 			client := connectlib.NewClient(
 				ctx,

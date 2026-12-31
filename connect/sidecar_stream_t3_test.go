@@ -38,6 +38,7 @@ func newTestT3SidecarPair(t testing.TB, ctx context.Context, env *peerDiscoveryE
 		identitySeed := testT3Seed(t)
 		clientSettings := newPeerDiscoveryClientSettings()
 		sidecar.ApplySidecarClientSettings(clientSettings)
+		readTestT3PeerKeys(clientSettings)
 		clientSettings.ClientKeySeed = bytes.Clone(clientKeySeed)
 		client := connectlib.NewClient(ctx, connectlib.Id(clientId), Testing_NewControllerOutOfBandControl(ctx, clientId, clientSettings.ContractManagerSettings), clientSettings)
 		t.Cleanup(client.Cancel)
