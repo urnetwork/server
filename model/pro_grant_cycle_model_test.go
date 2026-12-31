@@ -238,7 +238,7 @@ func TestProCycleSubsidyNetRevenueCountsEachPeriodOnce(t *testing.T) {
 		head = cycle.EndTime
 		now = cycle.EndTime.Add(time.Minute)
 	}
-	if diff := total - UsdToNanoCents(28); diff < -UsdToNanoCents(0.0001) || UsdToNanoCents(0.0001) < diff {
+	if total != UsdToNanoCents(28) {
 		t.Fatalf("the year's cycles carry %d, want the year's revenue %d", total, UsdToNanoCents(28))
 	}
 

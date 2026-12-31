@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"time"
 
 	// "crypto/rand"
@@ -184,6 +185,27 @@ func UsdToNanoCents(usd float64) NanoCents {
 
 func NanoCentsToUsd(nanoCents NanoCents) float64 {
 	return float64(nanoCents) / float64(nanoCentsPerUsd)
+}
+
+// The part of a paid period's revenue that falls on length, to the nearest nano cent, where
+// paidLength is the period's. In whole numbers: a float64 loses a nano cent also over the whole
+// period.
+func paidRevenueShare(netRevenue NanoCents, length time.Duration, paidLength time.Duration) NanoCents {
+	if netRevenue <= 0 || length <= 0 || paidLength <= 0 {
+		return 0
+	}
+	share := new(big.Int).Mul(big.NewInt(netRevenue), big.NewInt(int64(length)))
+	share.Add(share, big.NewInt(int64(paidLength/2)))
+	return share.Div(share, big.NewInt(int64(paidLength))).Int64()
+}
+
+// The part of a paid period's revenue that falls from start to end, both within the period: what
+// falls on the period up to end, less what falls on it up to start. So parts that follow each other
+// through the whole period add up to its revenue.
+func paidPeriodRevenue(netRevenue NanoCents, periodStart time.Time, periodEnd time.Time, start time.Time, end time.Time) NanoCents {
+	paidLength := periodEnd.Sub(periodStart)
+	return paidRevenueShare(netRevenue, end.Sub(periodStart), paidLength) -
+		paidRevenueShare(netRevenue, start.Sub(periodStart), paidLength)
 }
 
 // NanoCentsToMicroUsd is an amount in micro-USD, exact in integers and
