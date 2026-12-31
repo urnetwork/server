@@ -66,6 +66,18 @@ func testT3Seed(t testing.TB) []byte {
 	return seed
 }
 
+// A sidecar's client on env's exchange, which reads a peer's key from the platform as NewSidecar's does (connect's
+// NewOperatorClientSettings, over /key/<peer>) where no contract had it. A contract made before the platform has kept the
+// peer's key, which the peer sends as it connects, carries none.
+func newTestT3SidecarClientSettings() *connectlib.ClientSettings {
+	clientSettings := newPeerDiscoveryClientSettings()
+	sidecar.ApplySidecarClientSettings(clientSettings)
+	clientSettings.EncryptionSettings.NewPeerClientPublicKeyFetcher = func(peerId connectlib.Id) func(context.Context) ([]byte, error) {
+		return func(ctx context.Context) ([]byte, error) { return model.GetClientPublicKey(ctx, server.Id(peerId)) }
+	}
+	return clientSettings
+}
+
 func TestSidecarSubprotocolT3HelloHeadCheckAndSealedData(t *testing.T) {
 	if testing.Short() {
 		return
@@ -90,8 +102,7 @@ func TestSidecarSubprotocolT3HelloHeadCheckAndSealedData(t *testing.T) {
 			clientId, clientJwt := env.authClient(&model.AuthNetworkClientArgs{Description: name, DeviceSpec: "test"})
 			clientKeySeed := testT3Seed(t)
 			identitySeed := testT3Seed(t)
-			clientSettings := newPeerDiscoveryClientSettings()
-			sidecar.ApplySidecarClientSettings(clientSettings)
+			clientSettings := newTestT3SidecarClientSettings()
 			clientSettings.ClientKeySeed = bytes.Clone(clientKeySeed)
 			client := connectlib.NewClient(
 				ctx,
@@ -248,8 +259,7 @@ func TestSidecarPushFromARealResidentKeptByTheDispatcher(t *testing.T) {
 		}
 
 		clientId, clientJwt := env.authClient(&model.AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test"})
-		clientSettings := newPeerDiscoveryClientSettings()
-		sidecar.ApplySidecarClientSettings(clientSettings)
+		clientSettings := newTestT3SidecarClientSettings()
 		client := connectlib.NewClient(
 			ctx,
 			connectlib.Id(clientId),
