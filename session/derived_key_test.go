@@ -197,7 +197,8 @@ func TestWebKeysSignDerivedTokensWithoutATokenKey(t *testing.T) {
 	vault.clock.time = vault.clock.time.Add(keyring.settings.derivedKeyRolloutPeriod)
 	for _, purpose := range derivedKeyPurposes() {
 		accepted := derivedKeyTestVerifies(keyring, purpose, Testing_DeriveKey(purpose, vault.olderWebKey))
-		want := purpose == DerivedKeyEmailUnsubscribe || purpose == DerivedKeyNetworkNameCase || purpose == DerivedKeyNetworkNameTake
+		// a name waits 30 days for its claimant, so the key that takes it has ended
+		want := purpose == DerivedKeyEmailUnsubscribe || purpose == DerivedKeyNetworkNameCase
 		if accepted != want {
 			t.Errorf("%s: the replaced web key's token accepted %t, want %t", purpose.name, accepted, want)
 		}
