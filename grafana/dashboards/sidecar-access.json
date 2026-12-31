@@ -161,6 +161,16 @@
       "targets": [
         {"refId": "A", "expr": "min by (service) (urnetwork_sidecar_switches_revision{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{service}}"}
       ]
+    },
+    {
+      "id": 20, "type": "timeseries", "title": "Identity tokens of the sign-in providers · last hour",
+      "description": "Each sign-in token of a provider by what became of it. used gave a session, an account or a link. repeated is the same request again. checked is the sign-in after it made an account. again_without_nonce is a Google token without a nonce that was taken again. refused_used was used up before, and refused_secret came without the secret it first came with.",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 61},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (provider, result) ((increase(urnetwork_sign_in_token_uses_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_sign_in_token_uses_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_sign_in_token_uses_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "{{provider}} · {{result}}"}
+      ]
     }
   ]
 }

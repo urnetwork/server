@@ -303,6 +303,7 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 	if err != nil {
 		return err
 	}
+	var batchId sidecar.Id
 	if sitting.Batch != "" {
 		if *store == "" {
 			return sidecarctlUsageErrorf("this sitting has a batch of tickets: name --store")
@@ -310,7 +311,7 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 		if err := computePolicyDirectory(*store, "ticket store"); err != nil {
 			return err
 		}
-		if _, err := sidecar.ParseId(sitting.Batch); err != nil {
+		if batchId, err = sidecar.ParseId(sitting.Batch); err != nil {
 			return fmt.Errorf("the sitting's record names no batch: %w", err)
 		}
 	}
@@ -364,7 +365,7 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 		if err != nil {
 			return fmt.Errorf("%s does not verify as a device verifies it, and nothing was written: %w", entry.File, err)
 		}
-		if ticket.Batch.Id.String() != sitting.Batch {
+		if sitting.Batch == "" || ticket.Batch.Id != batchId {
 			return fmt.Errorf("%s is of another batch, and nothing was written", entry.File)
 		}
 		names = append(names, sidecar.ComputePolicyTicketDayFileName(ticket.NotBefore))
@@ -398,7 +399,8 @@ func runComputePolicyAttachWithSettings(args []string, settings *computePolicyCo
 		}
 	}
 	if sitting.Batch != "" {
-		return putComputePolicyBatch(*store, sitting.Batch, names, files, out)
+		// the store's directory of the batch is named by its id's one text
+		return putComputePolicyBatch(*store, batchId.String(), names, files, out)
 	}
 	return nil
 }

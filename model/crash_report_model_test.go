@@ -76,7 +76,7 @@ func TestNormalizeCrashReportKeepsOnlyTheAllowList(t *testing.T) {
 
 	for name, change := range map[string]func(r *CrashReport){
 		"no id":          func(r *CrashReport) { r.ReportId = "" },
-		"upper case id":  func(r *CrashReport) { r.ReportId = strings.ToUpper(crashReportTestId) },
+		"dash misplaced": func(r *CrashReport) { r.ReportId = crashReportTestId[:4] + "-" + crashReportTestId[4:] },
 		"platform":       func(r *CrashReport) { r.Platform = "beos" },
 		"source":         func(r *CrashReport) { r.Source = "upload" },
 		"kind":           func(r *CrashReport) { r.Kind = "oom" },
@@ -230,6 +230,19 @@ func TestStoreListAndGetCrashReports(t *testing.T) {
 	limited, err := ListCrashReports(ctx, store, day1, 1)
 	if err != nil || len(limited) != 1 || limited[0].ReportId != ids[0] {
 		t.Fatalf("list limit 1: %+v %v", limited, err)
+	}
+
+	// a report sent again with the id's other spelling is the same report, and is found by either
+	dashedId := server.RequireParseId(ids[1]).String()
+	respelled, err := NormalizeCrashReport(crashReportTestReport(dashedId), settings)
+	if err != nil || respelled.ReportId != ids[1] {
+		t.Fatalf("a dashed report id: %+v %v", respelled, err)
+	}
+	if created, err := StoreCrashReport(ctx, store, respelled, settings, day2); err != nil || created {
+		t.Fatal("a report was stored again under its id's other spelling", created, err)
+	}
+	if stored, err := GetCrashReport(ctx, store, strings.ToUpper(dashedId), settings); err != nil || stored.Report.ReportId != ids[1] {
+		t.Fatalf("get by a dashed id: %+v %v", stored, err)
 	}
 
 	stored, err := GetCrashReport(ctx, store, ids[1], settings)

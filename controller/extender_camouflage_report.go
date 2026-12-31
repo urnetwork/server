@@ -67,7 +67,6 @@ const (
 	// extenderCamouflageReportMaxTargetCount names of the longest dns name, fits
 	ExtenderCamouflageReportMaxByteCount = 16 * 1024
 
-	extenderCamouflageReportIdLength = 32
 	// reports per client per window. The sender posts about once an hour, with
 	// at most three retries of each report; a budget of twelve never meets one
 	// that behaves
@@ -157,8 +156,7 @@ type ExtenderCamouflageExtenderCounts struct {
 // Fields this server does not know are ignored, and a field like a country or a
 // client id has no effect here whatever it says.
 type ExtenderCamouflageReportArgs struct {
-	// 32 lower case hex digits, random, and the same across the retries of one
-	// report
+	// an id, random, and the same across the retries of one report
 	ReportId string `json:"report_id"`
 	// the sender's build; reduced to a label by server.AppVersionLabel
 	ClientVersion string `json:"client_version,omitempty"`
@@ -464,7 +462,9 @@ func (self *extenderCamouflageReporting) report(
 	if fleet == nil {
 		return refuse(extenderCamouflageReportOutcomeUnavailable, ExtenderCamouflageReportUnavailable)
 	}
-	first, err := self.claimReport(clientSession.Ctx, args.ReportId)
+	// within the bounds it is an id
+	reportId, _ := extenderCamouflageReportIdOf(args.ReportId)
+	first, err := self.claimReport(clientSession.Ctx, reportId)
 	if err != nil {
 		return refuse(extenderCamouflageReportOutcomeUnavailable, ExtenderCamouflageReportUnavailable)
 	}
@@ -531,7 +531,7 @@ func extenderCamouflageReportWindowLeftSeconds(now time.Time) int {
 // them is refused whole: the sender stays inside them, so this is not a sender
 // that behaves.
 func (self *ExtenderCamouflageReportArgs) inBounds() bool {
-	if !extenderCamouflageReportIdInBounds(self.ReportId) {
+	if _, ok := extenderCamouflageReportIdOf(self.ReportId); !ok {
 		return false
 	}
 	if extenderCamouflageReportMaxClientVersionByteCount < len(self.ClientVersion) {
@@ -585,18 +585,14 @@ func extenderCamouflageReportCountInBounds(count int64, maxCount int64) bool {
 	return 0 <= count && count <= maxCount
 }
 
-// A report id is 32 lower case hex digits, so what is claimed in Redis has one
-// form and one length.
-func extenderCamouflageReportIdInBounds(reportId string) bool {
-	if len(reportId) != extenderCamouflageReportIdLength {
-		return false
+// A report's id as it is claimed in Redis: 32 lower case hex digits, whatever the
+// spelling it came in, so a report counts once.
+func extenderCamouflageReportIdOf(text string) (string, bool) {
+	reportId, err := server.ParseId(text)
+	if err != nil {
+		return "", false
 	}
-	for _, c := range []byte(reportId) {
-		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return hex.EncodeToString(reportId.Bytes()), true
 }
 
 // How many versions around its own a server names in a resource version label.

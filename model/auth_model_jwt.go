@@ -19,9 +19,25 @@ type AuthJwt struct {
 	// (ParseAuthJwt), so a stored token re-read unverified never binds a row.
 	// "" for Microsoft, whose `sub` differs for each app registration.
 	Subject string
+	// what the token is known by where it is used once (sign_in_token_use.go).
+	// Only a verified token has it (ParseAuthJwt).
+	SignInToken *session.SignInToken
 }
 
+// ParseAuthJwt verifies a provider's identity token and reads whose it is.
 func ParseAuthJwt(authJwt string, authJwtType AuthType) (*AuthJwt, error) {
+	parsed, err := parseAuthJwtIdentity(authJwt, authJwtType)
+	if err != nil {
+		return nil, err
+	}
+	parsed.SignInToken, err = session.ReadSignInToken(authJwt)
+	if err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+func parseAuthJwtIdentity(authJwt string, authJwtType AuthType) (*AuthJwt, error) {
 	switch authJwtType {
 	case AuthTypeApple:
 		appleJwt, err := session.ParseAppleJwt(authJwt)

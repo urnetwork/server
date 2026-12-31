@@ -12629,6 +12629,13 @@ var migrations = append([]any{
 	newSqlMigration(reengagementResultsTeamAnswersSql),
 	// QD-2107, before the api or taskworker uses the new preference.
 	newSqlMigration(teamLaunchNoticeSql),
+
+	// What the sign-in providers' identity tokens were used for
+	// (sign_in_token_use_schema.go): one new empty table and its index, created
+	// only when absent, under a five-second lock bound. Nothing existing is
+	// locked or rewritten, and the running release never names the table. Apply
+	// before deploying the api and the taskworker that ship with it.
+	newSqlMigration(signInTokenUseSchemaSql),
 }, sidecarPendingMigrations()...)
 
 // The deleted_network backfill (the migration above): every network an App

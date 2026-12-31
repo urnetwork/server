@@ -42,14 +42,15 @@ func AgentKeyClientId(apiKeyId server.Id) string {
 	return AgentKeyClientIdPrefix + apiKeyId.String()
 }
 
-// The key id an agent key client id names, ok false for any other client id.
+// The key id an agent key client id names, its id with or without dashes. ok
+// is false for any other client id.
 func AgentKeyIdOfClientId(clientId string) (server.Id, bool) {
 	idText, found := strings.CutPrefix(clientId, AgentKeyClientIdPrefix)
 	if !found {
 		return server.Id{}, false
 	}
 	apiKeyId, err := server.ParseId(idText)
-	if err != nil || AgentKeyClientId(apiKeyId) != clientId {
+	if err != nil {
 		return server.Id{}, false
 	}
 	return apiKeyId, true
@@ -77,6 +78,16 @@ var agentKeyExpireTime = func(r *http.Request, apiKeyId server.Id) *time.Time {
 	return expireTime
 }
 
+// Whether two client ids are one, whatever the spelling of an agent key's id.
+func sameAgentKeyClientId(a string, b string) bool {
+	aKeyId, aOk := AgentKeyIdOfClientId(a)
+	bKeyId, bOk := AgentKeyIdOfClientId(b)
+	if aOk && bOk {
+		return aKeyId == bKeyId
+	}
+	return a == b
+}
+
 // The credentials of an agent key's client: basic or the body, one only.
 func agentKeyClientCredentials(r *http.Request) (clientId string, secret string, usedBasic bool, ok bool) {
 	basicId, basicSecret, hasBasic := r.BasicAuth()
@@ -93,7 +104,7 @@ func agentKeyClientCredentials(r *http.Request) (clientId string, secret string,
 		if secret, err = url.QueryUnescape(basicSecret); err != nil {
 			return "", "", true, false
 		}
-		if formId != "" && formId != clientId {
+		if formId != "" && !sameAgentKeyClientId(formId, clientId) {
 			return "", "", true, false
 		}
 		return clientId, secret, true, true
@@ -154,7 +165,7 @@ func AgentClientCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 	accessToken, expiry, err := MintAccessToken(&MintAccessTokenArgs{
 		UserId:       network.UserId,
 		NetworkId:    network.NetworkId,
-		ClientId:     clientId,
+		ClientId:     AgentKeyClientId(keyId),
 		Audience:     canonical,
 		Scopes:       scopes,
 		ApiKeyId:     &keyId,

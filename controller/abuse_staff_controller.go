@@ -716,6 +716,12 @@ func init() {
 				return nil, err
 			}
 			kind := model.AbuseActionKind(args.ActionKind)
+			if abuseStaffActionTargetKind(kind) == model.AbuseTargetKindNetwork {
+				// recorded as the machine's own suspensions name a network
+				if networkId, err := server.ParseId(args.Target); err == nil {
+					args.Target = networkId.String()
+				}
+			}
 			// never the root or a platform name (§21.4): the ladders' own check, with a category that decides nothing
 			// else
 			target := model.AbuseTarget{Kind: abuseStaffActionTargetKind(kind), Name: args.Target}

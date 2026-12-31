@@ -78,16 +78,17 @@ func parsePrivateContractRepairKind(reader io.Reader, kind string) (privateContr
 		json.Unmarshal(fields["contract_ids"], &input.ContractIds) != nil || len(input.ContractIds) < 1 || 32 < len(input.ContractIds) {
 		return privateContractExpiryRepairInput{}, refused
 	}
-	validID := func(value string) bool {
+	validID := func(value string) (server.Id, bool) {
 		id, err := server.ParseId(value)
-		return err == nil && id != (server.Id{}) && id.String() == value
+		return id, err == nil && id != (server.Id{})
 	}
-	if !validID(input.ExpectedPayerNetworkId) {
+	if _, ok := validID(input.ExpectedPayerNetworkId); !ok {
 		return privateContractExpiryRepairInput{}, refused
 	}
-	seen := make(map[string]bool)
-	for _, id := range input.ContractIds {
-		if !validID(id) || seen[id] {
+	seen := make(map[server.Id]bool)
+	for _, value := range input.ContractIds {
+		id, ok := validID(value)
+		if !ok || seen[id] {
 			return privateContractExpiryRepairInput{}, refused
 		}
 		seen[id] = true

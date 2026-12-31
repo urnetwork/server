@@ -60,6 +60,8 @@ func (self *storedSsoTest) mintNamed(authType AuthType, person string, name stri
 		"picture":        "https://example.com/synthetic.png",
 		"iat":            time.Now().Add(-time.Minute).Unix(),
 		"exp":            time.Now().Add(time.Hour).Unix(),
+		// two sign-ins never get the same token
+		"jti": server.NewId().String(),
 	}
 	switch authType {
 	case AuthTypeGoogle:

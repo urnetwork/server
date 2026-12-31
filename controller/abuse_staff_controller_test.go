@@ -485,6 +485,34 @@ func TestAbuseStaffMailHaltEnds(t *testing.T) {
 	})
 }
 
+// A suspension names its network by the id, whatever the spelling: a retry that spells it the other way is the same
+// action, recorded as the machine's own suspensions name a network.
+func TestAbuseStaffSuspendsANetworkByEitherSpelling(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		networkId, _, caseId := newTestAbuseCase(t, ctx, false)
+		staff := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}
+		defer server.Testing_PushAbuseConfig("protected_names: {roots: [root.example], platform: [platform.example]}\n")()
+		actionId := server.NewId()
+		for _, target := range []string{strings.ReplaceAll(networkId.String(), "-", ""), networkId.String(), strings.ToUpper(networkId.String())} {
+			body, err := json.Marshal(map[string]any{"kind": "action", "case_id": caseId, "action_id": actionId, "action_kind": "network_suspend",
+				"target": target, "reason": "phishing confirmed"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := AbuseStaffAction(ctx, staff, body)
+			if err != nil {
+				t.Fatalf("%s: %v", target, err)
+			}
+			if action := result.Result.(*AbuseStaffActionResult).Action; action.ActionId != actionId || action.Target != networkId.String() {
+				t.Fatalf("%s: %+v", target, action)
+			}
+		}
+	})
+}
+
 // A granted appeal lifts each standing action of the case as wrong, by the second reviewer, and the case closes;
 // deciding it again lifts nothing more.
 func TestAbuseStaffDecideAppealGrantLiftsAsWrong(t *testing.T) {

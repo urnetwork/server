@@ -295,9 +295,9 @@ func (self *FeedbackService) serveTriageWrite(writer http.ResponseWriter, reques
 	if !self.readTriageWrite(writer, request, write, &write.Author) {
 		return
 	}
-	writeId := request.Header.Get("Idempotency-Key")
+	writeId, writeIdOk := feedbackClientRef(request.Header.Get("Idempotency-Key"))
 	reply := strings.HasSuffix(request.URL.Path, "/notes")
-	if !feedbackClientRefPattern.MatchString(writeId) || write.ExpectedSeq < 1 || len(write.Note) > self.settings.TextMaxByteCount ||
+	if !writeIdOk || write.ExpectedSeq < 1 || len(write.Note) > self.settings.TextMaxByteCount ||
 		strings.ContainsRune(write.Note, 0) || (reply && (strings.TrimSpace(write.Note) == "" || write.To != "" || write.FixedIn != "" || write.Reason != "")) ||
 		(!reply && write.To == "") {
 		feedbackWriteError(writer, http.StatusUnprocessableEntity, "invalid_write", nil)

@@ -190,14 +190,14 @@ func verifySimulationAssignmentExclusionsV2(encoded []byte, vpk []byte) ([]serve
 			return nil, err
 		}
 		for _, validatorVPK := range rule.ValidatorVPKs {
-			for clientIndex, encodedClientID := range rule.ExcludedClientIDs {
-				assignment := validatorVPK + "\x00" + encodedClientID
+			for _, clientID := range clientIDs {
+				assignment := validatorVPK + "\x00" + clientID.String()
 				if _, duplicate := seenAssignments[assignment]; duplicate {
 					return nil, errors.New("verify simulation assignment filter rules contain a duplicate validator/client assignment")
 				}
 				seenAssignments[assignment] = struct{}{}
 				if matchesValidator && validatorVPK == wantVPK {
-					matchedClientIDs[clientIDs[clientIndex]] = struct{}{}
+					matchedClientIDs[clientID] = struct{}{}
 				}
 			}
 		}
@@ -348,14 +348,12 @@ func verifySimulationRuleIDAlphaNumeric(value byte) bool {
 
 func verifySimulationCanonicalClientIDs(encodedIDs []string) ([]server.Id, error) {
 	clientIDs := make([]server.Id, len(encodedIDs))
-	prior := ""
 	for index, encodedID := range encodedIDs {
 		clientID, err := server.ParseId(encodedID)
-		if err != nil || clientID == (server.Id{}) || clientID.String() != encodedID || index > 0 && encodedID <= prior {
-			return nil, errors.New("verify simulation assignment filter client ids are not unique canonical order")
+		if err != nil || clientID == (server.Id{}) || index > 0 && clientID.String() <= clientIDs[index-1].String() {
+			return nil, errors.New("verify simulation assignment filter client ids are not in unique order")
 		}
 		clientIDs[index] = clientID
-		prior = encodedID
 	}
 	return clientIDs, nil
 }

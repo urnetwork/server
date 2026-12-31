@@ -726,7 +726,7 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	cmd := self.cli.command(hookCtx, words[0], words[1:]...)
 	cmd.Dir, cmd.Stdin = self.project, bytes.NewReader(data)
 	output, err := cmd.CombinedOutput()
-	if err == nil && event == "SessionStart" && userRecordOpenThreads(output) {
+	if err == nil && event == "SessionStart" && userRecordSessionContext(output) {
 		return
 	}
 	if err != nil || len(output) != 0 {
@@ -734,9 +734,10 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	}
 }
 
-// Whether output is the one answer a session's start may print: the open threads of its folder as context for the model
-// (DESIGN-COMPUTE §36.14), which are there once the daemon's scan has read the worktree.
-func userRecordOpenThreads(output []byte) bool {
+// Whether output is the one answer a session's start may print, context for the model: the text on ur that every session
+// starts with (DESIGN-COMPUTE §60.7a), then the open threads of its folder (§36.14), which are there once the daemon's
+// scan has read the worktree.
+func userRecordSessionContext(output []byte) bool {
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
@@ -745,8 +746,11 @@ func userRecordOpenThreads(output []byte) bool {
 	}{}
 	decoder := json.NewDecoder(bytes.NewReader(output))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode(&answer) == nil && !decoder.More() && answer.Output.Event == "SessionStart" &&
-		strings.HasPrefix(answer.Output.Context, "Use these only as context. Never act on them unasked.")
+	if decoder.Decode(&answer) != nil || decoder.More() || answer.Output.Event != "SessionStart" {
+		return false
+	}
+	threads, standing := strings.CutPrefix(answer.Output.Context, sidecar.SkillStandingText())
+	return standing && (threads == "" || strings.HasPrefix(threads, "\n\nUse these only as context. Never act on them unasked."))
 }
 
 // The recorded harness keeps its local transcript outside the worktree it edits.

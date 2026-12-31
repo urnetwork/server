@@ -725,10 +725,6 @@ type ExtenderActivateArgs struct {
 	PreviousExit string `json:"previous_exit,omitempty"`
 }
 
-// The random bytes of a run id, 32 hex characters on the wire
-// (connect/EXTENDER.md G3).
-const extenderActivationRunIdByteCount = 16
-
 // The earliest run start an activation may name: the day the run fields were
 // added (connect/EXTENDER.md G3), before which no process carried one, and long
 // after the 1970 a host without a battery-backed clock starts at before its
@@ -775,8 +771,9 @@ func extenderActivationRun(
 	args *ExtenderActivateArgs,
 	now time.Time,
 ) (runId *string, runStartTime *time.Time, previousExit *string) {
-	if runIdBytes, err := hex.DecodeString(args.RunId); err == nil && len(runIdBytes) == extenderActivationRunIdByteCount {
-		normalizedRunId := hex.EncodeToString(runIdBytes)
+	// 16 random bytes (connect/EXTENDER.md G3), stored as 32 hex characters
+	if parsedRunId, err := server.ParseId(args.RunId); err == nil {
+		normalizedRunId := hex.EncodeToString(parsedRunId.Bytes())
 		runId = &normalizedRunId
 	}
 	if startTime, err := time.Parse(time.RFC3339, args.RunStartTime); err == nil {
