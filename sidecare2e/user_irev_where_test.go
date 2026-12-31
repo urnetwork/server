@@ -349,6 +349,8 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, closing *caseClose
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// a program's version waits in no spool, so it is refused while the vault that keeps it is still being made
+	awaitUserVaultReady(ctx, t, core)
 	store, err := core.ProgramStore()
 	if err != nil {
 		t.Fatal(err)

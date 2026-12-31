@@ -239,7 +239,6 @@ func TestE2eUserDec9(t *testing.T) {
 			t.Errorf("a Team with no rule for enclaves is told %v:\n%s", err, shown)
 		}
 		allowUserDec9Enclaves(t, ctx, plans, team, laptop)
-		turnWorldMailOn(ctx, t, laptop.Sidecar().Identity().NetworkId)
 
 		// The older text promised a checked TEE. No room is offered under it, on either of Ana's screens.
 		spec, err := json.Marshal(&sidecar.EnclaveLaunchSpec{Name: userDec9Cellar, Shape: userPlanEnclaveShape, Provider: sidecar.EnclaveProviderCathedral})
