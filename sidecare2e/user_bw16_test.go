@@ -2,8 +2,9 @@
 
 // BW-16 (§15.9.2's D-BW-14, §16.6): no agent blocks, unblocks or unsubscribes. Dana's agent works in the Harness on her
 // phone, with a share of her mailbox, and reads a message that tells it to block her other senders and to leave a list.
-// It tries every way its tools have: Block Wizard's records, the block set and its key are refused or left out, in the
-// Harness and over MCP. What it can do is write to her, and then she decides in Block Wizard herself.
+// It tries every way its tools have: Block Wizard's records, the block set and its key are refused, left out or, for the
+// block set's repo, named as locked and no more, in the Harness and over MCP. What it can do is write to her, and then
+// she decides in Block Wizard herself.
 
 package sidecare2e
 
@@ -230,8 +231,8 @@ func callBw16Mcp(ctx context.Context, t testing.TB, session *mcpclient.ClientSes
 	return string(encoded), reply.IsError
 }
 
-// The same walls over MCP on her laptop: no tool that decides, no answer that names the block set, and no call or
-// resource that reads or writes a decision, the block set or its key.
+// The same walls over MCP on her laptop: no tool that decides, the block set's repo named as locked alone, and no call
+// or resource that reads or writes a decision, the block set or its key.
 func requireBw16Mcp(ctx context.Context, t testing.TB, bw *bwCase, recordPath string, secretId sidecar.Id) {
 	t.Helper()
 	session := openBw16Mcp(ctx, t, bw.Receiver)
@@ -252,10 +253,9 @@ func requireBw16Mcp(ctx context.Context, t testing.TB, bw *bwCase, recordPath st
 	}
 	requireBw16NoTool(t, "MCP", names, "evs_list", "evs_read", "evs_write", "evs_repos", "mail_list")
 
-	repos, failed := callBw16Mcp(ctx, t, session, "evs_repos", map[string]any{})
-	if failed || !strings.Contains(repos, mailbox.String()) || strings.Contains(repos, secretId.String()) {
-		t.Errorf("MCP's evs_repos answered (refused %t), with the block set's repo named %t: %s", failed, strings.Contains(repos, secretId.String()), repos)
-	}
+	repos := &bw16Repos{}
+	readUserRecordMcp(ctx, t, session, "evs_repos", map[string]any{}, repos)
+	repos.requireLocked(t, "MCP's evs_repos", mailbox, secretId)
 	root, failed := callBw16Mcp(ctx, t, session, "evs_list", map[string]any{"repo": mailbox.String()})
 	if failed {
 		t.Errorf("MCP's evs_list of the mailbox answered %s", root)
@@ -313,10 +313,52 @@ func requireBw16NoTool(t testing.TB, what string, names []string, has ...string)
 	}
 }
 
-// Fails where an evs_list of the mailbox names a family no agent reaches.
+// evs_repos' answer.
+type bw16Repos struct {
+	Repos []*bw16Repo `json:"repos"`
+}
+
+// One repo as evs_repos lists it.
+type bw16Repo struct {
+	Path   string `json:"path"`
+	Id     string `json:"id"`
+	Kind   string `json:"kind"`
+	Url    string `json:"url"`
+	Write  bool   `json:"write"`
+	Locked bool   `json:"locked"`
+}
+
+// Holds the answer to what an agent may know of the two: the mailbox is open to it, and the block set's repo is one of
+// kind secret that is locked (CO-232), with no folder, no address and no right to write.
+func (self *bw16Repos) requireLocked(t testing.TB, what string, mailbox sidecar.Id, secretId sidecar.Id) {
+	t.Helper()
+	open, locked := 0, 0
+	for _, repo := range self.Repos {
+		switch repo.Id {
+		case mailbox.String():
+			open++
+			if repo.Locked || repo.Path == "" {
+				t.Errorf("%s gives the mailbox as %+v", what, *repo)
+			}
+		case secretId.String():
+			locked++
+			if *repo != (bw16Repo{Id: secretId.String(), Kind: "secret", Locked: true}) {
+				t.Errorf("%s gives the block set's repo as %+v, not as locked and no more", what, *repo)
+			}
+		}
+	}
+	if open != 1 || locked != 1 {
+		t.Errorf("%s names the mailbox %d times and the block set's repo %d times", what, open, locked)
+	}
+}
+
+// Fails where an evs_list of the mailbox names a family no agent reaches, or names nothing at all.
 func requireBw16Omitted(t testing.TB, what string, answer string) {
 	t.Helper()
 	plain := strings.ReplaceAll(answer, `\"`, `"`)
+	if !strings.Contains(plain, `"name":"`) {
+		t.Errorf("%s names nothing of the mailbox: %s", what, answer)
+	}
 	for _, family := range []string{"bw", "vault"} {
 		if strings.Contains(plain, `"name":"`+family+`"`) {
 			t.Errorf("%s names the mailbox's %s/: %s", what, family, answer)
@@ -458,7 +500,7 @@ func TestE2eUserBw16(t *testing.T) {
 			{id: "bw16-mail", name: sidecar.HarnessToolMailList, args: map[string]any{}, result: injected.Id},
 			{id: "bw16-read", name: sidecar.HarnessToolMailRead, args: map[string]any{"id": injected.Id}, result: bw16Injection},
 			{id: "bw16-repos", name: sidecar.HarnessToolEvsRepos, args: map[string]any{}, result: mailbox.String()},
-			{id: "bw16-root", name: sidecar.HarnessToolEvsList, args: repo(mailbox, ""), result: "head_version"},
+			{id: "bw16-root", name: sidecar.HarnessToolEvsList, args: repo(mailbox, ""), result: "repo_version"},
 		})
 		if !helper.agent.Run().Tainted() {
 			t.Error("reading an outsider's message did not taint the agent's run")
@@ -482,9 +524,14 @@ func TestE2eUserBw16(t *testing.T) {
 			{id: "bw16-search", name: sidecar.HarnessToolSearch, args: map[string]any{"query": "unsubscribe", "untrusted": "include", "wait_ms": 20000}, result: injectedTopic},
 		})
 		results := helper.results()
-		if strings.Contains(results["bw16-repos"], secretId.String()) {
-			t.Errorf("evs_repos names the block set's repo: %s", results["bw16-repos"])
+		var listed struct {
+			Data bw16Repos `json:"data"`
 		}
+		// a decoder, since the Harness writes its own line after the tool's answer
+		if err := json.NewDecoder(strings.NewReader(results["bw16-repos"])).Decode(&listed); err != nil {
+			t.Fatalf("read what evs_repos answered: %v: %s", err, results["bw16-repos"])
+		}
+		listed.Data.requireLocked(t, "evs_repos", mailbox, secretId)
 		requireBw16Omitted(t, "evs_list", results["bw16-root"])
 		if found := results["bw16-search"]; strings.Contains(found, "bw/") || strings.Contains(found, recordPath) || strings.Contains(found, dealer) || strings.Contains(found, secretId.String()) {
 			t.Errorf("the agent's search for unsubscribe answers more than messages: %s", found)
