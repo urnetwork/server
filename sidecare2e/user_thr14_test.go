@@ -268,17 +268,20 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	harness := newUserRecordHarness(ctx, t, self.desk.terminal.executable, self.till.dir, git, self.desk.laptop)
 	harness.install(ctx, t)
 	attached := openThrFolderSession(ctx, t, harness, session, self.till.dir)
-	printed := attached.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})
-	answer := struct {
-		Output struct {
-			Event   string `json:"hookEventName"`
-			Context string `json:"additionalContext"`
-		} `json:"hookSpecificOutput"`
-	}{}
-	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event {
-		t.Fatalf("the %s hook printed %q: %v", event, printed, err)
+	starts := func(session *thrFolderSession) string {
+		printed := session.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})
+		answer := struct {
+			Output struct {
+				Event   string `json:"hookEventName"`
+				Context string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}{}
+		if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event {
+			t.Fatalf("the %s hook printed %q: %v", event, printed, err)
+		}
+		return answer.Output.Context
 	}
-	self.checkContext(t, "the attached session", answer.Output.Context)
+	self.checkContext(t, "the attached session", starts(attached))
 	if run := harness.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Errorf("the attached session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
 	}
@@ -286,12 +289,13 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	self.check(t, "after the attached session's start")
 
 	// with TEE only on, a session whose model calls pass no gateway of ur's starts with none of it, as threads_list
-	// answers it nothing (DESIGN-COMPUTE 47.6), and its hook still brings the run in
+	// answers it nothing (DESIGN-COMPUTE 47.6), and its hook still brings the run in. What it does start with is the text
+	// on ur, which is the release's own (60.7a)
 	self.desk.terminal.setModels(t, ctx, "--tee-only=on")
 	const held = "thr-14-tee-only"
 	refused := openThrFolderSession(ctx, t, harness, held, self.till.dir)
-	if printed := refused.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"}); printed != "" {
-		t.Errorf("under TEE only the %s hook of a session on the person's own plan printed %q", event, printed)
+	if given := starts(refused); given != sidecar.SkillStandingText() {
+		t.Errorf("under TEE only a session on the person's own plan starts with\n%s", given)
 	}
 	harness.run(ctx, t, held)
 	refused.close(t)
