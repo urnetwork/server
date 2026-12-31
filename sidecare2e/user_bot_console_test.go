@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// BOT-13: the console a bare `ur` opens. Sam, a Member of acme, types into the real ur in a pseudo-terminal, one key at
+// BOT-13: the console `ur harness` opens. Sam, a Member of acme, types into the real ur in a pseudo-terminal, one key at
 // a time, at his desk (user_par_team_test.go) with an agent on a scripted model. He wrote three prompts on his phone
 // before, in its own Harness, and Ben, an Admin, wrote one on his device. PAR-12's window reads the screen
 // (user_par_console_test.go), and each key is known to have been taken by what the screen shows next.
@@ -49,7 +49,11 @@ const (
 	userBot13Tablet = "sam-tablet"
 )
 
-var userBot13Topics = []string{"Mentor", "Focus on delivery", "Mix and match models", "Coordinate across harnesses", "Private tools, built in"}
+// The welcome's rows from top to bottom, each as its row begins: what ur does for an agent, then how to work with it (CO-257).
+var userBot13Welcome = []string{userBot13Guide,
+	"  Mentor ", "  Focus on delivery ", "  Mix and match models ", "  Coordinate across harnesses ", "  Private tools, built in ",
+	"Say what you want done, and your agent picks the tools",
+	"  Just ask ", "  Your yes comes first ", "  Your files ", "  Your own commands ", "  Tools and help "}
 
 // Sam's side of the case.
 type userBot13Sam struct {
@@ -57,7 +61,7 @@ type userBot13Sam struct {
 	// what he wrote on his phone, the oldest first
 	earlier []string
 	events  *userPar12Events
-	// the session a bare ur opened, and its window
+	// the session ur harness opened, and its window
 	agent   *userParAgent
 	console *userPar12Console
 	// what he sent from the laptop, and what he typed there and did not send
@@ -145,11 +149,11 @@ func (self *userBot13Sam) serve(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Types ur, and answers the screen once its prompt reads as prompt names.
+// Types ur harness, and answers the screen once its prompt reads as prompt names.
 func (self *userBot13Sam) open(ctx context.Context, t testing.TB, prompt string) *userPar12Screen {
 	t.Helper()
 	cli := self.desk.laptop.cli
-	self.console = startUserPar12Console(t, cli.command(ctx, cli.executable), "ur")
+	self.console = startUserPar12Console(t, cli.command(ctx, cli.executable, "harness"), "ur harness")
 	return self.console.await(ctx, t, "Sam's session", func(screen *userPar12Screen) bool {
 		return screen.prompt() == "> "+prompt && screen.holds("[Session]")
 	})
@@ -213,7 +217,7 @@ func userBot13Row(screen *userPar12Screen, text string) int {
 	return last
 }
 
-// Step 1. A bare ur opens on Sam's session with the welcome over the prompt and the pills under it, and his prompts from
+// Step 1. ur harness opens on Sam's session with the welcome over the prompt and the pills under it, and his prompts from
 // the phone are there to walk and to search.
 func (self *userBot13Sam) testHistory(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -221,11 +225,11 @@ func (self *userBot13Sam) testHistory(ctx context.Context, t testing.TB) {
 	laptop := self.desk.laptop
 	laptop.harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	screen := self.open(ctx, t, "")
-	above := userBot13Row(screen, userBot13Guide)
-	for _, topic := range userBot13Topics {
-		row := userBot13Row(screen, "  "+topic+" ")
-		if above == 0 || row <= above || screen.cursor <= row {
-			t.Fatalf("the welcome does not show %q in its place over the prompt\n%s", topic, screen)
+	above := 0
+	for _, text := range userBot13Welcome {
+		row := userBot13Row(screen, text)
+		if row <= above || screen.cursor <= row {
+			t.Fatalf("the welcome does not show %q in its place over the prompt\n%s", text, screen)
 		}
 		above = row
 	}
@@ -236,7 +240,7 @@ func (self *userBot13Sam) testHistory(ctx context.Context, t testing.TB) {
 	}
 	agents := laptop.harness.Agents()
 	if len(agents) != 1 || agents[0].Running() || !screen.holds(agents[0].Name()) {
-		t.Fatalf("ur opened %d sessions\n%s", len(agents), screen)
+		t.Fatalf("ur harness opened %d sessions\n%s", len(agents), screen)
 	}
 	self.agent = &userParAgent{HarnessAgent: agents[0], machine: laptop, id: agents[0].Id().String(), model: userParDeskModelName(userBot13Model)}
 	self.console.agent = agents[0].Name()
@@ -412,7 +416,7 @@ func (self *userBot13Sam) testQuestion(ctx context.Context, t testing.TB) {
 	console.enter(ctx, t, "/guide")
 	console.await(ctx, t, "the welcome again", func(screen *userPar12Screen) bool {
 		above := userBot13Row(screen, booked)
-		for _, text := range append([]string{userBot13Guide}, userBot13Topics...) {
+		for _, text := range userBot13Welcome {
 			row := userBot13Row(screen, text)
 			if row <= above {
 				return false
@@ -597,11 +601,12 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	console.leave(ctx, t)
 }
 
-// Also. The same ur on a pipe speaks MCP, with --plain it writes lines, and --help says how it is used.
+// Also. ur alone prints its help, in a terminal and without one, ur mcp on a pipe speaks MCP, and ur harness --plain writes
+// lines (CO-257).
 func (self *userBot13Sam) testOtherWays(ctx context.Context, t testing.TB) {
 	t.Helper()
 	cli := self.desk.laptop.cli
-	piped := cli.command(ctx, cli.executable)
+	piped := cli.command(ctx, cli.executable, "mcp")
 	requests, err := piped.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -611,13 +616,13 @@ func (self *userBot13Sam) testOtherWays(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	if err := piped.Start(); err != nil {
-		t.Fatalf("run ur on a pipe: %v", err)
+		t.Fatalf("run ur mcp on a pipe: %v", err)
 	}
 	initialize := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "pipe", "version": "1"},
 	}}
 	if _, err := requests.Write(append(userProgramJson(t, initialize), '\n')); err != nil {
-		t.Fatalf("write to ur on a pipe: %v", err)
+		t.Fatalf("write to ur mcp on a pipe: %v", err)
 	}
 	line, readErr := bufio.NewReader(replies).ReadBytes('\n')
 	requests.Close()
@@ -631,21 +636,32 @@ func (self *userBot13Sam) testOtherWays(ctx context.Context, t testing.TB) {
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(line, &reply); err != nil || reply.Result.ServerInfo.Name != "ur" {
-		t.Fatalf("ur on a pipe answered %q: %v, %v", line, readErr, err)
+		t.Fatalf("ur mcp on a pipe answered %q: %v, %v", line, readErr, err)
 	}
 
 	self.desk.laptop.harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	plain := startUserPar12Console(t, cli.command(ctx, cli.executable, "--plain"), "ur --plain")
+	plain := startUserPar12Console(t, cli.command(ctx, cli.executable, "harness", "--plain"), "ur harness --plain")
 	plain.awaitFrame(ctx, t, "the line renderer's first line", func(*userPar12Screen) bool {
 		return strings.Contains(plain.painted(), "Type to prompt; /help lists the commands.")
 	})
 	plain.leave(ctx, t)
 	if output := plain.painted(); strings.Contains(output, userPar12Clear) || strings.Contains(output, "[Session]") {
-		t.Fatalf("ur --plain took over the screen: %q", output)
+		t.Fatalf("ur harness --plain took over the screen: %q", output)
 	}
 	help, err := cli.command(ctx, cli.executable, "--help").CombinedOutput()
-	if err != nil || !strings.Contains(string(help), "Usage: ur") {
+	if err != nil || !strings.Contains(string(help), "\nUsage:\n  ur [--instance=<name>] <command> [<argument>...]\n") || !strings.Contains(string(help), "\n  harness ") {
 		t.Fatalf("ur --help answered %v and %q", err, help)
+	}
+	sessions := len(self.desk.laptop.harness.Agents())
+	if alone, err := cli.command(ctx, cli.executable).CombinedOutput(); err != nil || string(alone) != string(help) {
+		t.Fatalf("ur alone with no terminal answered %v and %q, not its help", err, alone)
+	}
+	// nobody leaves it: it prints the page and ends
+	if alone := cli.converse(ctx, nil); alone.err != nil || alone.output != string(help) {
+		t.Fatalf("ur alone in a terminal answered %v and %q, not its help", alone.err, alone.output)
+	}
+	if opened := len(self.desk.laptop.harness.Agents()); opened != sessions {
+		t.Fatalf("ur alone left %d sessions open, and %d were", opened, sessions)
 	}
 }
 

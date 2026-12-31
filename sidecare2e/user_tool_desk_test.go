@@ -225,7 +225,7 @@ func openUserToolDeskIn(ctx context.Context, t testing.TB, world *World, device 
 		// over the daemon's own networks, as ur daemon registers them: without them no caller passes for the person
 		self.daemon.HarnessMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonComputeDisclosureMethods(nil),
-		// ur threads and a bare ur count what waits for the person's yes, and say so where they can't
+		// ur threads and the console of ur harness count what waits for the person's yes, and say so where they can't
 		sidecar.DaemonApprovalsAppMethods(),
 		methods,
 	) {

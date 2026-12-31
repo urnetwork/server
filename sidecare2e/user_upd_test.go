@@ -627,10 +627,10 @@ func TestE2eUserUpd4(t *testing.T) {
 	})
 }
 
-// Opens bare ur, the full-screen console, waits until its hint line shows words, and leaves. Answers what it showed.
+// Opens ur harness, the full-screen console, waits until its hint line shows words, and leaves. Answers what it showed.
 func updConsole(ctx context.Context, t testing.TB, on *userOffComputer, words string) string {
 	t.Helper()
-	terminal := on.Open(ctx, t, "ur")
+	terminal := on.Open(ctx, t, "ur", "harness")
 	shown := func() string { return userOffTerminalCode.ReplaceAllString(terminal.Screen(), "") }
 	waitCtx, cancel := userOffStep(ctx)
 	defer cancel()

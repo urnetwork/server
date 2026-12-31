@@ -216,7 +216,7 @@ func (self *thrWorkRepo) branchAt(t testing.TB, at time.Time, branch string, fil
 	return tip
 }
 
-// What a bare ur at the laptop's terminal calls beside the Harness, and the model it picks for chats.
+// What ur harness at the laptop's terminal calls beside the Harness, and the model it picks for chats.
 func (self *dueDesk) thrFolderServe(ctx context.Context, t testing.TB, model string) {
 	t.Helper()
 	methods := slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userReviewApprovalMethods(self.laptop.Sidecar()),
@@ -237,12 +237,12 @@ func (self *dueDesk) thrFolderServe(ctx context.Context, t testing.TB, model str
 	}
 }
 
-// Types ur in folder and waits for its empty prompt.
+// Types ur harness in folder and waits for its empty prompt.
 func (self *dueDesk) thrFolderConsole(ctx context.Context, t testing.TB, folder string) *userPar12Console {
 	t.Helper()
-	command := self.terminal.command(ctx, self.terminal.executable)
+	command := self.terminal.command(ctx, self.terminal.executable, "harness")
 	command.Dir = folder
-	console := startUserPar12Console(t, command, "ur")
+	console := startUserPar12Console(t, command, "ur harness")
 	console.await(ctx, t, "a new session", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Session]") })
 	return console
 }
