@@ -18,6 +18,7 @@ func TestCloseInventoryHttpFrameLostReplyRetainsExactPair(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newCloseReportControlFixture(t)
+		keepControlCloseOriginals(t, f.ctx)
 		report := signedCloseControlReport(t, f, [32]byte{3})
 		original, err := protocol.DecodeOriginalCloseReport(report.OriginalReport)
 		if err != nil {
