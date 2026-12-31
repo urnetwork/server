@@ -195,7 +195,8 @@ func (self *thr8Places) countAndColor(ctx context.Context, t testing.TB) {
 	}
 
 	badge := thr8Badge(2, 3)
-	if screen := self.console.awaitBadge(ctx, badge, true); screen.holds("Needs you") {
+	// the pill, the work line and the hints all go on after the name; the welcome's row, which says where a yes waits, ends with it
+	if screen := self.console.awaitBadge(ctx, badge, true); screen.holds("Needs you ") {
 		t.Fatalf("Needs you shows with nothing waiting now\n%s", screen)
 	}
 	shown := self.console.openReview(ctx, badge)
