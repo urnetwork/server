@@ -396,7 +396,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		userTool1Settled(ctx, t, world, search, agent, small)
 
 		// The session keeps a stub of each search, on Dana's phone too.
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatalf("publish the session: %v", err)
 		}
 		reader := world.phoneRecord.SessionReader()

@@ -106,7 +106,7 @@ func saveUserCache9Program(ctx context.Context, t testing.TB, running *sidecar.S
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save %s: %v", name, err)
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	return &userCache9Program{id: program.Id, name: name, app: app, cli: cli, harness: harness, unfinished: make(chan error, 8)}

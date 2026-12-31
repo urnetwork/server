@@ -288,7 +288,7 @@ func (self *tmplWorld) file(t testing.TB, request *sidecar.ProgramTemplateReques
 // See approve: on the phone this world opened.
 func (self *tmplWorld) approveOnPhone(ctx context.Context, t testing.TB, approvalId sidecar.Id, words ...string) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	approvals := self.phone.app.GetApprovals()
@@ -305,7 +305,7 @@ func (self *tmplWorld) approveOnPhone(ctx context.Context, t testing.TB, approva
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, shown, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := self.answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.answers); err != nil {
 		t.Fatal(err)
 	}
 	if decision, err := self.writer.Approvals().Decision(ctx, approvalId); err != nil || decision == nil {
@@ -330,7 +330,7 @@ func (self *tmplWorld) finish(ctx context.Context, t testing.TB, filed *sidecar.
 		self.finished = map[sidecar.Id]bool{}
 	}
 	self.finished[delivered[0].entry] = true
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	return result, delivered[0]
@@ -373,7 +373,7 @@ func (self *tmplWorld) version(ctx context.Context, t testing.TB, program sideca
 // Waits out the laptop's push of what was just saved: a program's readers see a version once its stream is pushed.
 func (self *tmplWorld) pushed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatalf("push what the laptop saved: %v", err)
 	}
 }
@@ -449,7 +449,7 @@ func (self *tmplWorld) awaitRuns(ctx context.Context, t testing.TB, repository s
 // The approvals the phone still shows, by id.
 func (self *tmplWorld) waiting(ctx context.Context, t testing.TB) []string {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	items := self.phone.app.GetApprovals().GetPending()

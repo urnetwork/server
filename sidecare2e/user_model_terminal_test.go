@@ -330,7 +330,7 @@ func bindUserModel2Record(t testing.TB, device *sidecart3.T3Device) (*sidecar.Si
 // local request before and after a real EVS outage on the fixture stores.
 func (self *userModel2VaultRead) interrupt(ctx context.Context, t testing.TB, world *World, agent sidecar.HarnessAgent, checkpoint string) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatalf("publish the terminal's sealed run: %v", err)
 	}
 	entry := self.readSignedAnswer(ctx, t, agent)

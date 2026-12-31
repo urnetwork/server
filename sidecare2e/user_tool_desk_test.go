@@ -630,7 +630,7 @@ type userToolAsked struct {
 func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
 	approvalId, runId sidecar.Id) (*sdk.SidecarApprovalItem, *sidecar.StoredApprovalRequest) {
 	self.t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		self.t.Fatalf("publish the desk's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)

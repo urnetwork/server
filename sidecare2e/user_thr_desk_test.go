@@ -217,7 +217,7 @@ func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map
 	}
 	kept := rows(thrLeftOf(t, self.desk.app))
 	// nothing runs the desk's record between its writes, as the record's component does in an app
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatalf("send the vault what the laptop wrote last: %v", err)
 	}
 	awaitThrLeft(ctx, t, self.phone.app, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })

@@ -249,7 +249,7 @@ type hstr16Kept struct {
 // Reads on the phone what the record keeps of a run's tools, once the run's last answer is there.
 func readHstr16Kept(ctx context.Context, t testing.TB, world *userToolWorld, room *hstr16Room, agent *hstr16Agent, answer string) *hstr16Kept {
 	t.Helper()
-	if err := room.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, room.record); err != nil {
 		t.Fatal(err)
 	}
 	reader, runId := world.phoneRecord.SessionReader(), agent.Run().Id()

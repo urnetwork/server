@@ -82,7 +82,7 @@ func scheduleUserPay3Hourly(ctx context.Context, t testing.TB, world *userToolWo
 		}
 		return err == nil, err
 	})
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatalf("send the program: %v", err)
 	}
 	sheet, err := core.ProgramSchedules()
@@ -101,7 +101,7 @@ func scheduleUserPay3Hourly(ctx context.Context, t testing.TB, world *userToolWo
 	if err != nil || pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
 		t.Fatalf("ask Dana to approve the schedule: %+v, %v", pending, err)
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatalf("publish the schedule's request: %v", err)
 	}
 	approvals := world.phone.app.GetApprovals()
@@ -109,7 +109,7 @@ func scheduleUserPay3Hourly(ctx context.Context, t testing.TB, world *userToolWo
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := world.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, world.phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := desk.gate.Inbox().Poll(ctx); err != nil {
@@ -120,7 +120,7 @@ func scheduleUserPay3Hourly(ctx context.Context, t testing.TB, world *userToolWo
 		t.Fatalf("file the approved schedule: %+v, %v", filed, err)
 	}
 	self.scheduleId = *filed.ScheduleId
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	return self

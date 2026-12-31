@@ -76,7 +76,7 @@ func userRestoreApproveShell(ctx context.Context, t testing.TB, world *World, la
 		t.Fatalf("request approval of the tainted shell restore: %+v, %v", pending, err)
 	}
 	userRestoreCheckFile(t, repo, shellPath, edited)
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("upload the pending restore approval: %v", err)
 	}
 	approvalId, err := sidecar.ParseId(pending.ApprovalId)
@@ -105,7 +105,7 @@ func userRestoreApproveShell(ctx context.Context, t testing.TB, world *World, la
 	s12SdkResult(ctx, t, "approve the named shell restore", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatalf("upload the decision the phone signed: %v", err)
 	}
 	decision, err := writer.Approvals().Decision(ctx, approvalId)

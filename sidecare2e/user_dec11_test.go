@@ -237,7 +237,7 @@ func requireUserDec11Transition(t testing.TB, ctx context.Context, terminal *use
 			t.Fatalf("an older build's entry %s: %v", older.RequestId, err)
 		}
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	if call := awaitUserDec11Call(t, ctx, phone, vault, userDec11OldPlan); call.Exit != "" || call.Route != sidecar.RecordModelCallRoutePlan {
@@ -283,7 +283,7 @@ func requireUserDec11Hook(t testing.TB, ctx context.Context, executable string, 
 	codex.hook(ctx, t, harness, sessionId, "SessionEnd", map[string]any{"reason": "exit"})
 	record, err := laptop.Sidecar().Record()
 	if err == nil {
-		err = record.Flush(ctx)
+		err = flushCaseRecord(ctx, record)
 	}
 	if err != nil {
 		t.Fatal(err)

@@ -110,7 +110,7 @@ func TestE2eUserAttach12(t *testing.T) {
 		// the setup's own letter and the shop's
 		world.mail.requireUnread(ctx, t, 2)
 
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()
@@ -218,7 +218,7 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 			}
 		}
 
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()

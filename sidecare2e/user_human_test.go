@@ -804,7 +804,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatal("a stand-in outside ur asked for Sam's presence")
 		}
 
-		if err := sam.reader.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, sam.reader); err != nil {
 			t.Fatalf("publish the session's record: %v", err)
 		}
 		reader := sam.record.Reader()

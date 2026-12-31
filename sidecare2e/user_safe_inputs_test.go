@@ -53,7 +53,7 @@ func (self *safeDesk) openMailbox(ctx context.Context, t testing.TB) {
 // her vault holds.
 func (self *safeDesk) approveAddress(ctx context.Context, t testing.TB, gate *sidecar.ApprovalGate, approvalId sidecar.Id) {
 	t.Helper()
-	if err := self.spareRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.spareRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {

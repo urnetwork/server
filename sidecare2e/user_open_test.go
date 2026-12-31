@@ -1333,7 +1333,7 @@ func TestE2eUserOpen6(t *testing.T) {
 		version, text = version+1, rooms
 		notes.saved(open6Path, open6Tablet, text)
 		tablet.leave(ctx, t)
-		if err := thirdRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, thirdRecord); err != nil {
 			t.Fatal(err)
 		}
 		notes.want(ctx, t, "after the tablet's save", open6Path, version, text)

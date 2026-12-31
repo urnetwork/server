@@ -199,7 +199,7 @@ func tmplRecordOf(closing *caseClose, name string, vault sidecar.Id, names map[s
 	readers ...*sidecar.SidecarRecord) {
 	record := closing.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
 		for _, reader := range readers {
-			if err := reader.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, reader); err != nil {
 				return nil, err
 			}
 		}

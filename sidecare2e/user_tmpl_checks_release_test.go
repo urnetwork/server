@@ -125,7 +125,7 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 			if err := world.laptop.app.Programs().TemplateFinding(tmplChecksRequest(t, &sidecar.ProgramTemplateCheckRequest{ProgramId: result.Program, EntryId: view.EntryId, Rule: row.Health.Rule, FindingId: &row.Findings[0].Id})); err != nil {
 				t.Fatal(err)
 			}
-			if err := world.writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, world.writer); err != nil {
 				t.Fatal(err)
 			}
 		}

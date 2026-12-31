@@ -247,7 +247,7 @@ func (self *due27Cloud) approve(ctx context.Context, t testing.TB) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if err := self.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.record); err != nil {
 			t.Fatal(err)
 		}
 		pending := approvals.GetPending()
@@ -264,7 +264,7 @@ func (self *due27Cloud) approve(ctx context.Context, t testing.TB) {
 			s12SdkResult(ctx, t, "approve build1 on the phone", func(callback sdk.SidecarResultCallback) {
 				userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 			})
-			if err := self.phoneRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, self.phoneRecord); err != nil {
 				t.Fatal(err)
 			}
 			if err := self.gate.Inbox().Poll(ctx); err != nil {

@@ -75,7 +75,7 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 			if err := deskRecord.Ingester().Ingest(ctx, vaultId); err != nil {
 				return false, err
 			}
-			if err := deskRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, deskRecord); err != nil {
 				return false, err
 			}
 			view, err := deskRecord.SessionReader().Open(ctx, vaultId, runId)

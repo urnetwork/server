@@ -112,7 +112,7 @@ func TestE2eImp3Share(t *testing.T) {
 		if err != nil {
 			t.Fatalf("store Dana's import: %v", err)
 		}
-		if err := shares.desk.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 			t.Fatal(err)
 		}
 

@@ -2601,7 +2601,7 @@ func TestE2eUserDue16(t *testing.T) {
 func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader *sidecar.SidecarRecord, host *dueHostDevice,
 	agent sidecar.HarnessAgent, calls []*computetest.ScriptedCall, words ...string) {
 	t.Helper()
-	if err := host.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, host.record); err != nil {
 		t.Fatal(err)
 	}
 	view, rebuilt := userBot4Rebuild(ctx, t, reader, self.vaultId, agent.Run().Id(), host.id(), computetest.ScriptedModelDefaultName, len(calls))

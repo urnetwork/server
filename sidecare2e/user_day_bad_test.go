@@ -302,7 +302,7 @@ func TestE2eUserDay4(t *testing.T) {
 		}
 		room.read(ctx, t, "after the outage", baseline)
 		quotaCommits := teamQuota.recover(ctx)
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("flush the note recorded during the outage: %v", err)
 		}
 		provider.recover(ctx)

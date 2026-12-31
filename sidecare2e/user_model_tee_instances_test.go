@@ -486,7 +486,7 @@ func (self *userModel4Person) checkListing(ctx context.Context, offered ...strin
 func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty map[string]string) {
 	t := self.world.t
 	t.Helper()
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.reader.Sync(ctx, self.caller.vaultId); err != nil {

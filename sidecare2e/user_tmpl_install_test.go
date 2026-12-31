@@ -488,7 +488,7 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 			t.Fatalf("the mended change does not merge: %v", err)
 		}
 
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		checkTmplInstallRecord(ctx, t, world, installed, preview)

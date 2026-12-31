@@ -93,7 +93,7 @@ func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model st
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	sheet, err := core.ProgramSchedules()
@@ -120,7 +120,7 @@ func (self *dueNight) schedule(ctx context.Context, t testing.TB, name, model st
 	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !self.stack.clock.Now().Before(at) {
 		t.Fatalf("the schedule of %s was not filed before %s: %v", name, at, err)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	return program, *filed.ScheduleId, at, preview.Approval.Agents[0].Reviewer.Model

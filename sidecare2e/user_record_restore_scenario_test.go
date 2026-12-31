@@ -230,7 +230,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 			userRestoreCheckFile(t, repo, path, editedContents[path])
 		}
 
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("file the observed edits before going offline: %v", err)
 		}
 		// The phone's sealed history has the agent's edit as redacted, and the hash of those bytes alone: a hash of the
@@ -410,7 +410,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		if evs.RunCount() != evsRuns+1 || gkm.RunCount() != gkmRuns+1 {
 			t.Fatal("both storage services must return on the same stores after the cut")
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the one signed restore recorded during the cut: %v", err)
 		}
 		t.Log("the local restore used the pre-run working bytes while EVS and GKM were down, preserving Dana's changes")
@@ -476,7 +476,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		}
 		checkHostedRestore("after-tainted-replay", taintedPreview.PreviewId)
 
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the approved restore receipts: %v", err)
 		}
 		if err := reader.Sync(ctx, vaultId); err != nil {
@@ -643,7 +643,7 @@ func (stock *userRec3StockRun) checkRestore(ctx context.Context, t testing.TB, w
 	if stock == nil || stock.checkpoint != checkpoint {
 		return
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("publish the restore selected for the additional outage: %v", err)
 	}
 	if err := reader.Sync(ctx, vaultId); err != nil {
@@ -771,7 +771,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 		t.Fatalf("repeat the pending request without creating another approval: %v", err)
 	}
 	checkPendingFiles()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("publish the signed restore request: %v", err)
 	}
 	approvals := phone.GetApprovals()
@@ -814,7 +814,7 @@ func approveUserRec3Restore(ctx context.Context, t testing.TB, gate *sidecar.App
 	s12SdkResult(ctx, t, "approve the exact restore on Dana's phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, shown, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatalf("publish the decision from the phone's own signer: %v", err)
 	}
 	decision, err := writer.Approvals().Decision(ctx, approvalId)

@@ -113,7 +113,7 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 		t.Fatalf("accept what Claude Code reads on the phone: %v", err)
 	}
 	awaitPassiveVaultT3(t, ctx, "the acceptance on the laptop", func(ctx context.Context) (bool, error) {
-		if err := desk.phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.phoneRecord); err != nil {
 			return false, err
 		}
 		list, err := laptop.ComputeDisclosures(ctx, "en")
@@ -531,7 +531,7 @@ func thrFinishAsked(t testing.TB, app *sdk.Sidecar, choice *sidecar.ThreadChoice
 
 // The approvals of a Finish that wait on Dana's phone, by the signed record.
 func (self *thrDesk) finishRequests(ctx context.Context) ([]*sidecar.StoredApprovalRequest, error) {
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		return nil, err
 	}
 	pending, err := self.phoneRecord.Approvals().Pending(ctx)

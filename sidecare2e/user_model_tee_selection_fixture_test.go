@@ -295,7 +295,7 @@ func checkUserModel4EvidenceTrace(t testing.TB, path *userModelTeePath, invocati
 // The peer opens only live signed model calls after the writer flushes.
 func (self *userModel4SelectionFixture) readCalls(t testing.TB, ctx context.Context) []*sidecar.RecordReadEntry {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.reader.Sync(ctx, self.vaultId); err != nil {

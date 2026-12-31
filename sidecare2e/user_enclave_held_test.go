@@ -247,7 +247,7 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB, releasi
 		default:
 		}
 		// the desk of this world sends its record when it is told to, as ur's daemon does by itself
-		if err := self.desk.record.Flush(step); err != nil {
+		if err := flushCaseRecord(step, self.desk.record); err != nil {
 			return false, err
 		}
 		waiting, err := approver.Pending(step)
@@ -265,7 +265,7 @@ func (self *userEncWorld) endedAtDesk(ctx context.Context, t testing.TB, releasi
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if err := self.desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 			t.Fatalf("send the desk's record: %v", err)
 		}
 		select {

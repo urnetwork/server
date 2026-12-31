@@ -424,7 +424,7 @@ func thr12DropCall(ctx context.Context, t testing.TB, desk *dueDesk) {
 		return event.Type == sidecar.HarnessEventCallParked && event.Agent == run.id
 	}).ParkedCall()
 	desk.idle(ctx, t, run.agent)
-	if err := desk.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	approvals := desk.phone.GetApprovals()
@@ -444,7 +444,7 @@ func thr12DropCall(ctx context.Context, t testing.TB, desk *dueDesk) {
 		t.Errorf("the dropped call ended as %+v", settled)
 	}
 	awaitPassiveVaultT3(t, ctx, "the canceled request to leave the phone", func(ctx context.Context) (bool, error) {
-		if err := desk.laptopRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.laptopRecord); err != nil {
 			return false, err
 		}
 		items := approvals.GetPending()
@@ -541,7 +541,7 @@ func (self *thr12Home) expire(ctx context.Context, t testing.TB) {
 	if _, sheet, err := thrWorkSheet(desk.app, id, sidecar.ThreadRestore); err == nil {
 		t.Errorf("a worktree dropped 31 days ago can still be restored: %+v", sheet)
 	}
-	if err := desk.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	store, err := sidecar.NewThreadStore(desk.phoneRecord, sidecar.DefaultThreadSettings(), desk.clock)

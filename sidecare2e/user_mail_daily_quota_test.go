@@ -201,11 +201,11 @@ func runUserMailDailyQuotaWith(t *testing.T, closing *caseClose, upgrade func(ct
 				pending.ApprovalId == nil || pending.SendId != nil || pending.SentCopy {
 				t.Fatalf("%q did not wait for a signed decision: %+v, %v", subject, pending, err)
 			}
-			if err := writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, writer); err != nil {
 				t.Fatal(err)
 			}
 			approveUserMailDraft(ctx, t, phone.Sidecar(), owner.Sidecar().Identity().SidecarId, *pending.ApprovalId, draft, settings.Mail)
-			if err := phoneRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := writer.Approvals().Decision(ctx, *pending.ApprovalId); err != nil {

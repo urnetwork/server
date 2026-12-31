@@ -446,7 +446,7 @@ func TestE2eUserDec7(t *testing.T) {
 			t.Fatalf("the record was erased with the conversation still open: %s", raw)
 		}
 		for _, record := range []*sidecar.SidecarRecord{cleo.writer, cleo.phoneRecord} {
-			if err := record.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, record); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -471,7 +471,7 @@ func TestE2eUserDec7(t *testing.T) {
 			if err := anaRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
 				t.Fatalf("read the member's deposits: %v", err)
 			}
-			if err := anaRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, anaRecord); err != nil {
 				t.Fatal(err)
 			}
 			return userDec7Record(ctx, t, anaRecord, teamRecordId)

@@ -675,7 +675,7 @@ func (self *userFlSupporter) ask(t testing.TB, ctx context.Context, text string,
 		t.Fatalf("the floor did not ask for %q: %+v", text, pending)
 	}
 	ask.ref, ask.id = pending.ClientRef, *pending.ApprovalId
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if self.asked[ask.id] {
@@ -721,7 +721,7 @@ func (self *userFlSupporter) decide(t testing.TB, ctx context.Context, ask *user
 // message it let go; a message nobody let go left no entry there.
 func (self *userFlSupporter) requireRecorded(t testing.TB, ctx context.Context, went, stayed []*userFlSupportAsk) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	reader := self.phoneRecord.Reader()

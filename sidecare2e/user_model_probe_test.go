@@ -233,7 +233,7 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, source); err != nil {
 		t.Fatal(err)
 	}
 	reader, writer := source.Reader(), device.Sidecar().Identity().SidecarId

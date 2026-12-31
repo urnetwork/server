@@ -330,7 +330,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 		settle := func(parked *sidecar.HarnessParkedCall, from int) []uint32 {
 			t.Helper()
 			for _, record := range []*sidecar.SidecarRecord{laptop.record, world.phoneRecord} {
-				if err := record.Flush(ctx); err != nil {
+				if err := flushCaseRecord(ctx, record); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -361,7 +361,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 		if screen, err := terminal.wait(); err != nil || !strings.Contains(screen, parked.ApprovalId.String()+": approve") {
 			t.Fatalf("ur approve --events: %v\n%s", err, screen)
 		}
-		if err := laptop.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, laptop.record); err != nil {
 			t.Fatal(err)
 		}
 		if err := await(decide(item, 1)); err == nil {

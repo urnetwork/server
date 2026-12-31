@@ -414,7 +414,7 @@ func (self *thr16Enclave) wantSettled(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("land the enclave's record: %v", err)
 	}
 	thr16Entries(ctx, t, self.world.phoneRecord, self.world.vaultId, self.agent.Run().Id(), self.secret)

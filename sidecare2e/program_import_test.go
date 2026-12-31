@@ -92,7 +92,7 @@ func TestProgramExportedRunOpensInPi(t *testing.T) {
 			t.Fatal("the person's own program started tainted")
 		}
 		world.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		path, review := world.export(ctx, t, program.Id, true)
@@ -227,7 +227,7 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		if imported.ProgramId == original.Id || imported.Trusted || imported.Kind != sidecar.ProgramKindImported || imported.Source != sheet.Sha256 {
 			t.Fatalf("the import is %+v", imported)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 
@@ -276,7 +276,7 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		if err != nil || !trusted.Trusted || !trusted.Changed {
 			t.Fatalf("trust the import: %+v, %v", trusted, err)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		world.turns(t, send("trusted", "Doors, trusted"), reviewed(),

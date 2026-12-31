@@ -255,7 +255,7 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		checkUserTool4SignIns(t, services, refused)
 		// Dana's phone reads the desk's signed session, which holds the calls and
 		// none of the credentials that carried them.
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()

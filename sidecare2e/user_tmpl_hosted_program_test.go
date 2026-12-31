@@ -317,7 +317,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
 			userDecideShown(world.phone.app.GetApprovals(), shown, sdk.SidecarDecisionDeny, callback)
 		})
-		if err := world.answers.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.answers); err != nil {
 			t.Fatal(err)
 		}
 		denied()

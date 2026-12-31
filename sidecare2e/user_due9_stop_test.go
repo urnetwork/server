@@ -271,7 +271,7 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 func (self *due6Desk) leftThread(ctx context.Context, t testing.TB, items []string) {
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, "the later list on the phone", func(context.Context) (bool, error) {
-		if err := self.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.record); err != nil {
 			return false, err
 		}
 		list, err := self.phone.phone.app.Threads().List()

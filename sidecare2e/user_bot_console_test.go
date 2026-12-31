@@ -515,7 +515,7 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	// Sends what the laptop signed, as its daemon's record loop does, which the desk doesn't run.
 	send := func() {
 		t.Helper()
-		if err := desk.laptop.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.laptop.writer); err != nil {
 			t.Fatalf("send the laptop's record: %v", err)
 		}
 	}

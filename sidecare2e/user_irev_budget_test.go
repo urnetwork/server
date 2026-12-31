@@ -192,7 +192,7 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 		}
 		records = append(records, record)
 	}
-	if err := records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, records[0]); err != nil {
 		t.Fatal(err)
 	}
 	filed()
@@ -225,7 +225,7 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny, RequestSha256: item.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("refuse the raise: %v", err)
 	}
-	if err := records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, records[1]); err != nil {
 		t.Fatal(err)
 	}
 	refused()

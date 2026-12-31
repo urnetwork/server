@@ -569,7 +569,7 @@ func (self *dueDesk) card(t testing.TB, id string) sidecar.HarnessRunCard {
 // laptop has published them.
 func (self *dueDesk) recordedDeadlines(ctx context.Context, t testing.TB, run sidecar.Id) []sidecar.HarnessDeadline {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatalf("publish the laptop's record: %v", err)
 	}
 	return dueRecordedDeadlines(ctx, t, self.laptopRecord, run)

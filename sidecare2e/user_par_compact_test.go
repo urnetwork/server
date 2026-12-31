@@ -120,7 +120,7 @@ func (self *parLongTask) signed(ctx context.Context, t testing.TB, stack *parSta
 
 // The run as its signed record has it.
 func (self *parLongTask) openSigned(ctx context.Context, stack *parStack) (*sidecar.SessionRunView, error) {
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		return nil, err
 	}
 	return self.record.SessionReader().Open(ctx, stack.vaultId, self.agent.Run().Id())

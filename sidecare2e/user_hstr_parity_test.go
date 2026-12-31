@@ -496,7 +496,7 @@ func (self *hstr17World) recorded(ctx context.Context, t testing.TB, way *hstr17
 		t.Fatal(err)
 	}
 	awaitPassiveVaultT3(t, ctx, way.agent.Name()+"'s run in the vault", func(ctx context.Context) (bool, error) {
-		if err := self.room.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.room.record); err != nil {
 			return false, err
 		}
 		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{AgentLabel: way.agent.Name()})

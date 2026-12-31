@@ -98,7 +98,7 @@ func (self *programWorld) put(ctx context.Context, t testing.TB, program *sideca
 	if err != nil {
 		t.Fatalf("save %s: %v", program.Name, err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	return ref
@@ -345,7 +345,7 @@ func (self *programWorld) scheduleOnceWithin(ctx context.Context, t testing.TB, 
 	if !self.calendar.Now().Before(due) {
 		t.Fatal("the schedule was filed after its due time")
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	return *filed.ScheduleId, due

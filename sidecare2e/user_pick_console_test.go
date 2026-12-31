@@ -130,7 +130,7 @@ func (self *userPickSeat) flush(t testing.TB, ctx context.Context) {
 	t.Helper()
 	record, err := self.device.Sidecar().Record()
 	if err == nil {
-		err = record.Flush(ctx)
+		err = flushCaseRecord(ctx, record)
 	}
 	if err != nil {
 		t.Fatalf("send %s's record: %v", self.name, err)

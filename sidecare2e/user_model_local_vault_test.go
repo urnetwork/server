@@ -105,7 +105,7 @@ func landUserModelRun(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("land the offline turn in the member's vault: %v", err)
 	}
 }

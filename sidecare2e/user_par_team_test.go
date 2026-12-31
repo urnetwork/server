@@ -165,7 +165,7 @@ func (self *userParTeam) shows(ctx context.Context, t testing.TB, desk *userParD
 // One approval that waits on the person as her phone shows it, read from the laptop's signed request.
 func (self *userParTeam) pending(ctx context.Context, t testing.TB, desk *userParDesk, approvalId sidecar.Id) (*sdk.SidecarApprovalItem, *sidecar.StoredApprovalRequest) {
 	t.Helper()
-	if err := desk.laptop.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.laptop.writer); err != nil {
 		t.Fatalf("send the approval request: %v", err)
 	}
 	item := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), approvalId)
@@ -199,7 +199,7 @@ func (self *userParTeam) answer(ctx context.Context, t testing.TB, desk *userPar
 	s12SdkResult(ctx, t, decision+" what waits on the phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(self.phone.app.GetApprovals(), item, decision, callback)
 	})
-	if err := self.answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.answers); err != nil {
 		t.Fatalf("send the phone's answer: %v", err)
 	}
 	signed, err := desk.laptop.writer.Approvals().Decision(ctx, approvalId)

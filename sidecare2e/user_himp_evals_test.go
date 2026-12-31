@@ -146,7 +146,7 @@ func (self *himp7Dana) choose(ctx context.Context, t testing.TB, model string, w
 	if result.Pending != "" || !result.DraftChange || result.Branch != "" || result.Program != self.program {
 		t.Fatalf("the approved change of the drafting model to %q came to %s", model, raw)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if setting := self.setting(t); setting.DraftModel != model {

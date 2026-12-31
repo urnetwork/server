@@ -146,7 +146,7 @@ func (self *thr15Program) scheduleToFinish(ctx context.Context, t testing.TB, re
 	}
 	self.desk.approve(ctx, t, pending.ApprovalId.String())
 	file(sidecar.ProgramPageStateFiled)
-	if err := self.desk.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -273,7 +273,7 @@ func (self *thr15Program) change(ctx context.Context, t testing.TB) {
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: &changed, Replaces: &version.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("change %s: %v", self.name, err)
 	}
-	if err := self.desk.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 }

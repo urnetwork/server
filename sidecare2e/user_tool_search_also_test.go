@@ -221,7 +221,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			Body: &protocol.CoordinationBody{Text: "the desk goes on"}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatalf("publish the desk's next entry: %v", err)
 		}
 

@@ -72,7 +72,7 @@ func checkUserReviewManifest(t testing.TB, ctx context.Context, app *sdk.Sidecar
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	programs := app.Programs()

@@ -372,7 +372,7 @@ func checkGate3SignedRuns(t testing.TB, ctx context.Context, owner *sidecar.Side
 func checkGate3SignedHistory(t testing.TB, ctx context.Context, vaultID sidecar.Id, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader,
 	writerID, agentID sidecar.Id, sessions []gate3SignedSession, prompt, operation string, outputTokens uint64) {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("flush the gateway histories to EVS: %v", err)
 	}
 	if err := reader.Sync(ctx, vaultID); err != nil {

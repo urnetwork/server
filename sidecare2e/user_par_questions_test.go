@@ -496,7 +496,7 @@ func (self *userParMachine) runProgram(ctx context.Context, t testing.TB, starte
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save the program: %v", err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatalf("send the program: %v", err)
 	}
 	page := userBot4Decode[sidecar.ProgramPage](t, func() (string, error) { return self.app.Programs().Show(program.Id.String()) })

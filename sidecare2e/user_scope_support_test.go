@@ -654,7 +654,7 @@ func TestE2eUserScope14(t *testing.T) {
 		laptop.log.Event(sidecar.SupportLogCodeDaemonStarted, sidecar.SupportLogFieldRelease(sidecar.Version))
 		session := openUserHelpMcp(t, ctx, laptop.device, laptop.client, t.TempDir())
 		manifest, agentRef, approvalId := askUserScope14Agent(ctx, t, session, entry)
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		preview, err := laptop.app.Support().Logs(fmt.Sprintf(`{"sent":%q}`, agentRef))
@@ -815,7 +815,7 @@ func TestE2eUserScope14(t *testing.T) {
 
 		// 3. The Team's record has a row for each message and none of their words.
 		for _, record := range []*sidecar.SidecarRecord{writer, phoneRecord} {
-			if err := record.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, record); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -825,7 +825,7 @@ func TestE2eUserScope14(t *testing.T) {
 		if err := anaRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
 			t.Fatalf("read the member's deposits: %v", err)
 		}
-		if err := anaRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, anaRecord); err != nil {
 			t.Fatal(err)
 		}
 		rows := userDec7Record(ctx, t, anaRecord, teamRecordId)

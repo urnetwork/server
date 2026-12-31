@@ -142,7 +142,7 @@ func (self *thr8Places) want(ctx context.Context, t testing.TB, questions int, w
 		return review != nil && review.Questions == questions && review.Work == work && review.Problems == 0 && review.Amber == amber
 	}
 	before := len(self.host.connectionRequests(self.login))
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	self.console.awaitBadge(ctx, badge, amber)

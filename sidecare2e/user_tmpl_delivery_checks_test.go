@@ -26,7 +26,7 @@ func (self *tmplDeliveryWorld) markNotUseful(ctx context.Context, t testing.TB, 
 	if err := self.laptop.app.Programs().TemplateFinding(tmplChecksRequest(t, mark)); err != nil {
 		t.Fatalf("mark a finding: %v", err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -154,7 +154,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 		if said := world.laptop.confirm(t, ctx, "Start "+rule+" again? Its marks stay.", "y", "program", "checks", "guardrails", "--resume=gocritic"); !strings.Contains(said, rule+" runs again.") {
 			t.Fatalf("the resume said %s", said)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		world.monday(ctx, t, 5)

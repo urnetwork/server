@@ -136,7 +136,7 @@ func thrWorkAwaitReview(ctx context.Context, t testing.TB, what string, app *sdk
 	var review *sidecar.ThreadReview
 	awaitPassiveVaultT3(t, ctx, what, func(ctx context.Context) (bool, error) {
 		if publish != nil {
-			if err := publish.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, publish); err != nil {
 				return false, err
 			}
 		}

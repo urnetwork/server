@@ -111,7 +111,7 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 		s12SdkResult(ctx, t, "approve the raise on the phone", func(callback sdk.SidecarResultCallback) {
 			userDecideShown(phoneApprovals, shown, sdk.SidecarDecisionApprove, callback)
 		})
-		if err := phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 			t.Fatal(err)
 		}
 		select {

@@ -275,7 +275,7 @@ func (self *userToolWorld) readLastRun(ctx context.Context, t testing.TB, qualif
 	if last == nil || last.answer == "" {
 		t.Fatal("no agent of the desk's answered, so the phone has no run to read")
 	}
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatalf("publish the session: %v", err)
 	}
 	reader, runId := self.phoneRecord.SessionReader(), last.agent.Run().Id()

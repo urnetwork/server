@@ -586,7 +586,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if !changed.Reapprove {
 			t.Fatalf("the app does not say that acme/web's schedule waits for her: %+v", changed)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 

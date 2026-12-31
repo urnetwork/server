@@ -111,7 +111,7 @@ func (self *thr16Work) entries(ctx context.Context, t testing.TB, runId sidecar.
 	t.Helper()
 	desk := self.desk
 	for _, record := range []*sidecar.SidecarRecord{desk.laptopRecord, desk.buildRecord} {
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatalf("land the run's record: %v", err)
 		}
 	}

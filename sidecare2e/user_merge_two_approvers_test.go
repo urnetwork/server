@@ -218,7 +218,7 @@ func (self *merge8Desk) denies(ctx context.Context, t testing.TB, who *merge8App
 	s12SdkResult(ctx, t, who.name+" says no", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(who.approvals, card, sdk.SidecarDecisionDeny, callback)
 	})
-	if err := who.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, who.record); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -271,12 +271,12 @@ func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) 
 	s12SdkResult(ctx, t, "Dana declines "+host, func(callback sdk.SidecarResultCallback) {
 		userDecideShown(self.admin.approvals, card, sdk.SidecarDecisionDeny, callback)
 	})
-	if err := self.admin.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.admin.record); err != nil {
 		t.Fatal(err)
 	}
 	inbox := self.laptop.gate.Inbox()
 	self.await(ctx, t, "Cleo's laptop hears that Dana declined "+host, func(ctx context.Context) error {
-		if err := errors.Join(self.laptop.device.Follower().Client().CatchUp(ctx), inbox.Poll(ctx), self.record.Flush(ctx)); err != nil {
+		if err := errors.Join(self.laptop.device.Follower().Client().CatchUp(ctx), inbox.Poll(ctx), flushCaseRecord(ctx, self.record)); err != nil {
 			return err
 		}
 		status, err := inbox.Status(id)

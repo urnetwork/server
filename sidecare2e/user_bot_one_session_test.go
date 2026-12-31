@@ -273,7 +273,7 @@ func TestE2eUserBot5OneSession(t *testing.T) {
 		if err := core.ShowTeamAgent(ctx, &sidecar.TeamAgentShowArgs{AgentId: agent.Id(), Shown: true, Confirmed: true}); err != nil {
 			t.Fatalf("show the team one of Dana's sessions: %v", err)
 		}
-		if err := desktopRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desktopRecord); err != nil {
 			t.Fatalf("publish the session that Dana shows: %v", err)
 		}
 		phoneDirectory, _ := openUserTeam6Phone(ctx, t, phone.app)
@@ -299,7 +299,7 @@ func TestE2eUserBot5OneSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := benRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, benRecord); err != nil {
 				t.Fatalf("send Ben's request: %v", err)
 			}
 			return approvalId
@@ -309,7 +309,7 @@ func TestE2eUserBot5OneSession(t *testing.T) {
 			if err := desktopRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
 				t.Fatalf("take Ben's request into the Team's record: %v", err)
 			}
-			if err := desktopRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, desktopRecord); err != nil {
 				t.Fatal(err)
 			}
 			refused("before Dana answers")

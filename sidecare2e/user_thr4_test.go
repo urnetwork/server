@@ -299,7 +299,7 @@ func (self *thr4Work) sameElsewhere(ctx context.Context, t testing.TB, review *s
 			t.Errorf("ur threads says of %q, which the host's heads judged, %q", want.title, line)
 		}
 	}
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	ids := func(review *sidecar.ThreadReview) []string {

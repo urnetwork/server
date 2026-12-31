@@ -972,7 +972,7 @@ func (self *thr17Dana) use(ctx context.Context, t testing.TB) string {
 // Her vault, read on her phone, keeps each model's threads for her own history.
 func (self *thr17Dana) history(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if err := self.desk.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	store, err := sidecar.NewThreadStore(self.desk.phoneRecord, nil, self.desk.clock)
@@ -1140,7 +1140,7 @@ func TestE2eUserThr17Attached(t *testing.T) {
 		}
 		slices.Sort(addresses)
 		threads := func(ctx context.Context) (map[string][]*sidecar.Thread, error) {
-			if err := desk.laptopRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, desk.laptopRecord); err != nil {
 				return nil, err
 			}
 			store, err := sidecar.NewThreadStore(desk.laptopRecord, nil, desk.clock)

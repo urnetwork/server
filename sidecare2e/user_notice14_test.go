@@ -644,7 +644,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		laptopRecord, laptopDirectory := userDayTeamRecord(ctx, t, laptop)
 		// a new writer holds its first entries back until it has looked at what waited from before
 		userRecoveryWait(ctx, t, "the laptop's record to write at once", func() (bool, error) {
-			err := laptopRecord.Flush(ctx)
+			err := flushCaseRecord(ctx, laptopRecord)
 			return err == nil, err
 		})
 		laptopRuns, err := laptop.Sidecar().Runs()
@@ -696,7 +696,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("name the folder in the directory: %v", err)
 		}
-		if err := laptopRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, laptopRecord); err != nil {
 			t.Fatal(err)
 		}
 

@@ -159,7 +159,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 			t.Fatalf("a run without uv ended %s: %s", outcome, words)
 		}
 		unread()
-		if err := world.roomRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.roomRecord); err != nil {
 			t.Fatal(err)
 		}
 		if row := world.thread(ctx, t, "problem", reason); row.State != "open" {
@@ -238,7 +238,7 @@ func runUserReviewTemplate(t *testing.T, closing *caseClose, qualification *user
 		// her switch is a new version of the program, which asks for a yes of its own
 		off := world.laptop.choose(t, "", installed.Program.String(), "none")
 		world.shows(tmplLaptop, "the reviewer's sheet", off.Summary, "Turn off independent review for ")
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{ScheduleId: installed.Schedule.String(), Trigger: approved.Schedule.Trigger, Zone: approved.Schedule.Zone,

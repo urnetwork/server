@@ -102,7 +102,7 @@ func TestE2eUserDay2(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("announce the existing project repo: %v", err)
 		}
-		if err := anaRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, anaRecord); err != nil {
 			t.Fatalf("publish the project announcement: %v", err)
 		}
 		anaSidecarId := ana.Sidecar().Identity().SidecarId
@@ -158,7 +158,7 @@ func TestE2eUserDay2(t *testing.T) {
 		partner := openUserDayTeamShare(ctx, t, world.World, team, ana, deeCommit)
 		defer partner.closeDemo()
 		partner.requireNothingElse(ctx, t, project.RepoId(), bundlePath, team.DirectoryId())
-		if err := anaRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, anaRecord); err != nil {
 			t.Fatalf("publish Ana's demo approval record before Ed's next deposit: %v", err)
 		}
 		edAgent.runId = sidecar.NewId()
@@ -431,7 +431,7 @@ func claimUserDayTeamRun(ctx context.Context, t testing.TB, device *sidecart3.T3
 	if err != nil || claim == nil || claim.AnnouncementId == nil {
 		t.Fatalf("%s did not claim the demo in the directory: %v", agent.name, err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish %s's signed claim: %v", agent.name, err)
 	}
 	return claim
@@ -464,7 +464,7 @@ func handoffUserDayTeamRun(ctx context.Context, t testing.TB, device *sidecart3.
 	if err := sender.Runs().Ended(agent.runId); err != nil {
 		t.Fatalf("end the sender's run after handing off its work: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish the signed directory handoff: %v", err)
 	}
 	item := readUserDayTeamRun(ctx, t, recipient, *next.AnnouncementId, signer, next.Version+1, sidecar.DirectoryItemHandedOff)
@@ -599,7 +599,7 @@ func recordUserDayTeamCommit(ctx context.Context, t testing.TB, device *sidecart
 		if ref.Spooled || ref.LogId != log {
 			continue
 		}
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatalf("publish the commit's signed record deposit: %v", err)
 		}
 		return userDayTeamChange{
@@ -621,7 +621,7 @@ func ingestUserDayTeamRecord(ctx context.Context, t testing.TB, owner *sidecart3
 	if err := record.Ingester().Ingest(ctx, log); err != nil {
 		t.Fatalf("read %s's signed deposit: %v", change.agent.name, err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("land %s's queued signed deposit in the Team stream: %v", change.agent.name, err)
 	}
 	if err := record.Reader().Sync(ctx, log); err != nil {

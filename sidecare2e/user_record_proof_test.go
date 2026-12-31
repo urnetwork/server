@@ -644,7 +644,7 @@ func (self *rec5World) fileReach(ctx context.Context, t testing.TB) (mailed *sid
 		}
 	}
 	record.Reach().Flush()
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("file the reaches: %v", err)
 	}
 	for _, entry := range self.await(ctx, t, self.TeamLogId, "the reach receipts", 2, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindReach }) {
@@ -1043,7 +1043,7 @@ func TestE2eUserRec5TaggedDeposit(t *testing.T) {
 				t.Fatalf("the runner's %s goes to no team log: %v", draft.Kind, err)
 			}
 		}
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatalf("deposit the runner's record: %v", err)
 		}
 		if err := record.Reader().Sync(ctx, world.TeamLogId); err == nil && len(record.Reader().Entries(world.TeamLogId)) != 0 {

@@ -680,7 +680,7 @@ func TestE2eUserBot3Team(t *testing.T) {
 		if untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name}); err != nil || len(untaken) != 0 {
 			t.Fatalf("Ben's agent holds %d messages before Dana approved one: %v", len(untaken), err)
 		}
-		if err := userBot4Record(t, desktop.Sidecar()).Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, userBot4Record(t, desktop.Sidecar())); err != nil {
 			t.Fatal(err)
 		}
 		item := awaitUserRecordApprovalItem(ctx, t, phone.app.GetApprovals(), parked.ApprovalId)
@@ -690,7 +690,7 @@ func TestE2eUserBot3Team(t *testing.T) {
 		s12SdkResult(ctx, t, "approve the parser's answer to Ben on the phone", func(callback sdk.SidecarResultCallback) {
 			userDecideShown(phone.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 		})
-		if err := phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 			t.Fatal(err)
 		}
 		if err := gate.Inbox().Poll(ctx); err != nil {

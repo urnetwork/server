@@ -43,7 +43,7 @@ func (self *tmplDeliveryWorld) decideReview(ctx context.Context, t testing.TB, s
 	s12SdkResult(ctx, t, "answer the failed review", func(callback sdk.SidecarResultCallback) {
 		self.phone.app.GetApprovals().DecideDelivery(shown, decision, callback)
 	})
-	if err := self.answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.answers); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.roomGate.Inbox().Poll(ctx); err != nil {
@@ -56,7 +56,7 @@ func (self *tmplDeliveryWorld) reviewerOff(ctx context.Context, t testing.TB, in
 	t.Helper()
 	off := self.laptop.choose(t, "", installed.Program.String(), "none")
 	self.shows(tmplLaptop, "the reviewer's sheet", off.Summary, "Turn off independent review for ")
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{ScheduleId: installed.Schedule.String(), Trigger: approved.Schedule.Trigger, Zone: approved.Schedule.Zone,

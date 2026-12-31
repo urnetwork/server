@@ -28,7 +28,7 @@ func (self *help1Desk) checkReport(ctx context.Context, t testing.TB, run *safeQ
 	if err != nil || status == nil || status.State != sidecar.ApprovalStatusSpent || status.Uses != 1 || status.UsedCount != 1 {
 		t.Fatalf("the sent message did not spend Sam's approval once: %+v, %v", status, err)
 	}
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatalf("flush the laptop's record: %v", err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {

@@ -240,7 +240,7 @@ func (self *enclaveFixtureLaunch) approve(ctx context.Context, world *computeLed
 		t.Fatalf("the enclave create should wait for a sponsor: %v", err)
 	}
 	self.approvalId = pending.ApprovalId
-	if err := self.approval.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.approval.records[0]); err != nil {
 		t.Fatal(err)
 	}
 	_, filed, err := self.approval.records[0].Approvals().VaultRequest(ctx, self.approvalId)
@@ -272,7 +272,7 @@ func (self *enclaveFixtureLaunch) approve(ctx context.Context, world *computeLed
 	if err := verified.Decide(ctx, self.approvalId, decide, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve %s's create on the phone: %v", self.name, err)
 	}
-	if err := self.approval.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.approval.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.approval.gate.Inbox().Poll(ctx); err != nil {

@@ -95,7 +95,7 @@ func (self *thrFolderHost) connect(ctx context.Context, t testing.TB, stack *due
 		t.Fatalf("acknowledge what a connected service of Dana's own reads: %v", err)
 	}
 	userRecoveryWait(ctx, t, "the laptop's reading of the acknowledged disclosure", func() (bool, error) {
-		if err := stack.phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, stack.phoneRecord); err != nil {
 			return false, err
 		}
 		list, err := laptop.ComputeDisclosures(ctx, "en")

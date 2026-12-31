@@ -816,7 +816,7 @@ func userBot4Export(ctx context.Context, t testing.TB, witness *sidecar.SidecarR
 	if err := witness.PrepareDirectWrites(ctx); err != nil {
 		t.Fatalf("prepare the witness's vault stream for the export disclosure: %v", err)
 	}
-	if err := witness.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, witness); err != nil {
 		t.Fatalf("publish the witness's pending records before export: %v", err)
 	}
 	exported, err := witness.SessionPiExport().Export(ctx, &sidecar.SessionPiExportArgs{RunId: run.RunId, Confirmed: true})

@@ -182,7 +182,7 @@ func (self *userReviewCheckout) Close() error { return nil }
 // approval her record keeps, and its action's own bytes.
 func (self *userReviewDesk) approveSchedule(ctx context.Context, t testing.TB, id sidecar.Id) (*sidecar.ProgramStandingApproval, []byte) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	awaitUserRecordApprovalItem(ctx, t, self.app.GetApprovals(), id)
@@ -282,7 +282,7 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, closing *caseClose, 
 
 		// the switch on its card is a new version, which needs its own yes
 		terminal.choose(t, "", installed.Program.String(), "none")
-		if err := desk.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.writer); err != nil {
 			t.Fatal(err)
 		}
 		draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{ScheduleId: installed.Schedule.String(), Trigger: approved.Schedule.Trigger, Zone: approved.Schedule.Zone,
@@ -361,7 +361,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, closing *caseClose
 		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 		version, err := store.Get(ctx, program.Id)
@@ -463,7 +463,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, closing *caseClose
 	}
 	turn(`Turn off independent review for program "pull-request"?`, "none", "--program="+pull.Program.Id.String())
 	turn("Turn off independent review for unattended runs?", "none", "--default")
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	card(pull.Program.Id, false)
