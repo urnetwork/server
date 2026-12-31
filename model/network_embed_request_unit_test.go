@@ -324,7 +324,7 @@ func TestDecideNetworkEmbedDecisionPlan(t *testing.T) {
 	pending := &NetworkEmbedRequestRecord{
 		NetworkId:  networkId,
 		Status:     EmbedRequestPending,
-		Request:    NetworkEmbedRequest{RequestedAt: now.Add(-time.Hour)},
+		Request:    NetworkEmbedRequest{RequestedAt: now.Add(-time.Hour), CountryCode: "de"},
 		UpdateTime: now.Add(-time.Hour),
 	}
 	approve := NetworkEmbedDecisionArgs{

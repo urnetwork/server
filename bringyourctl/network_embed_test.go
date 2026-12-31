@@ -133,6 +133,8 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		defer model.Testing_ClearNetworkEmbedCache()
 		networkIdArg := "--network_id=" + networkId.String()
 		prefix := "network " + networkId.String() + " embed "
+		// switched on by hand, the network has named no country
+		noCountry := "\n  country: not given"
 
 		// show: not enabled, the default allowance, no clients
 		out := captureStdout(t, func() {
@@ -144,7 +146,7 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		out = captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, networkIdArg, "--enable", "--client-limit=5000"))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 5000, 0 active clients")
+		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 5000, 0 active clients"+noCountry)
 		connect.AssertEqual(t, model.NetworkEmbedEnabled(ctx, networkId), true)
 		limit := model.GetNetworkTopLevelClientLimit(ctx, networkId)
 		connect.AssertEqual(t, limit.Limit, 5000)
@@ -155,13 +157,13 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		out = captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, networkIdArg))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 5000, 1 active clients")
+		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 5000, 1 active clients"+noCountry)
 
 		// enable alone keeps the allowance already set
 		out = captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, networkIdArg, "--enable"))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 5000, 1 active clients")
+		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 5000, 1 active clients"+noCountry)
 
 		// disable: the flag and the allowance are cleared, and the network shows
 		// that it was enabled, its client tokens still refused on the admin
@@ -187,7 +189,7 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		out = captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, networkIdArg, "--enable"))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 100, 1 active clients")
+		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"enabled, client limit 100, 1 active clients"+noCountry)
 		connect.AssertEqual(t, model.NetworkEmbedEnabled(ctx, networkId), true)
 		out = captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, networkIdArg, "--disable"))
