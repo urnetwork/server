@@ -27,6 +27,10 @@ import (
 
 const paidYearGraceTestDay = 24 * time.Hour
 
+// A month's Pro data. Without an amount no cycle is ever granted, and a check
+// that the grace gets none would hold for nothing.
+const paidYearGraceTestMonthData = 10 * model.Tib
+
 // A network and its card year, whose renewal is made at paidEnd.
 type paidYearGraceTestPlan struct {
 	name          string
@@ -37,6 +41,7 @@ type paidYearGraceTestPlan struct {
 }
 
 func newPaidYearGraceTestPlan(t testing.TB, ctx context.Context, name string, paidEnd time.Time) *paidYearGraceTestPlan {
+	setProCycleTestData(t, paidYearGraceTestMonthData)
 	networkId, clientSession := newStripePaymentFailedTestNetwork(t, ctx, name, name+"@synthetic.example")
 	return &paidYearGraceTestPlan{
 		name:          name,
@@ -308,15 +313,21 @@ func TestStripeFailedRenewalKeepsProThirtyDaysAfterAnOlderPaidYear(t *testing.T)
 		now.deliverRenewalFailed(t)
 		now.requireThirtyDays(t, ctx)
 
-		// the hourly sweep of the grants finds no cycle in either grace
+		// the hourly sweep of the grants finds no cycle in either grace, and does
+		// in the last hour of either year
 		for _, plan := range []*paidYearGraceTestPlan{older, now} {
+			grantAt := func(offset time.Duration) (granted bool) {
+				server.Tx(ctx, func(tx server.PgTx) {
+					granted = model.Testing_GrantProCycleInTx(tx, ctx, plan.networkId, paidEnd.Add(offset))
+				}, server.TxReadCommitted)
+				return
+			}
 			balances := plan.proBalances(ctx)
-			granted := false
-			server.Tx(ctx, func(tx server.PgTx) {
-				granted = model.Testing_GrantProCycleInTx(tx, ctx, plan.networkId, paidEnd.Add(2*paidYearGraceTestDay))
-			}, server.TxReadCommitted)
-			if granted || !slices.Equal(plan.proBalances(ctx), balances) {
+			if granted := grantAt(2 * paidYearGraceTestDay); granted || !slices.Equal(plan.proBalances(ctx), balances) {
 				t.Fatalf("%s: the grace was granted a month's data: %v", plan.name, plan.proBalances(ctx))
+			}
+			if !grantAt(-time.Hour) {
+				t.Fatalf("%s: the paid year must be granted its last month", plan.name)
 			}
 		}
 	})
@@ -475,9 +486,16 @@ func TestStripeRenewalPaidInTheGraceOfAnOlderPaidYear(t *testing.T) {
 				t.Fatalf("%s: a failure after the payment changed the network: %q %q", plan.name, windows, balances)
 			}
 		}
-		// the new year's marker and its first month
-		if added := balancesAfterYear[older.name]; len(added) != 2 || !slices.Equal(added, balancesAfterYear[now.name]) {
+		// the new year's marker and its first month, whose data is granted once
+		added := balancesAfterYear[older.name]
+		if len(added) != 2 || !slices.Equal(added, balancesAfterYear[now.name]) {
 			t.Fatalf("the late payment added %q, after a year credited now %q", added, balancesAfterYear[now.name])
+		}
+		monthData := fmt.Sprintf(" with %d bytes", paidYearGraceTestMonthData)
+		if months := len(slices.DeleteFunc(slices.Clone(added), func(balance string) bool {
+			return !strings.HasSuffix(balance, monthData)
+		})); months != 1 {
+			t.Fatalf("the late payment was granted %d months of data, want 1: %q", months, added)
 		}
 	})
 }
