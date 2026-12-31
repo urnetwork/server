@@ -12,7 +12,8 @@ const [mode, address, playwright, executablePath] = process.argv.slice(2);
 const asked = JSON.parse(readFileSync(0, "utf8"));
 const [hostname, port] = address.split(":");
 
-// What a part of a page shows: its text, its commands and its links. A block of code holds a command on each line.
+// What a part of a page shows: its text, its commands and its links. A block of code holds a command on each line, and
+// it or the box around it says that it is not to be translated.
 const words = (text) => text.replace(/\s+/g, " ").trim();
 const named = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " " };
 const decoded = (html) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, "")
@@ -20,7 +21,7 @@ const decoded = (html) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g,
     (name[0] === "#" ? String.fromCodePoint(name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1))) : all)));
 const shown = (html) => ({
   text: decoded(html),
-  commands: Array.from(html.matchAll(/<code\b[^>]*translate="no"[^>]*>([\s\S]*?)<\/code>/g), ([, code]) => code.split("\n").map(decoded).filter(Boolean)).flat(),
+  commands: Array.from(html.matchAll(/<(?:code\b[^>]*translate="no"|pre\b[^>]*translate="no"[^>]*>\s*<code\b)[^>]*>([\s\S]*?)<\/code>/g), ([, code]) => code.split("\n").map(decoded).filter(Boolean)).flat(),
   links: Array.from(html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g), ([, href, text]) => ({ href: decoded(href), text: decoded(text) })),
 });
 
@@ -72,7 +73,7 @@ const visitWithBrowser = async () => {
       const text = (at) => at.textContent.replace(/\s+/g, " ").trim();
       return {
         lang: document.documentElement.lang, dir: document.documentElement.dir, text: held.map(text).join(" "),
-        commands: every('code[translate="no"]').flatMap((at) => at.textContent.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean)), links: every("a[href]").map((at) => ({ href: at.getAttribute("href"), text: text(at) })),
+        commands: every('code[translate="no"], pre[translate="no"] > code').flatMap((at) => at.textContent.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean)), links: every("a[href]").map((at) => ({ href: at.getAttribute("href"), text: text(at) })),
         seen: held.length === selectors.length && held.every((at) => at.checkVisibility()),
       };
     };
