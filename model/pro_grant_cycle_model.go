@@ -195,22 +195,16 @@ func NextProCycle(periods []ProPaidPeriod, head time.Time, now time.Time) (cycle
 
 // The subsidy revenue of a cycle's grant. Each period's revenue is pro-rated
 // by the part of the period the cycle covers, so the cycles of a period carry
-// its revenue once between them. A network paying in two markets at once
-// carries both.
-func proCycleSubsidyNetRevenue(periods []ProPaidPeriod, cycle ProCycle) NanoCents {
-	subsidyNetRevenue := 0.0
+// its revenue once between them, to the nano cent. A network paying in two
+// markets at once carries both.
+func proCycleSubsidyNetRevenue(periods []ProPaidPeriod, cycle ProCycle) (subsidyNetRevenue NanoCents) {
 	for _, period := range periods {
-		duration := period.EndTime.Sub(period.StartTime)
-		if period.NetRevenue <= 0 || duration <= 0 {
-			continue
+		start, end := server.MaxTime(period.StartTime, cycle.StartTime), server.MinTime(period.EndTime, cycle.EndTime)
+		if start.Before(end) {
+			subsidyNetRevenue += paidPeriodRevenue(period.NetRevenue, period.StartTime, period.EndTime, start, end)
 		}
-		overlap := server.MinTime(period.EndTime, cycle.EndTime).Sub(server.MaxTime(period.StartTime, cycle.StartTime))
-		if overlap <= 0 {
-			continue
-		}
-		subsidyNetRevenue += float64(period.NetRevenue) * float64(overlap) / float64(duration)
 	}
-	return NanoCents(subsidyNetRevenue)
+	return
 }
 
 // A supporter renewal row as the cycles read it.

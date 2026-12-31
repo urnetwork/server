@@ -173,10 +173,10 @@ func attach16Pins(ctx context.Context, t testing.TB, world *userEncWorld, closin
 		if made := len(rooms.all()); made != 0 {
 			t.Fatalf("under a policy with %s the provider made %d rooms\n%s", policy.name, made, refused.output)
 		}
-		// a start that the seller refused is in her list for ten minutes as one that failed (DESIGN-UI, New enclave)
-		cards := userEncCards(t, desk.app)
-		if card := cards[attach16Room]; len(cards) != 1 || card == nil || card.State != sidecar.EnclaveStartFailed || card.SidecarId != nil {
-			t.Errorf("under a policy with %s her app lists %d enclaves, the room as %+v, want only a start that failed", policy.name, len(cards), card)
+		// her terminal said that the seller refused, so no card stays of an enclave that never was; only a tap on New enclave
+		// leaves one (the core's enclaveStarts.end)
+		if cards := userEncCards(t, desk.app); len(cards) != 0 {
+			t.Errorf("under a policy with %s her app lists %d enclaves, the room as %+v", policy.name, len(cards), cards[attach16Room])
 		}
 		screen := "the create under a policy with " + policy.name
 		closing.Screens().Showed(attach16Desk, screen, refused.output)

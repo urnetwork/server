@@ -7,7 +7,7 @@ import (
 
 // A share of a paid period's revenue is whole nano cents, to the nearest, and the whole period's is
 // all of it. The first amounts are those that a float64 left a nano cent low.
-func TestTeamRevenueShareIsTheNearestNanoCent(t *testing.T) {
+func TestPaidRevenueShareIsTheNearestNanoCent(t *testing.T) {
 	const day = 24 * time.Hour
 	for _, test := range []struct {
 		netRevenue NanoCents
@@ -35,9 +35,53 @@ func TestTeamRevenueShareIsTheNearestNanoCent(t *testing.T) {
 		{161_000_000, 0, day, 0},
 		{161_000_000, day, 0, 0},
 	} {
-		if share := teamRevenueShare(test.netRevenue, test.length, test.paidLength); share != test.want {
+		if share := paidRevenueShare(test.netRevenue, test.length, test.paidLength); share != test.want {
 			t.Errorf("%d over %s of %s: %d, want %d", test.netRevenue, test.length, test.paidLength, share, test.want)
 		}
+	}
+}
+
+// The cycles of a paid Pro period add up to its revenue, and a cycle that is the whole period has all of it. The first
+// amount is the App Store's month at 4.99 USD less its fee, which a float64 left a nano cent low.
+func TestProCyclesAddUpToThePeriodsRevenue(t *testing.T) {
+	for _, test := range []struct {
+		netRevenue NanoCents
+		start      string
+		end        string
+		cycleCount int
+	}{
+		{3_992_000_000, "2026-11-05T00:00:00Z", "2026-12-05T00:00:00Z", 1},
+		{3_992_000_000, "2026-06-10T07:30:00Z", "2026-07-10T07:30:00Z", 1},
+		{28_000_000_000, "2026-03-15T08:00:00Z", "2027-03-15T08:00:00Z", 12},
+		{161_000_000, "2026-01-31T10:30:00Z", "2027-01-31T10:30:00Z", 12},
+		{7, "2027-08-31T00:00:00Z", "2028-08-31T00:00:00Z", 12},
+	} {
+		periods := []ProPaidPeriod{{StartTime: cycleTime(test.start), EndTime: cycleTime(test.end), NetRevenue: test.netRevenue}}
+		sum, cycleCount := NanoCents(0), 0
+		for head, now := (time.Time{}), periods[0].StartTime; ; {
+			cycle, ok := NextProCycle(periods, head, now)
+			if !ok {
+				break
+			}
+			sum += proCycleSubsidyNetRevenue(periods, cycle)
+			cycleCount += 1
+			head, now = cycle.EndTime, cycle.EndTime.Add(time.Minute)
+		}
+		if sum != test.netRevenue || cycleCount != test.cycleCount {
+			t.Errorf("%d from %s to %s: %d cycles add up to %d", test.netRevenue, test.start, test.end, cycleCount, sum)
+		}
+	}
+
+	// a cycle over parts of two markets' periods has each one's part, and none of a period beside it
+	periods := []ProPaidPeriod{
+		{StartTime: cycleTime("2026-11-01T00:00:00Z"), EndTime: cycleTime("2026-11-11T00:00:00Z"), NetRevenue: 1_000},
+		{StartTime: cycleTime("2026-11-06T00:00:00Z"), EndTime: cycleTime("2026-11-26T00:00:00Z"), NetRevenue: 4_000},
+		{StartTime: cycleTime("2026-12-06T00:00:00Z"), EndTime: cycleTime("2026-12-26T00:00:00Z"), NetRevenue: 9_000},
+		{StartTime: cycleTime("2026-11-06T00:00:00Z"), EndTime: cycleTime("2026-11-26T00:00:00Z"), NetRevenue: -4_000},
+	}
+	cycle := ProCycle{StartTime: cycleTime("2026-11-06T00:00:00Z"), EndTime: cycleTime("2026-12-06T00:00:00Z")}
+	if got := proCycleSubsidyNetRevenue(periods, cycle); got != 4_500 {
+		t.Errorf("a cycle over parts of two periods has %d, want 4500", got)
 	}
 }
 
@@ -62,7 +106,7 @@ func TestTeamSeatMonthsAddUpToThePeriodsRevenue(t *testing.T) {
 						t.Fatalf("the month at %s of %+v: %s, %t", at, seat, monthStart, ok)
 					}
 					month := teamSeatMonthRevenue(seat, netRevenue, monthStart, monthEnd)
-					if near := teamRevenueShare(netRevenue, monthEnd.Sub(monthStart), paidLength); month < near-1 || near+1 < month || month < 0 {
+					if near := paidRevenueShare(netRevenue, monthEnd.Sub(monthStart), paidLength); month < near-1 || near+1 < month || month < 0 {
 						t.Errorf("%d over %s, the month from %s: %d, its own share is %d", netRevenue, paidLength, monthStart, month, near)
 					}
 					sum += month
