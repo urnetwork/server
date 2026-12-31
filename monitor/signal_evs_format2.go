@@ -364,7 +364,7 @@ func (self *evsFormat2Probe) format2Finding(settings *SidecarStorageSettings, cl
 		finding.action = "Read the job's lease, phase and cursor in drops/<repo>/_ (§19.10's stuck row): a wait for HDD load, a hold, a deleted repo, an unsure clock or a young candidate is by design."
 	case evsFormat2ClassTurnOnMissing:
 		finding.sustain = settings.WarnSustain
-		finding.action = "Run `sidecarctl evs purge-turn-on <env>` (xops FILE-CLUSTERS.md's format 2 rollout, step 2): the pass is idempotent, and what observe kept costs storage, never content. If it ran, read its evs.sweep jobs on taskworker: a pass on a host that still read observe kept everything, and one whose every candidate a hold keeps or the newest version names deletes and counts nothing; run it again once the hosts read on."
+		finding.action = "Run `sidecarctl evs purge-turn-on <env>` (xops FILE-CLUSTERS.md, \"After a time in observe\"): the pass is idempotent, and what observe kept costs storage, never content. If it ran, read its evs.sweep jobs on taskworker: a pass on a host that still read observe kept everything, and one whose every candidate a hold keeps or the newest version names deletes and counts nothing; run it again once the hosts read on."
 	case evsFormat2ClassOverDeleted:
 		finding.tier = tierPage
 		finding.sustain = 1
