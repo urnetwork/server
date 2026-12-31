@@ -1318,6 +1318,10 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{providerCountryVerdictMigrationContract()},
 		// the real country of a provider, a table each, versioned by position
 		providerRealCountryMigrationContracts(),
+		// which tables hold contracts, for the backups, versioned by position
+		[]snMainnetMigrationContract{backupContractTableMigrationContract()},
+		// what a backup takes out of its copy, versioned by position
+		[]snMainnetMigrationContract{backupCopyMigrationContract()},
 	))
 })
 

@@ -1,8 +1,10 @@
 // Contract row retention on the contract tables as they are today,
-// unpartitioned. The horizon is the owner's R (CONTRACT-PARTITION.md
-// "Retention": 13 weeks, server.ContractRetention) unless the runtime control
-// shortens it, to no less than ContractHorizonFloor (14 days). The floor is
-// the reaper's own: nothing else that server.ContractRetention sets moves.
+// unpartitioned. The horizon is the code's, 16 days
+// (ContractHorizonSettings.Horizon), unless the runtime control moves it: down
+// to ContractHorizonFloor (14 days), and up to ContractHorizonPublished (18
+// days), the longest the published texts give, or past it only with a field of
+// its own (ContractHorizonControlFieldPastPublished). The floor is the
+// reaper's own: nothing else that server.ContractRetention sets moves.
 // It keeps deleting row by row once the partition cutover lands: the daily
 // partitions it has emptied are then compacted to the rows it keeps and
 // dropped (server.ContractDayRetention, CONTRACT-PARTITION.md "S1"), and it
@@ -80,18 +82,20 @@
 // (contractHorizonSettledPassTime). The cursor also counts the contracts its
 // pass kept, by reason: what waits for the next pass.
 //
-// The pass is read by the control's count of workers, two by default since
-// 2026-11-28 (contract_horizon_reaper_workers.go): each owns a disjoint range
+// The pass is read by the control's count of workers, four by default
+// (contract_horizon_reaper_workers.go): each owns a disjoint range
 // of the ids by their last byte and reads that range as the single pass reads
 // every id, with its own position, batch size, kept counts and rescan in the
 // cursor. One worker is the single pass of before.
 //
 // The runtime control, the Redis hash `{contract_horizon}control`, turns the
-// reaper on, off or to a dry run, slows it and shortens its horizon, without a
+// reaper on, off or to a dry run, slows it and moves its horizon, without a
 // deploy. It never passes the code's bounds, and it is read before every batch:
 // setting the mode off stops a running pass within one batch, and a new horizon
-// applies from the next batch. A run that cannot read the control stops, as if
-// the mode were off.
+// applies from the next batch. Without the control the reaper runs at the
+// code's settings, so a lost control never stops the deletes the published
+// texts promise. A run that cannot read the control stops, as if the mode were
+// off, and the next one reads it again.
 package model
 
 import (
@@ -214,6 +218,13 @@ const ContractHorizonFloor = 14 * 24 * time.Hour
 // contract day, about 330 GiB on Main in 2026-12.
 const ContractHorizonSnHold = 18 * 24 * time.Hour
 
+// The longest horizon the published texts give a contract (ur.io's privacy
+// policy, threat model and law enforcement page): 18 days, what the SN epochs'
+// floor can hold the reaper to. A control past it counts as this, unless the
+// control also says that the texts were changed first
+// (ContractHorizonControlFieldPastPublished).
+const ContractHorizonPublished = ContractHorizonSnHold
+
 // The horizon the reaper applies at now for the control's horizon: lengthened
 // to the SN epochs' floor, up to ContractHorizonSnHold, and never shortened. A
 // nil floor (no epoch) holds nothing; the zero time (a window that cannot be
@@ -261,18 +272,26 @@ func readContractHorizonSnFloor(ctx context.Context, timeout time.Duration) (snF
 type ContractHorizonSettings struct {
 	// False forces the mode off, whatever the control says.
 	Enable bool
-	// The mode while the control sets none. Off, so a deploy deletes nothing
-	// until an operator sets the control.
+	// The mode while the control sets none. On, so a control that is lost, or
+	// was never set, leaves the reaper deleting at the horizon below.
 	DefaultMode ContractHorizonMode
 	// How long past its creation and its close a contract is kept while the
-	// control sets no horizon, and the longest horizon the control can set.
-	// Values below ContractHorizonFloor count as ContractHorizonFloor.
+	// control sets no horizon. Values below ContractHorizonFloor count as
+	// ContractHorizonFloor.
 	Horizon time.Duration
+	// The longest horizon the control can set, with
+	// ContractHorizonControlFieldPastPublished; without that field it is
+	// ContractHorizonPublished. Never below Horizon.
+	MaxHorizon time.Duration
 	// How long past its creation and its close a zero-byte contract is kept
 	// while the control sets no zero-byte horizon (contract_horizon_zero_byte.go).
 	// Values below ContractHorizonZeroByteFloor count as the floor, and values
 	// at or past the horizon as the horizon, where the zero-byte pass is off.
 	ZeroByteHorizon time.Duration
+	// Whether the zero-byte pass runs without a control. False: zero-usage
+	// contracts go at their close (contract_zero_usage_close.go), and the pass
+	// over older ones runs only when a control asks for it.
+	ZeroByteWithoutControl bool
 	// How far past the horizon a contract's mint time must be before a pass
 	// reads it. The cursor moves past every contract a batch reads, so a pass
 	// that read up to the horizon itself would, once caught up, read only
@@ -351,8 +370,10 @@ type ContractHorizonSettings struct {
 func DefaultContractHorizonSettings() *ContractHorizonSettings {
 	return &ContractHorizonSettings{
 		Enable:      true,
-		DefaultMode: ContractHorizonModeOff,
-		Horizon:     server.ContractRetention,
+		DefaultMode: ContractHorizonModeOn,
+		// the horizon the published texts give
+		Horizon:    16 * 24 * time.Hour,
+		MaxHorizon: server.ContractRetention,
 		// owner, 2026-11-21: "Reap zero-byte contracts at 8 days"
 		ZeroByteHorizon: ContractHorizonZeroByteFloor,
 		CloseSettleTime: 2 * DefaultContractExpiration,
@@ -360,9 +381,9 @@ func DefaultContractHorizonSettings() *ContractHorizonSettings {
 		// a 2000-row batch halved four times
 		MinBatchSize:        125,
 		TargetBatchDuration: 10 * time.Second,
-		// about 17M contracts a day: a cautious start while the effect on
-		// edge-2's I/O, WAL and vacuum is measured
-		DefaultMaxRowsPerSecond: 200,
+		// the ceiling below, so that a reaper without its control keeps up
+		// with the contracts that cross the horizon
+		DefaultMaxRowsPerSecond: 5000,
 		// about 432M contracts a day for each pass (owner, 2026-11-23: the
 		// zero-byte pass to 3,000 a second). It was 2000, about 173M a day,
 		// until 2026-11-23. Each pass reads at the rate its own control field
@@ -397,7 +418,10 @@ func DefaultContractHorizonSettings() *ContractHorizonSettings {
 		// keep about a core of edge-2 busy, mostly in the contracts delete's
 		// triggers, with no row two workers share, so two delete about twice
 		// as many.
-		Workers: 2,
+		//
+		// Four, the code's most, since the code's settings are what a lost
+		// control leaves the reaper with.
+		Workers: 4,
 		// about 5,000 contracts a second, the rate ceiling (MaxRowsPerSecond)
 		MaxWorkers: 4,
 	}
@@ -406,6 +430,16 @@ func DefaultContractHorizonSettings() *ContractHorizonSettings {
 // The code's horizon: never below the reaper's floor.
 func (self *ContractHorizonSettings) horizon() time.Duration {
 	return max(self.Horizon, ContractHorizonFloor)
+}
+
+// The longest horizon the control reaches: the published one, or with
+// pastPublished the code's most. Never below the code's horizon.
+func (self *ContractHorizonSettings) controlCeiling(pastPublished bool) time.Duration {
+	ceiling := ContractHorizonPublished
+	if pastPublished {
+		ceiling = self.MaxHorizon
+	}
+	return max(ceiling, self.horizon())
 }
 
 // workers between 1 and the code's most, which is never past one range per
@@ -422,14 +456,17 @@ const contractHorizonControlKey = "{contract_horizon}control"
 //   - `maxRowsPerSecond`: contracts read per second, at most the code's;
 //   - `batchSize`: contracts per batch, between the code's minimum and size;
 //   - `horizonDays`: the horizon in whole days, between ContractHorizonFloor
-//     (14) and the code's horizon (91); a value past either end counts as that
-//     end. Below 91 days users see less history in the provider stats
+//     (14) and ContractHorizonPublished (18); a value past either end counts
+//     as that end. Below 91 days users see less history in the provider stats
 //     (ContractHorizonFloor). It moves more than the reaper: while the mode is
 //     on, the contract days retire at it once the contract tables are
 //     partitioned (server.ContractDayRetention), and the provider work session
 //     journal follows it, over its own guard's 35-day floor. Close evidence
 //     keeps its own window instead (server.CloseEvidenceRetention, since
 //     2026-11-23);
+//   - `horizonPastPublished`: `yes` lets `horizonDays` past the published 18
+//     days, up to the code's MaxHorizon (91). For an operator who has changed
+//     the published texts first; any other value is no;
 //   - the zero-byte pass's `zeroByteMode`, `zeroByteMaxRowsPerSecond` and
 //     `zeroByteHorizonDays` (contract_horizon_zero_byte.go);
 //   - `workers`: the workers of the horizon's pass, from 1 to the code's most
@@ -446,8 +483,13 @@ const (
 	ContractHorizonControlFieldMaxRowsPerSecond = "maxRowsPerSecond"
 	ContractHorizonControlFieldBatchSize        = "batchSize"
 	ContractHorizonControlFieldHorizonDays      = "horizonDays"
+	ContractHorizonControlFieldPastPublished    = "horizonPastPublished"
 	ContractHorizonControlFieldWorkers          = "workers"
 )
+
+// The one value of ContractHorizonControlFieldPastPublished that admits a
+// horizon past the published one.
+const ContractHorizonControlPastPublishedYes = "yes"
 
 // The effective control: the code settings as the Redis control narrowed them.
 type ContractHorizonControl struct {
@@ -509,20 +551,24 @@ func NarrowContractHorizonControl(fields map[string]string, settings *ContractHo
 		control.BatchSize = max(settings.MinBatchSize, min(control.BatchSize, batchSize))
 	}
 	if value, ok := fields[ContractHorizonControlFieldHorizonDays]; ok {
-		// a value that does not parse keeps the code's horizon, the longest
+		// a value that does not parse keeps the code's horizon
 		if days, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil {
-			control.Horizon = contractHorizonFromDays(days, control.Horizon)
+			pastPublished := strings.TrimSpace(fields[ContractHorizonControlFieldPastPublished]) == ContractHorizonControlPastPublishedYes
+			control.Horizon = contractHorizonFromDays(days, settings.controlCeiling(pastPublished))
 		}
 	}
 	if !settings.Enable || !(0 < control.MaxRowsPerSecond) {
 		control.Mode = ContractHorizonModeOff
 	}
 	narrowContractHorizonZeroByteControl(fields, settings, control)
+	if !control.Present && !settings.ZeroByteWithoutControl {
+		control.ZeroByteMode = ContractHorizonModeOff
+	}
 	return control
 }
 
-// days as a horizon between ContractHorizonFloor and ceiling, the code's
-// horizon. Clamped while still in days, so that no count of days overflows
+// days as a horizon between ContractHorizonFloor and ceiling, the longest the
+// control reaches. Clamped while still in days, so that no count of days overflows
 // into a short duration. Pure.
 func contractHorizonFromDays(days int64, ceiling time.Duration) time.Duration {
 	const day = 24 * time.Hour
@@ -538,10 +584,20 @@ func contractHorizonFromDays(days int64, ceiling time.Duration) time.Duration {
 
 // Reads the control and narrows the settings with it. One bounded Redis read,
 // never retried. On an error the caller acts as if the mode were off.
-func GetContractHorizonControl(ctx context.Context, settings *ContractHorizonSettings) (control *ContractHorizonControl, returnErr error) {
+func GetContractHorizonControl(ctx context.Context, settings *ContractHorizonSettings) (*ContractHorizonControl, error) {
+	fields, err := GetContractHorizonControlFields(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	return NarrowContractHorizonControl(fields, settings), nil
+}
+
+// Reads the control hash as stored, empty when the key is absent. One bounded
+// Redis read, never retried. For GetContractHorizonControl and operator tools,
+// which print the stored fields beside the effective control.
+func GetContractHorizonControlFields(ctx context.Context, settings *ContractHorizonSettings) (fields map[string]string, returnErr error) {
 	readCtx, cancel := context.WithTimeout(ctx, settings.ControlTimeout)
 	defer cancel()
-	var fields map[string]string
 	returnErr = server.RedisWithDeadline(readCtx, func(r server.RedisClient) error {
 		var err error
 		fields, err = r.HGetAll(readCtx, contractHorizonControlKey).Result()
@@ -550,7 +606,7 @@ func GetContractHorizonControl(ctx context.Context, settings *ContractHorizonSet
 	if returnErr != nil {
 		return nil, returnErr
 	}
-	return NarrowContractHorizonControl(fields, settings), nil
+	return fields, nil
 }
 
 // Sets control fields, keeping the others. For operator tools and tests.
