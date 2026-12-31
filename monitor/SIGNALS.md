@@ -54851,7 +54851,7 @@ Classes:
   `sidecarctl evs purge-turn-on <env>` was not run, or its pass did no work (a
   host still reading observe keeps everything; a pass whose every candidate a
   hold keeps or the newest version names counts nothing). Run the command (xops
-  FILE-CLUSTERS.md's format 2 rollout, step 2); the pass is idempotent, and what
+  FILE-CLUSTERS.md, "After a time in observe"); the pass is idempotent, and what
   observe kept costs storage, never content. The warn clears once a turn-on
   DELETE counts, or 14 days after observe's last keep.
 - `evs-deleted-more-than-replaced` **PAGE** (owner decision 1586): in a day the
