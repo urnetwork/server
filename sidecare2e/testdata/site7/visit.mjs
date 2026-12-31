@@ -43,11 +43,13 @@ function parsed(html) {
 }
 // runs in a browser's page: the same tree, without what it does not show
 function drawn() {
+  // a box of no size of its own (display: contents) counts as not visible, and shows what is in it
+  const shows = (node) => node.localName === "head" || node.checkVisibility() || getComputedStyle(node).display === "contents";
   const tree = (node) => ({
     tag: node.localName,
     attrs: Object.fromEntries(Array.from(node.attributes, ({ name, value }) => [name, value])),
     kids: Array.from(node.childNodes).flatMap((kid) => kid.nodeType === Node.TEXT_NODE ? [kid.data] :
-      kid.nodeType === Node.ELEMENT_NODE && (kid.localName === "head" || kid.checkVisibility()) ? [tree(kid)] : []),
+      kid.nodeType === Node.ELEMENT_NODE && shows(kid) ? [tree(kid)] : []),
   });
   return { tag: "", attrs: {}, kids: [tree(document.documentElement)] };
 }
@@ -64,16 +66,16 @@ const words = (node) => node === undefined ? "" : (function read(at) {
       INLINE.has(kid.tag) ? read(kid) : ` ${read(kid)} `).join("");
 })(node).replace(/\s+/g, " ").trim();
 const links = (node) => tagged(node, "a").filter(({ attrs }) => attrs.href !== undefined).map((at) => ({ href: at.attrs.href, text: words(at) }));
-const under = (page, heading) => all(page, ({ tag, attrs }) => tag === "section" && attrs["aria-labelledby"] === heading)[0];
+// a part of the page by its heading, with nothing in it where the page has no such part
+const under = (page, heading) => all(page, ({ tag, attrs }) => tag === "section" && attrs["aria-labelledby"] === heading)[0] ?? { tag: "", attrs: {}, kids: [] };
 
 function read(page) {
   const html = tagged(page, "html")[0];
-  const main = all(page, (node) => classed(node, "cli-preview"))[0];
+  const main = all(page, (node) => classed(node, "page-opaque") && classed(node, "cli"))[0];
   if (!main) return { lang: html?.attrs.lang ?? "", dir: html?.attrs.dir ?? "", title: words(tagged(page, "h1")[0]), text: words(tagged(page, "body")[0]) };
   const describes = (at) => words(at.attrs["aria-describedby"] ? byId(main, at.attrs["aria-describedby"]) : undefined);
   // a card's sentence, beside the label over its title
   const says = (at) => words(tagged(at, "p").find((node) => !classed(node, "cli-label")));
-  const label = (at) => words(tagged(at, "p").find((node) => classed(node, "cli-label")));
   const box = byId(main, "install-cli");
   // an island fills in after the page is read, at a time of its own
   const still = (node) => ({ ...node, kids: node.kids.flatMap((kid) => typeof kid === "string" ? [kid] : kid.tag === "astro-island" ? [] : [still(kid)]) });
@@ -86,8 +88,8 @@ function read(page) {
     works: all(under(main, "compatibility-title"), (node) => classed(node, "cli-works-row")).map((at) => ({
       title: words(tagged(at, "h3")[0]), text: words(at), names: tagged(at, "li").map((name) => ({ text: words(name), note: describes(name) })),
     })),
-    boxes: tagged(under(main, "features-title"), "li").map((at) => ({ label: label(at), title: words(tagged(at, "h3")[0]), text: says(at), links: links(at) })),
-    topics: tagged(under(main, "docs-title"), "ul").flatMap(links),
+    boxes: tagged(under(main, "tools-title"), "article").map((at) => ({ label: words(tagged(at, "h4")[0]), text: says(at), links: links(at) })),
+    topics: links(under(main, "docs-title")),
     notice: all(main, ({ attrs }) => attrs["data-cli-release-notice"] !== undefined).map(words).join(" "),
     install: { text: words(box), commands: tagged(box, "code").map(textOf), links: links(box), copied: "", said: "" },
     honesty: all(main, ({ attrs }) => attrs["data-honesty-line"] !== undefined).map(words).join(" "),
@@ -95,7 +97,7 @@ function read(page) {
 }
 // a node's own characters, line breaks and all
 const textOf = (node) => node.kids.map((kid) => typeof kid === "string" ? kid : textOf(kid)).join("");
-const shell = (page) => all(page, ({ attrs }) => attrs["data-cli-shell"] !== undefined)[0];
+const shell = (page) => all(page, ({ attrs }) => attrs["data-cli-install"] !== undefined)[0];
 
 // one request to ur.io's Nginx, as the lb passes it on
 const fetched = (path, headers) => new Promise((resolve, reject) => {
@@ -114,7 +116,7 @@ const visitWithNode = async () => {
     const { status, body } = await fetched(path, { "accept-language": locale ?? "en" });
     const seen = { status, path, ...read(parsed(body.toString("utf8"))) };
     // what the box's button copies
-    if (seen.install) seen.install.copied = shell(parsed(body.toString("utf8"))).attrs["data-commands"];
+    if (seen.install) seen.install.copied = shell(parsed(body.toString("utf8"))).attrs["data-cli-install"];
     return seen;
   };
   return { open, follow: open, close: async () => {} };
@@ -150,9 +152,13 @@ const visitWithBrowser = async () => {
     open: (path, locale) => within(path, locale, async (page, answer) => {
       const found = await seen(page, answer.status());
       if (!locale) {
-        await page.locator('[data-cli-shell][data-copy-ready="true"] .md-codeblock-copy').click();
-        await page.waitForFunction(() => document.querySelector("[data-cli-copy-status]").textContent !== "");
-        found.install.said = await page.locator("[data-cli-copy-status]").textContent();
+        // the button shows once it copies, and what it says goes again after two seconds, so its first word is caught
+        const button = page.locator("[data-cli-install] [data-cli-copy]");
+        await button.locator("[role=status]").evaluate((at) => {
+          window.copySaid = new Promise((resolve) => new MutationObserver((_, watch) => { watch.disconnect(); resolve(at.textContent); }).observe(at, { childList: true, characterData: true, subtree: true }));
+        });
+        await button.click();
+        found.install.said = await page.evaluate(() => window.copySaid);
         found.install.copied = await page.evaluate(() => navigator.clipboard.readText());
       }
       return found;
@@ -160,7 +166,7 @@ const visitWithBrowser = async () => {
     follow: (href) => within(asked.page, undefined, async (page) => {
       const [answer] = await Promise.all([
         page.waitForResponse((response) => new URL(response.url()).pathname === href),
-        page.locator(`.cli-preview a[href="${href}"]`).first().click(),
+        page.locator(`.cli a[href="${href}"]`).first().click(),
       ]);
       await page.waitForURL(origin + href);
       await page.waitForLoadState("load");

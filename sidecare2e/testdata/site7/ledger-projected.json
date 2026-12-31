@@ -6,7 +6,15 @@
     "noWorkLeftBehind": true,
     "secretsStaySecret": true,
     "outsideMail": false,
-    "guidesPublished": true
+    "guidesPublished": true,
+    "harnessPrompt": false,
+    "attachedWork": false,
+    "mcpScript": false,
+    "evsPaths": false,
+    "dnsCommand": false,
+    "goApps": true,
+    "mcpEnclave": false,
+    "installAgy": false
   },
   "definitions": [
     {
@@ -60,6 +68,178 @@
     {
       "evidenceId": "files-gemma-4-26b-luna-projected-2026-12-08",
       "reason": "replaced by value-projected-cb50d77b2628"
+    }
+  ],
+  "page": [
+    {
+      "id": "harness-uses-bash",
+      "evidence": "harness_shell.go: the tool ur_bash, a script over /evs in every Harness on a device"
+    },
+    {
+      "id": "bash-asks-harness",
+      "evidence": "`ur harness \"<prompt>\"` runs one prompt and ends",
+      "switch": "harnessPrompt"
+    },
+    {
+      "id": "mcp-hands-over",
+      "evidence": "mcp/tools_harness_run.go, harness \"ur\"; TestHarnessRunHandsATaskToSidecarsHarness"
+    },
+    {
+      "id": "harness-gives-work",
+      "evidence": "harness_attached_tools.go: harness_run sends a task to an open session of another agent. harness_attached_paths.json: a path opens on a \"pass\" alone",
+      "switch": "attachedWork"
+    },
+    {
+      "id": "mcp-runs-script",
+      "evidence": "a tool over MCP that runs a script of ur bash",
+      "switch": "mcpScript"
+    },
+    {
+      "id": "bash-has-tools",
+      "evidence": "DESIGN-COMPUTE 61.4: every ur <command> works in a script, with or without ur in front"
+    },
+    {
+      "id": "harness-guides",
+      "evidence": "DESIGN-COMPUTE 7 and 6.5: the Harness, local models among those it runs; cli/cmd_harness.go opens it"
+    },
+    {
+      "id": "harness-one-request",
+      "evidence": "`ur harness \"<prompt>\"`, its answer alone on standard output",
+      "switch": "harnessPrompt"
+    },
+    {
+      "id": "bash-shell",
+      "evidence": "DESIGN-COMPUTE 61.4, and 10,393 cases against the real commands (bash/compat); R-SHL-4 and cli/cmd_bash_here.go: it starts no program, and a word that names a file of the computer outside /tmp is refused"
+    },
+    {
+      "id": "mcp-local",
+      "evidence": "cli/cmd_mcp.go: ur mcp over standard input and output"
+    },
+    {
+      "id": "mcp-enclave",
+      "evidence": "cli/cmd_mcp_enclave.go: ur mcp --enclave=<net>. No words about checking its privacy (CO-176, D-AG-43)",
+      "switch": "mcpEnclave"
+    },
+    {
+      "id": "files-folder",
+      "evidence": "DESIGN-COMPUTE 61.2: every repository at /evs/<name>, the same paths in an enclave"
+    },
+    {
+      "id": "files-mail",
+      "evidence": "DESIGN-COMPUTE 61.2, CO-242 and CO-243: /evs/mail/<user>/<yyyymmdd-subject>/<message>.eml, read-only"
+    },
+    {
+      "id": "files-locked",
+      "evidence": "DESIGN-COMPUTE 61.2, Q-SHL-1: a repository of keys is listed, and anything in it answers Permission denied"
+    },
+    {
+      "id": "files-saved",
+      "evidence": "DESIGN-COMPUTE 61.3; DESIGN.md I-2: content reaches servers as ciphertext"
+    },
+    {
+      "id": "files-newer",
+      "evidence": "DESIGN-COMPUTE 61.3: each write names the version that was read"
+    },
+    {
+      "id": "files-git",
+      "evidence": "DESIGN-COMPUTE 61.2: a change in a git repository is a working copy's until commit and push"
+    },
+    {
+      "id": "tools-binary",
+      "evidence": "cli/Makefile, CGO_ENABLED=0: one static file. Only ur tun needs a right of the system (cli/tun_device.go). install.sh does use sudo to copy, so the page says runs, and nothing about installing"
+    },
+    {
+      "id": "tools-encrypted",
+      "evidence": "DESIGN.md I-2, and 13.5 for the TLS edge. Our servers alone: Brave reads a search, a site its page"
+    },
+    {
+      "id": "search-index",
+      "evidence": "rg_evs_index.go; DESIGN-COMPUTE 32.4: the index decides only what is skipped, never what is printed. No number and no word about speed: no run at scale is recorded"
+    },
+    {
+      "id": "search-paths",
+      "evidence": "/evs and /evs/<name>/<path> in every tool (CO-253)",
+      "switch": "evsPaths"
+    },
+    {
+      "id": "search-find",
+      "evidence": "file_find_history.go, file_links.go; TestFileFindByWhatItWasCalled. Finding by mail isn't claimed: its tests have not run"
+    },
+    {
+      "id": "git-jj",
+      "evidence": "git_clone_test.go, TestSparseCloneFetchesPrefixOnly; DESIGN-COMPUTE 52.2 and 52.11, one store for each repository and device; cli/cmd_jj.go"
+    },
+    {
+      "id": "mail-device",
+      "evidence": "cli/cmd_mail_read.go; DESIGN.md 11.14: the index is searched on the device"
+    },
+    {
+      "id": "go-apps",
+      "evidence": "cli/cmd_go.go; DESIGN-COMPUTE 58.3 and 58.6. On since 2026-12-29: the owner, “the go apps work from all devices” and “go apps are already done on sidecar branch”. INTEGRATION.md's WASM-1 to WASM-18 gate the first release, and the page says that none is out yet, so the page doesn't wait for them",
+      "switch": "goApps"
+    },
+    {
+      "id": "tls-edge",
+      "evidence": "cli/bridge_public_tls_cmd.go, --audience; DESIGN.md R-TRUST-4: the key stays in the listening sidecar"
+    },
+    {
+      "id": "web-search",
+      "evidence": "DESIGN-COMPUTE 21.6, the disclosures search:brave and search:parallel. Results are not kept in the history, so the page doesn't say that they are"
+    },
+    {
+      "id": "web-pages",
+      "evidence": "DESIGN-COMPUTE 22.1 and R-FETCH-3; cli/cmd_fetch.go"
+    },
+    {
+      "id": "tunnel",
+      "evidence": "cli/cmd_tun.go, cli/tun_device.go"
+    },
+    {
+      "id": "dns-names",
+      "evidence": "cli/bridge_dns.go; DESIGN.md 12.9, private names: no query for one leaves the device"
+    },
+    {
+      "id": "dns-records",
+      "evidence": "`ur dns` lists the zone's records, and sets or removes one with the person's yes",
+      "switch": "dnsCommand"
+    },
+    {
+      "id": "port-forwarding",
+      "evidence": "cli/cmd_bridge.go, parseUrBridgeForward and parseUrBridgeExpose"
+    },
+    {
+      "id": "egress",
+      "evidence": "cli/cmd_tun.go, cli/cmd_bridge.go; the machine offers itself with ur bridge expose 0.0.0.0/0"
+    },
+    {
+      "id": "models-local",
+      "evidence": "infer_manifest.json, by src/config/cli-models.json; DESIGN-COMPUTE 30.8: local models send nothing"
+    },
+    {
+      "id": "models-pick",
+      "evidence": "cli/cmd_harness.go, --model; cli/cmd_models.go, --local; the Harness's pill Model"
+    },
+    {
+      "id": "agents-install",
+      "evidence": "settings_mcp.go, InstallHarnesses; mcp/harness_install_codex.go, _claude.go and _grok.go: tools, skills and hooks; cli/cmd_install_batch.go: one preview, one approval"
+    },
+    {
+      "id": "agents-antigravity",
+      "evidence": "mcp/harness_install_agy.go is written, and agy is not in InstallHarnesses",
+      "switch": "installAgy"
+    },
+    {
+      "id": "agents-exchanges",
+      "evidence": "mcp/catalog.json: evs_rg, harness_run, evs_write, tls_publish. Drawn plainly, no copy of how each program looks; harness_run's result comes by harness_run_wait, drawn as one step"
+    },
+    {
+      "id": "agents-other",
+      "evidence": "cli/cmd_mcp.go: any harness that starts an MCP server over standard input and output"
+    },
+    {
+      "id": "docs-pages",
+      "evidence": "src/config/cli-help.json and its pages at /docs/cli",
+      "switch": "guidesPublished"
     }
   ]
 }

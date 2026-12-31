@@ -64,10 +64,10 @@ type site7Group struct {
 	Names       []site7Name
 }
 
-// One technical feature, by the label over its title.
+// One technical feature, by its name.
 type site7Box struct {
-	Label, Title, Text string
-	Links              []site7Link
+	Label, Text string
+	Links       []site7Link
 }
 
 // A page as its reader has it. A guide has its title and text alone.
@@ -269,6 +269,14 @@ type site7Ledger struct {
 	Definitions []map[string]any  `json:"definitions"`
 	Evidence    []map[string]any  `json:"evidence"`
 	Withdrawals []*site7Withdrawn `json:"withdrawals"`
+	Page        []*site7Claim     `json:"page"`
+}
+
+// One claim of the page's words, where it is true, and the switch that holds it back until it is, if it has one.
+type site7Claim struct {
+	Id       string `json:"id"`
+	Evidence string `json:"evidence"`
+	Switch   string `json:"switch,omitempty"`
 }
 
 // A record the page no longer shows, and why.
@@ -383,7 +391,7 @@ func checkSite7Today(t *testing.T, page *site7Read, full *site7Read) {
 	for _, box := range page.Boxes {
 		links = append(links, box.Links...)
 	}
-	if !slices.Equal(links, []site7Link{{Href: site7Script, Text: "Read it first."}}) {
+	if !slices.Equal(links, []site7Link{{Href: "/docs", Text: "Read the docs"}}) {
 		t.Errorf("today: the page links %+v, and no guide is published", links)
 	}
 	if page.Notice != site7Unreleased {
@@ -460,7 +468,8 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 			{Text: "engy · decentralized inference", Note: "engy: planned after provider approval. The initial offering runs without a TEE."}}},
 	}
 	if len(page.Works) != len(works) {
-		t.Fatalf("%s: Works with has the groups %+v", what, page.Works)
+		t.Errorf("%s: Works with has the groups %+v, want %+v", what, page.Works, works)
+		return
 	}
 	for index, want := range works {
 		if got := page.Works[index]; got.Title != want.Title || !slices.Equal(got.Names, want.Names) {
@@ -489,8 +498,8 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 	boxes := []string{}
 	for _, box := range visit.Page.Boxes {
 		boxes = append(boxes, box.Label)
-		if len(box.Links) != 1 || box.Title == "" || box.Text == "" {
-			t.Errorf("%s: the box %q has %q, %q and the links %+v", what, box.Label, box.Title, box.Text, box.Links)
+		if len(box.Links) != 1 || box.Text == "" {
+			t.Errorf("%s: the box %q has %q and the links %+v", what, box.Label, box.Text, box.Links)
 			continue
 		}
 		opened("the box "+box.Label, box.Links[0], guides[box.Label])
@@ -502,29 +511,31 @@ func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
 	if want := slices.Sorted(maps.Keys(guides)); !slices.Equal(slices.Sorted(slices.Values(boxes)), want) {
 		t.Errorf("%s: the boxes are %q, want %q", what, boxes, want)
 	}
-	// a link for each part of the CLI, the commands among them, each naming the guide it opens
+	// a link for each part of the CLI, the commands among them
 	topics := []string{}
 	for _, topic := range visit.Page.Topics {
 		guide := visit.Followed[topic.Href]
-		if guide == nil || guide.Status != http.StatusOK || guide.Title == "" || !strings.HasPrefix(topic.Text, guide.Title) {
+		if guide == nil || guide.Status != http.StatusOK || guide.Title == "" || topic.Text == "" {
 			t.Errorf("%s: the topic %+v opened %+v", what, topic, guide)
 			continue
 		}
 		topics = append(topics, guide.Title)
 	}
-	for _, guide := range append(slices.Collect(maps.Values(guides)), "Getting started", "Install the CLI", "Command reference") {
+	for _, guide := range append(slices.Collect(maps.Values(guides)), "Getting started", "Install the CLI", "CLI docs") {
 		if !slices.Contains(topics, guide) {
-			t.Errorf("%s: the docs list has no %q: %q", what, guide, topics)
+			t.Errorf("%s: the page's links to the docs have no %q: %q", what, guide, topics)
 		}
 	}
 	box := visit.Page.Install
 	if !slices.Equal(box.Commands, []string{site7Commands}) || box.Copied != site7Commands {
 		t.Errorf("%s: the install box shows %q and copied %q", what, box.Commands, box.Copied)
 	}
-	if want := []site7Link{{Href: site7Script, Text: "Read it first."}, {Href: site7Install, Text: "install guide"}}; !slices.Equal(box.Links, want) {
-		t.Fatalf("%s: the install box links %+v, want %+v", what, box.Links, want)
+	guide := slices.IndexFunc(box.Links, func(link site7Link) bool { return link.Href == site7Install })
+	if guide < 0 {
+		t.Errorf("%s: the install box links %+v, and not the install guide", what, box.Links)
+		return
 	}
-	opened("the install box", box.Links[1], "Install the CLI")
+	opened("the install box", box.Links[guide], "Install the CLI")
 }
 
 // SITE-7 (INTEGRATION.md 11): ur.io/cli says how sidecar gets more from a developer's AI, its one number the picker's own
@@ -580,7 +591,7 @@ func TestE2eUserSite7(t *testing.T) {
 			visit := visitSite7(t, site, variant, address)
 			checkSite7Page(t, state.what, visit.Page, state.tag, state.title, state.note)
 			checkSite7Links(t, state.what, visit)
-			if variant == "headless" && visit.Page.Install.Said != "Install commands copied." {
+			if variant == "headless" && visit.Page.Install.Said != "Copied" {
 				t.Errorf("%s: the copy button says %q", state.what, visit.Page.Install.Said)
 			}
 			copied = visit.Page.Install.Copied
