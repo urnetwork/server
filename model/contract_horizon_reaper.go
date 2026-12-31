@@ -1194,6 +1194,7 @@ func RemoveContractsPastHorizon(
 		report.Scanned += worker.report.Scanned
 		report.Eligible += worker.report.Eligible
 		report.Archived += worker.report.Archived
+		report.FinalUsage += worker.report.FinalUsage
 		for table, count := range worker.report.Deleted {
 			report.Deleted[table] += count
 		}

@@ -27,7 +27,7 @@ import "github.com/urfoundation/sn/payoutartifact"
 // contract that was open while that switch changed can have reports of one side
 // in both forms, and a validator takes one side's reports from one client id:
 // such a side is presented whole in the form without the device.
-const stEpochProviderOriginalUsageSql = `
+var stEpochProviderOriginalUsageSql = `
  WITH usage_rows AS MATERIALIZED (` + stEpochProviderUsageSql + `),
  window_rows AS MATERIALIZED (
   SELECT * FROM (
@@ -77,7 +77,8 @@ const stEpochProviderOriginalUsageSql = `
     AND report_range.first_report_id<=report_id AND report_id<=report_range.last_report_id
    ORDER BY client_id,report_id LIMIT 1025
   ), sides AS MATERIALIZED (
-   SELECT party AS mixed_party, (array_agg(client_id ORDER BY original_report IS NOT NULL, client_id))[1] AS reporter_id
+   SELECT party AS mixed_party,
+    (array_agg(client_id ORDER BY client_id=` + contractNamelessIdSql(contractNamelessReporterUse, "usage.contract_id", "party") + ` DESC, original_report IS NOT NULL, client_id))[1] AS reporter_id
    FROM selected GROUP BY party HAVING count(DISTINCT client_id) > 1
   ), presented AS MATERIALIZED (
    SELECT COALESCE(sides.reporter_id,selected.client_id) AS client_id,report_id,party,acked_byte_count,unacked_byte_count,checkpoint,

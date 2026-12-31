@@ -208,7 +208,15 @@ func contractNamelessId(use string, contractId server.Id, place string) (id serv
 	return
 }
 
+// contractNamelessId in a statement, of the uuid contractId and the text place.
+func contractNamelessIdSql(use string, contractId string, place string) string {
+	return fmt.Sprintf(`encode(substring(sha256(convert_to('%s', 'UTF8') || decode('00', 'hex') || uuid_send(%s) || convert_to(%s, 'UTF8')) FROM 1 FOR 16), 'hex')::uuid`,
+		use, contractId, place)
+}
+
+const contractNamelessReporterUse = "close reporter"
+
 // The client id of the user's close reports of one side of a contract.
 func contractNamelessReporterId(contractId server.Id, party ContractParty) server.Id {
-	return contractNamelessId("close reporter", contractId, string(party))
+	return contractNamelessId(contractNamelessReporterUse, contractId, string(party))
 }

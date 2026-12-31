@@ -85,12 +85,21 @@ type contractUsageOrigin struct {
 
 // The answer for a snapshot's providers, or nil when there is none to give: no
 // usage origin (a legacy direction), a name already removed, or more providers
-// than the answer holds. Pure.
+// than the answer holds. An open contract in a database restored from a backup has
+// neither its user nor its payer (server backup_contract_user_schema.go): it is
+// settled as it stands and counts as unfunded, with no share of its user's own.
+// Without that answer it would hold its whole week back. Pure.
 func newContractUsageAnswer(origin *contractUsageOrigin, providers []contractProviderUsage, measurementNetworkIds map[server.Id]bool) *contractUsageAnswer {
-	if origin == nil || origin.networkId == (server.Id{}) || contractUsageAnswerMaxProviders < len(providers) {
+	if origin == nil || contractUsageAnswerMaxProviders < len(providers) {
 		return nil
 	}
 	answer := &contractUsageAnswer{funding: contractUsageUnfunded}
+	if origin.networkId == (server.Id{}) {
+		if origin.payerNetworkId != nil {
+			return nil
+		}
+		return answer
+	}
 	if payerNetworkId := origin.payerNetworkId; payerNetworkId != nil {
 		if *payerNetworkId == (server.Id{}) {
 			return nil
