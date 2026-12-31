@@ -213,7 +213,7 @@ func TestTransferBalanceOwnerCoversExpiryQuarantine(t *testing.T) {
  AND (SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2)=997
  AND NOT EXISTS(SELECT 1 FROM transfer_debit_journal WHERE contract_id=$1)
  AND (SELECT sum(payout_byte_count)=3 FROM transfer_escrow_sweep WHERE contract_id=$1)
- AND (SELECT settled AND payout_byte_count=3 FROM transfer_escrow WHERE contract_id=$1)
+ AND NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1)
  AND NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$4 AND settled)
  AND (SELECT outcome IS NULL FROM transfer_contract WHERE contract_id=$4)
  FROM transfer_contract WHERE contract_id=$1`, contract.ContractId, f.balanceId, revision, neighbor.ContractId).Scan(&exact))

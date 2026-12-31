@@ -330,18 +330,22 @@ func testCloseExpiredAccountingRejectionKeepsTaskAndIdleCadence(t *testing.T, qu
 			})
 			if quarantineOrigin {
 				server.Db(ctx, func(conn server.PgConn) {
-					var terminal, settled bool
-					var payout, credit, reports model.ByteCount
-					var reportCount, journalCount int
-					server.Raise(conn.QueryRow(ctx, `SELECT c.outcome=$2 AND NOT c.dispute,e.settled,COALESCE(e.payout_byte_count,0),b.balance_byte_count,
+					var terminal bool
+					var earned, credit, reports model.ByteCount
+					var reservationCount, reportCount, journalCount int
+					// the applied debit took the reservation's row away
+					server.Raise(conn.QueryRow(ctx, `SELECT c.outcome=$2 AND NOT c.dispute,
+						(SELECT count(*) FROM transfer_escrow WHERE contract_id=c.contract_id),
+						(SELECT COALESCE(sum(payout_byte_count),0)::bigint FROM transfer_escrow_sweep WHERE contract_id=c.contract_id),
+						b.balance_byte_count,
 						(SELECT count(*) FROM contract_close WHERE contract_id=c.contract_id),
 						(SELECT sum(used_transfer_byte_count) FROM contract_close WHERE contract_id=c.contract_id),
 						(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=c.contract_id)
-						FROM transfer_contract c JOIN transfer_escrow e USING(contract_id)
-						JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1`, quarantineId, model.ContractOutcomeSettled).Scan(
-						&terminal, &settled, &payout, &credit, &reportCount, &reports, &journalCount))
-					if !terminal || !settled || payout != fixture.grant || credit != 7*fixture.grant || reportCount != 2 || reports != 4*fixture.grant || journalCount != 0 {
-						t.Error("the refused close did not charge its reservation once or changed original reports", terminal, settled, payout, credit, reportCount, reports, journalCount)
+						FROM transfer_contract c JOIN transfer_balance b ON b.balance_id=$3 WHERE c.contract_id=$1`,
+						quarantineId, model.ContractOutcomeSettled, quarantineBalanceId).Scan(
+						&terminal, &reservationCount, &earned, &credit, &reportCount, &reports, &journalCount))
+					if !terminal || reservationCount != 0 || earned != fixture.grant || credit != 7*fixture.grant || reportCount != 2 || reports != 4*fixture.grant || journalCount != 0 {
+						t.Error("the refused close did not charge its reservation once or changed original reports", terminal, reservationCount, earned, credit, reportCount, reports, journalCount)
 					}
 				})
 				if reserved := model.Testing_NetEscrowByteCount(ctx, quarantineBalanceId); reserved != 0 {

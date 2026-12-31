@@ -288,17 +288,18 @@ func TestAuthorityRealContractAccountingAndPublicKeyReads(t *testing.T) {
 		}
 		checkAccounting := func() {
 			server.Db(ctx, func(c server.PgConn) {
-				var settled, terminal bool
-				var payout, credit, providerPayout, reports int64
-				var pending int
-				server.Raise(c.QueryRow(ctx, `SELECT bool_and(settled),sum(payout_byte_count) FROM transfer_escrow WHERE contract_id=$1`, id).Scan(&settled, &payout))
+				var terminal bool
+				var credit, providerPayout, reports int64
+				var reservations, pending int
+				// the applied debit took the reservation's row away
+				server.Raise(c.QueryRow(ctx, `SELECT count(*) FROM transfer_escrow WHERE contract_id=$1`, id).Scan(&reservations))
 				server.Raise(c.QueryRow(ctx, `SELECT
  (SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2),
  (SELECT sum(payout_byte_count) FROM transfer_escrow_sweep WHERE contract_id=$1 AND network_id=$3),
  (SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1),
  (SELECT sum(used_transfer_byte_count) FROM contract_close WHERE contract_id=$1),
  outcome='settled' FROM transfer_contract WHERE contract_id=$1`, id, balanceId, providerNetwork).Scan(&credit, &providerPayout, &pending, &reports, &terminal))
-				if !settled || payout != 1024 || credit != initialCredit-1024 || providerPayout != 1024 || pending != 0 || reports != 2048 || !terminal {
+				if reservations != 0 || credit != initialCredit-1024 || providerPayout != 1024 || pending != 0 || reports != 2048 || !terminal {
 					t.Fatal("local contract lost exact payer/provider accounting and drain")
 				}
 			})

@@ -196,19 +196,20 @@ func TestNativeCheckpointReportIdentityThroughController(t *testing.T) {
 					t.Fatal("native checkpoint or final retries changed committed transfer metrics", delta)
 				}
 				server.Db(ctx, func(conn server.PgConn) {
-					var usedSource, usedDestination, issued, reserved, credit, payout int64
-					var terminal, settled bool
-					var checkpointCount int
+					var usedSource, usedDestination, issued, credit, payout int64
+					var terminal bool
+					var checkpointCount, reservations, debits int
 					server.Raise(conn.QueryRow(ctx, `SELECT transfer_byte_count,outcome IS NOT NULL,
  (SELECT used_transfer_byte_count FROM contract_close WHERE contract_id=$1 AND party='source'),
  (SELECT used_transfer_byte_count FROM contract_close WHERE contract_id=$1 AND party='destination'),
  (SELECT count(*) FROM contract_close WHERE contract_id=$1 AND checkpoint),
- (SELECT balance_byte_count FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2),
- (SELECT settled FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2),
+ (SELECT count(*) FROM transfer_escrow WHERE contract_id=$1),
+ (SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1),
  (SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2),
  COALESCE((SELECT sum(payout_byte_count) FROM transfer_escrow_sweep WHERE contract_id=$1),0)
- FROM transfer_contract WHERE contract_id=$1`, escrow.ContractId, balance).Scan(&issued, &terminal, &usedSource, &usedDestination, &checkpointCount, &reserved, &settled, &credit, &payout))
-					if issued != 200 || reserved != 200 || usedSource != 200 || usedDestination != wantDestination || checkpointCount != 0 || !terminal || !settled || credit != wantCredit || payout != wantPayout {
+ FROM transfer_contract WHERE contract_id=$1`, escrow.ContractId, balance).Scan(&issued, &terminal, &usedSource, &usedDestination, &checkpointCount, &reservations, &debits, &credit, &payout))
+					// the applied debit took the reservation's row away
+					if issued != 200 || reservations != 0 || debits != 0 || usedSource != 200 || usedDestination != wantDestination || checkpointCount != 0 || !terminal || credit != wantCredit || payout != wantPayout {
 						t.Fatal("native/controller/model close evidence or financial conservation changed")
 					}
 				})
