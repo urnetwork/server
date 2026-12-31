@@ -32,6 +32,7 @@ var countryCheckTestCities = []*geo.Place{
 	{City: "Paris", CountryCode: "fr", Latitude: 48.86, Longitude: 2.35},
 	{City: "Amsterdam", CountryCode: "nl", Latitude: 52.37, Longitude: 4.90},
 	{City: "Luxembourg", CountryCode: "lu", Latitude: 49.61, Longitude: 6.13},
+	{City: "Cairo", CountryCode: "eg", Latitude: 30.04, Longitude: 31.24},
 	{City: "Nairobi", CountryCode: "ke", Latitude: -1.29, Longitude: 36.82},
 	{City: "Santiago", CountryCode: "cl", Latitude: -33.45, Longitude: -70.67},
 }
@@ -135,7 +136,7 @@ func (self *countryCheckTestWorld) check() *deriveCountryCheck {
 // that adds 150 ms to every round trip, as a tunnel does. Every one of its
 // round trips is long enough for Japan, so the light-speed check sees
 // nothing, but the German extenders answer 90 ms before the Japanese ones.
-// It is moved to Germany.
+// They name Germany by their detours alone, so the country is unproven.
 func TestCountryCheckSeesThroughACommonDelay(t *testing.T) {
 	world := newCountryCheckTestWorld()
 	extenderNodeIds := world.provenExtenders()
@@ -167,7 +168,94 @@ func TestCountryCheckSeesThroughACommonDelay(t *testing.T) {
 	connect.AssertEqual(t, check.measured, 1)
 	connect.AssertEqual(t, check.agreed, 0)
 	connect.AssertEqual(t, len(check.disagreements), 1)
-	connect.AssertEqual(t, *check.disagreements[0], deriveCountryDisagreement{nodeId: nodeId, listedCountryCode: "jp", measuredCountryCode: "de"})
+	disagreement := check.disagreements[0]
+	connect.AssertEqual(t, []string{disagreement.nodeId, disagreement.listedCountryCode, disagreement.measuredCountryCode}, []string{nodeId, "jp", "de"})
+	connect.AssertEqual(t, disagreement.unproven(), true)
+}
+
+// A move needs the reachable distance of two networks' extenders. A provider that is
+// listed in Japan and stands in Frankfurt is moved while its round trips rule out
+// every place far from Germany. Behind a line that adds 40 ms they still rule out
+// Japan, and Cairo is as possible as Frankfurt: it is dropped. Behind one that adds
+// 150 ms they don't rule out Japan either: Germany is unproven, and no number of runs
+// confirms it. A verdict that was unproven starts over once it is proven.
+func TestCountryCheckMoveNeedsTheReachableDistance(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cairoKm := solve.DistanceKm(countryCheckTestPosition("Munich"), countryCheckTestPosition("Cairo"))
+	for _, c := range []struct {
+		delayMs  float64
+		measured string
+		unproven bool
+	}{
+		{delayMs: 0, measured: "de"},
+		{delayMs: 10, measured: "de"},
+		{delayMs: 40, measured: ""},
+		{delayMs: 150, measured: "de", unproven: true},
+	} {
+		world := newCountryCheckTestWorld()
+		extenderNodeIds := world.provenExtenders()
+		nodeId := world.provider("Tokyo", "Frankfurt")
+		for _, extenderNodeId := range extenderNodeIds {
+			world.ping(nodeId, extenderNodeId, c.delayMs)
+		}
+		check := world.check()
+		connect.AssertEqual(t, len(check.disagreements), 1)
+		disagreement := check.disagreements[0]
+		if disagreement.measuredCountryCode != c.measured || disagreement.unproven() != c.unproven {
+			t.Fatalf("%.0f ms: measured %q, unproven %t, %.0f km from Germany; want %q, %t", c.delayMs, disagreement.measuredCountryCode, disagreement.unproven(), disagreement.reachKm, c.measured, c.unproven)
+		}
+		if c.measured == "" {
+			connect.AssertEqual(t, disagreement.reachKm, cairoKm)
+		} else if !c.unproven && world.settings.MaxMoveReachKm < disagreement.reachKm {
+			t.Fatalf("%.0f ms: moved, and up to %.0f km from Germany", c.delayMs, disagreement.reachKm)
+		}
+
+		previousRunTime, record := time.Time{}, []*model.DeriveCountryVerdict(nil)
+		run := func(i int) *model.DeriveCountryVerdict {
+			runTime := start.Add(time.Duration(i) * 8 * time.Hour)
+			var verdicts []*model.DeriveCountryVerdict
+			verdicts, record, _ = continueCountryVerdicts(check, previousRunTime, record, runTime, world.settings)
+			previousRunTime = runTime
+			return verdicts[0]
+		}
+		for i := range 12 {
+			if want := 0 < i && !c.unproven; run(i).Confirmed != want {
+				t.Fatalf("%.0f ms: run %d confirmed %t, want %t", c.delayMs, i+1, !want, want)
+			}
+		}
+		if c.unproven {
+			disagreement.ruledOut = true
+			for i, want := range []bool{false, true} {
+				if run(12+i).Confirmed != want {
+					t.Fatalf("%.0f ms: run %d of the proven one confirmed %t, want %t", c.delayMs, i+1, !want, want)
+				}
+			}
+		}
+	}
+}
+
+// The log names the totals of the verdicts that lasted, by what they come from, and
+// how far from the named country the providers may be.
+func TestCountryCheckSummarizesTheLastingVerdicts(t *testing.T) {
+	settings := DefaultDeriveCountryCheckSettings()
+	check := &deriveCountryCheck{}
+	verdicts := []*model.DeriveCountryVerdict{}
+	add := func(runs int, disagreement deriveCountryDisagreement) {
+		clientId := server.NewId()
+		disagreement.nodeId = deriveNodeId(model.DerivedLocationNodeKindProvider, clientId)
+		check.disagreements = append(check.disagreements, &disagreement)
+		verdicts = append(verdicts, &model.DeriveCountryVerdict{ClientId: clientId, Runs: runs})
+	}
+	add(2, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 900})
+	add(3, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 1500, probed: true})
+	add(1, deriveCountryDisagreement{measuredCountryCode: "de", ruledOut: true, reachKm: 900})
+	add(2, deriveCountryDisagreement{ruledOut: true, reachKm: 2600, probed: true})
+	add(2, deriveCountryDisagreement{ruledOut: true, reachKm: 9000})
+	add(2, deriveCountryDisagreement{ruledOut: true})
+	add(2, deriveCountryDisagreement{probed: true})
+	add(2, deriveCountryDisagreement{measuredCountryCode: "de", reachKm: 9000})
+	connect.AssertEqual(t, summarizeCountryVerdicts(check, verdicts, settings),
+		"moved 2 (1 probed in the listed country), dropped 3 (1) with the listed country out of reach and 1 (1) by detours, unproven 1 (0); reach of a named country up to 1000 km 1, 1500 km 1, 2000 km 0, 3000 km 1, farther 1")
 }
 
 // Long round trips alone contradict no country: providers that stand where
@@ -424,6 +512,7 @@ func countryCheckTestResult(measured int, measuredCountryCode string, clientIds 
 			nodeId:              deriveNodeId(model.DerivedLocationNodeKindProvider, clientId),
 			listedCountryCode:   "jp",
 			measuredCountryCode: measuredCountryCode,
+			ruledOut:            true,
 		})
 	}
 	return check

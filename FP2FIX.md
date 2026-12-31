@@ -854,6 +854,12 @@ that pings nobody stays as it is.
   and named the same country, or none, both times. When more than 20 providers and
   1% of the measured newly disagree in one run, theirs wait three days
   (`taskworker/work/derive_location_country_check.go`).
+- **A move needs the reachable distance.** Two networks' extenders answered too
+  quickly for any place of the listed country, and for any place farther than 1,500 km
+  from the country the pings name. Where they rule out the listed country alone, the
+  provider is dropped. Where they do not, the other country is `unproven`: the provider
+  is counted and stays where it is listed. Each derivation logs the lasting verdicts of
+  each kind, `[derive]country check, lasting:`.
 - **At most 25 a derivation.** `country_verdicts_per_round` bounds how many
   verdicts one run makes act, those that stand the longest first. The job runs every
   eight hours, so a mistake of the check shows on a few providers for that long.
