@@ -12632,6 +12632,45 @@ var migrations = []any{
 	// lock bound, beside the tables' reads and writes. The running release does
 	// not depend on it; apply it before, or with, the next deploy.
 	newSqlMigration(keyColumnStatisticsSql),
+
+	// A deleted contract leaves no copy of its usage once every SN epoch that
+	// could read it is recorded (db_provider_usage_final.go): replaces the
+	// capture's body under its name; the triggers on transfer_contract and its
+	// partitions keep calling it. A deleting transaction says what is final; the
+	// running release says nothing and keeps copying as before. CREATE OR REPLACE
+	// FUNCTION locks no table and rewrites nothing.
+	newSqlMigration(providerUsageFinalSkipSql),
+
+	// The weekly settlement's answers about a contract's user, given at its close,
+	// and the payer networks a close leaves out of the pool
+	// (contract_usage_answer_schema.go): a nullable column without a default,
+	// under bounded locks that are tried again (db_contract_column_add.go), and a
+	// new table of at most one row, one table a migration. Nothing is rewritten, and a running release reads and
+	// writes neither. Apply before deploying the api, connect and the taskworker.
+	newContractColumnAddMigration(contractUsageAnswerMigrationId, contractUsageAnswerColumn, ""),
+	newSqlMigration(stMeasurementNetworksSchemaSql),
+
+	// The keys that seal and mark the user side of a contract, in an unlogged
+	// table, and the switches of the parts of a contract that name its user
+	// (contract_user_key_schema.go): two new tables, empty, one a migration.
+	// Nothing existing is locked, and a running release reads neither. Apply
+	// before deploying the api, connect and the taskworker.
+	newSqlMigration(contractUserKeySchemaSql),
+	newSqlMigration(contractUserCutSchemaSql),
+
+	// The return list holds the networks and the payer of its contracts itself,
+	// captured from the row before the write that closes it
+	// (contract_unlink_at_close_schema.go): three nullable columns on
+	// contract_origin_linger, under bounded locks that are tried again
+	// (db_contract_column_add.go), and its capture's body. Apply before deploying the api, connect and the taskworker.
+	newContractColumnAddMigration(contractOriginLingerNamesMigrationId, contractOriginLingerNamesColumns, contractOriginLingerCaptureNamesSql),
+
+	// How a backup takes the users of open contracts out of its own copy before
+	// it writes the contracts file (backup_contract_user_schema.go): the
+	// unlink's switch, two nullable columns on contract_user_cut, and a function
+	// that returns the statements as text. Apply before deploying the api,
+	// connect and the taskworker, and before the backup that reads it.
+	newSqlMigration(backupContractUserSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

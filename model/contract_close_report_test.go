@@ -38,6 +38,13 @@ func newCloseReportFixture(t testing.TB) *closeReportFixture {
 	return &closeReportFixture{ctx: ctx, contractId: contractId, otherContractId: otherContractId, sourceId: sourceId, destinationId: destinationId}
 }
 
+// The same for the tests of signed originals, whose operator keeps them.
+func newSignedCloseReportFixture(t testing.TB) *closeReportFixture {
+	t.Helper()
+	keepTestContractUserRecords(t, t.Context())
+	return newCloseReportFixture(t)
+}
+
 // Every report differs in identity unless a test deliberately retains it for replay.
 func (self *closeReportFixture) report() ContractCloseReport {
 	return ContractCloseReport{ReportId: server.NewId(), ContractId: self.contractId, ClientId: self.sourceId, AckedByteCount: 20, UnackedByteCount: 7, Checkpoint: true}
@@ -90,7 +97,6 @@ func TestContractCloseReportChangedContentRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, change := range []func(*ContractCloseReport){
-			func(r *ContractCloseReport) { r.ContractId = f.otherContractId },
 			func(r *ContractCloseReport) { r.AckedByteCount++ },
 			func(r *ContractCloseReport) { r.UnackedByteCount++ },
 			func(r *ContractCloseReport) { r.Checkpoint = false },
@@ -103,6 +109,41 @@ func TestContractCloseReportChangedContentRefuses(t *testing.T) {
 			}
 			assertCloseReportCounts(t, f.ctx, f.contractId, 1, 20)
 			assertCloseReportCounts(t, f.ctx, f.otherContractId, 0, 0)
+		}
+	})
+}
+
+// A report's id under another contract. Where the operator keeps the reporter, one id
+// is one report, and the second is refused. The user's reports are kept without the
+// reporter, by their contract: there the same id is that contract's own report. Each
+// contract counts it once, as it would count a report with an id of its own.
+func TestContractCloseReportIdUnderAnotherContract(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		signed := newSignedCloseReportFixture(t)
+		report := signed.report()
+		if applied, err := CloseContractWithReport(signed.ctx, report); err != nil || !applied {
+			t.Fatal(applied, err)
+		}
+		report.ContractId = signed.otherContractId
+		if applied, err := CloseContractWithReport(signed.ctx, report); applied || !errors.Is(err, ErrContractCloseReportConflict) {
+			t.Fatal("a kept reporter's id was taken for two contracts", applied, err)
+		}
+		assertCloseReportCounts(t, signed.ctx, signed.contractId, 1, 20)
+		assertCloseReportCounts(t, signed.ctx, signed.otherContractId, 0, 0)
+
+		setContractUserCutTest(t, signed.ctx, &ContractUserCutChange{SideRecords: ContractUserCutDefault})
+		f := newCloseReportFixture(t)
+		report = f.report()
+		for _, contractId := range []server.Id{f.contractId, f.otherContractId} {
+			report.ContractId = contractId
+			for i, want := range []bool{true, false} {
+				if applied, err := CloseContractWithReport(f.ctx, report); err != nil || applied != want {
+					t.Fatalf("delivery %d of a contract's report: applied %t, %v", i+1, applied, err)
+				}
+			}
+			assertCloseReportCounts(t, f.ctx, contractId, 1, 20)
 		}
 	})
 }
@@ -158,7 +199,13 @@ func waitCloseReportDatabaseConflict(t testing.TB, ctx context.Context, tx serve
 // either the contract-row lock or the owner/report unique constraint, as applicable.
 func exerciseCloseReportConcurrent(t testing.TB, changedContract, cancelContender bool) {
 	t.Helper()
-	f := newCloseReportFixture(t)
+	newFixture := newCloseReportFixture
+	if changedContract {
+		// only a kept reporter makes one id one report across contracts
+		// (TestContractCloseReportIdUnderAnotherContract)
+		newFixture = newSignedCloseReportFixture
+	}
+	f := newFixture(t)
 	first := f.report()
 	second := first
 	if changedContract {

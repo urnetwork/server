@@ -39,7 +39,7 @@ func TestContractInventoryActualCloseRetainsOriginalAcrossRetryAndRotation(t *te
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{72}, 32))
 		first := signCloseInventory(t, f.report(), 1, 20, [32]byte{}, key)
 		if applied, err := CloseContractWithReport(f.ctx, first); err != nil || !applied {
@@ -73,7 +73,7 @@ func TestContractInventoryChangedCompanionAndForeignTupleRefuse(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{74}, 32))
 		report := signCloseInventory(t, f.report(), 1, 20, [32]byte{}, key)
 		if _, err := CloseContractWithReport(f.ctx, report); err != nil {
@@ -102,7 +102,7 @@ func TestContractInventoryCanceledOwnerRollsBackAndHealthyRetryContinues(t *test
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		report := signCloseInventory(t, f.report(), 1, 20, [32]byte{}, ed25519.NewKeyFromSeed(bytes.Repeat([]byte{75}, 32)))
 		ctx, cancel := context.WithCancel(f.ctx)
 		cancel()
@@ -120,7 +120,7 @@ func TestStClosedWorkWindowRetainsCanceledOpenAndCreditedOriginals(t *testing.T)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		start := server.NowUtc().Add(-time.Minute)
 		end := start.Add(time.Hour)
 		// Keep the other actual contract open and close this original normally.

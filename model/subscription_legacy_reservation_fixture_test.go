@@ -88,7 +88,7 @@ func requireLegacySettlementTestState(t testing.TB, ctx context.Context, f netEs
 	server.Db(ctx, func(conn server.PgConn) {
 		var gotTerminal, settled bool
 		var gotCredit ByteCount
-		server.Raise(conn.QueryRow(ctx, `SELECT outcome IS NOT NULL,(SELECT settled FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2),
+		server.Raise(conn.QueryRow(ctx, `SELECT outcome IS NOT NULL,`+contractTestChargedSql+`,
           (SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2)
           FROM transfer_contract WHERE contract_id=$1`, id, f.balanceId).Scan(&gotTerminal, &settled, &gotCredit))
 		if gotTerminal != terminal || settled != terminal || gotCredit != credit {

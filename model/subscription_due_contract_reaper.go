@@ -155,6 +155,14 @@ type dueContractReaper struct {
 	maxRowsPerSecond       float64
 	// the pass starts no batch at or after this
 	budgetEnd time.Time
+	// the horizon reaper's settings, whose control says whether copies of
+	// final usage are kept
+	horizonSettings *ContractHorizonSettings
+	// The time its batches name as final, nil to copy every credit-bearing
+	// contract to the usage archive (contract_usage_final.go). A due contract
+	// is older than every week the archive keeps, so its copy would land in
+	// the archive's default partition, which is never dropped.
+	usageFinalTime *time.Time
 }
 
 // A pass ending at the reaper's run budget or at runEnd, whichever is first.
@@ -168,6 +176,7 @@ func newDueContractReaper(minTime time.Time, minStragglerCreateTime time.Time, b
 		minStragglerCreateTime: minStragglerCreateTime.UTC(),
 		batchSize:              batchSize,
 		maxRowsPerSecond:       dueContractReapMaxRowsPerSecond,
+		horizonSettings:        DefaultContractHorizonSettings(),
 		budgetEnd:              budgetEnd,
 	}
 }
@@ -176,6 +185,7 @@ func newDueContractReaper(minTime time.Time, minStragglerCreateTime time.Time, b
 // ends. The budget is checked before each batch, so a pass never starts one
 // after it. A raise other than a bound of this pass propagates, as before.
 func (self *dueContractReaper) removeDue(ctx context.Context) (stop string) {
+	self.usageFinalTime = readContractUsageFinalTime(ctx, self.horizonSettings)
 	for {
 		if !server.NowUtc().Before(self.budgetEnd) {
 			stop = dueContractReapStopBudget
@@ -354,6 +364,7 @@ func (self *dueContractReaper) removeBatch(ctx context.Context) (processedCount 
 			dueContractReapBatchObserved(ctx, tx, candidateIds)
 		}
 		server.RaisePgResult(tx.Exec(ctx, dueContractDeleteDependentsSql, candidateIds))
+		setContractUsageFinalInTx(ctx, tx, self.usageFinalTime)
 		result, err := tx.Query(
 			ctx,
 			`

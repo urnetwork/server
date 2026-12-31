@@ -225,12 +225,29 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // Then the key columns without planner statistics, 1094
 // (key_column_statistics_schema.go): a setting of two small tables that no statement
 // depends on. It takes no allowance: it is applied with the head it ships in.
-// Binaries require the full head 1094. Pinned to this list: whoever appends
-// migration 1095 updates this test, and decides there whether binaries with it
+// Then the usage archive's capture without a copy of final usage, 1095
+// (db_provider_usage_final.go): a function's new body. A head without it copies as
+// before, but the release that ships with it is not tried on such a head, so it takes
+// no allowance.
+// Then the settlement's answers about a contract's user, 1096, and the payers a close
+// leaves out, 1097 (contract_usage_answer_schema.go): a nullable column that every
+// close writes and a new table that every close reads; a head without them fails those
+// statements, so they take no allowance.
+// Then the keys of the contracts' user side and their switches, 1098 and 1099
+// (contract_user_key_schema.go): two new tables that the api, connect and the
+// taskworker that ship with them read; a head without them fails those reads, so they
+// take no allowance.
+// Then the return list's own networks and payer, 1100
+// (contract_unlink_at_close_schema.go): nullable columns that the reads of return
+// traffic name; a head without them fails those reads, so they take no allowance. Then
+// how a backup leaves users out, 1101 (backup_contract_user_schema.go): a switch's
+// columns and two functions; the binaries read the switch, so it takes no allowance.
+// Binaries require the full head 1101. Pinned to this list: whoever appends
+// migration 1102 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1094 || required != 1094 {
-		t.Fatalf("%d migrations require head %d, want 1094 requiring 1094", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1101 || required != 1101 {
+		t.Fatalf("%d migrations require head %d, want 1101 requiring 1101", count, required)
 	}
 }
 

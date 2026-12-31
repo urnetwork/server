@@ -188,24 +188,26 @@ func newForceCloseDisputeFixtureWithReports(t testing.TB, ctx context.Context, h
 	}
 }
 
-// Reads exact fixture rows; a missing or duplicated escrow row is a fixture failure.
+// Reads exact fixture rows; a missing or duplicated row is a fixture failure. The
+// escrow row goes with its applied debit: then the charge is what the provider was
+// credited (contract_test_charge_test.go), beside the payer's balance.
 func (self *forceCloseDisputeFixture) state(t testing.TB, ctx context.Context) forceCloseDisputeState {
 	t.Helper()
 	state := forceCloseDisputeState{}
 	server.Db(ctx, func(conn server.PgConn) {
 		rows, err := conn.Query(ctx, `
             SELECT coalesce(c.outcome,''), c.dispute, c.open,
-                   coalesce(c.close_time::text,''), e.settled,
-                   coalesce(e.payout_byte_count,0), b.balance_byte_count,
+                   coalesce(c.close_time::text,''), `+contractTestChargedSql+`,
+                   coalesce(`+contractTestChargeByteCountSql+`,0), b.balance_byte_count,
                    s.used_transfer_byte_count, d.used_transfer_byte_count,
-                   s.checkpoint, d.checkpoint, e.redis_reserved
+                   s.checkpoint, d.checkpoint, coalesce(e.redis_reserved,true)
             FROM transfer_contract c
-            JOIN transfer_escrow e ON e.contract_id=c.contract_id
-            JOIN transfer_balance b ON b.balance_id=e.balance_id
+            LEFT JOIN transfer_escrow e ON e.contract_id=c.contract_id
+            JOIN transfer_balance b ON b.balance_id=$2
             JOIN contract_close s ON s.contract_id=c.contract_id AND s.party='source'
             JOIN contract_close d ON d.contract_id=c.contract_id AND d.party='destination'
             WHERE c.contract_id=$1
-        `, self.contractId)
+        `, self.contractId, self.balanceId)
 		server.WithPgResult(rows, err, func() {
 			if !rows.Next() {
 				t.Fatal("synthetic contract state missing")

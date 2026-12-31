@@ -60,15 +60,14 @@ func deadlineTurnDebitTestJournal(t testing.TB, ctx context.Context, balanceId s
 	return
 }
 
-// Each escrow of the contracts: whether it is settled and its payout, -1 for
-// none.
+// Each contract: whether it is charged and its bytes, -1 for none.
 func deadlineTurnDebitTestEscrows(t testing.TB, ctx context.Context, contractIds []server.Id) (settled []bool, payouts []ByteCount) {
 	t.Helper()
 	server.Db(ctx, func(conn server.PgConn) {
 		for _, contractId := range contractIds {
 			var isSettled bool
 			var payout ByteCount
-			server.Raise(conn.QueryRow(ctx, `SELECT settled,COALESCE(payout_byte_count,-1) FROM transfer_escrow WHERE contract_id=$1`, contractId).Scan(&isSettled, &payout))
+			server.Raise(conn.QueryRow(ctx, `SELECT `+contractTestChargedSql+`,COALESCE(`+contractTestChargeByteCountSql+`,-1)`, contractId).Scan(&isSettled, &payout))
 			settled = append(settled, isSettled)
 			payouts = append(payouts, payout)
 		}

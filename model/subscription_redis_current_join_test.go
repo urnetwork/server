@@ -152,6 +152,8 @@ func TestRedisCurrentJoinRecoveryUnderstandsReducedAppliedDebit(t *testing.T) {
 			credit, token, allocation, payout, debt ByteCount
 			pending, applied                        int
 			marker                                  bool
+			// the finished debit took its reservation row away
+			gone bool
 		}
 		providerFixture := &forceCloseDisputeFixture{contractId: contract.ContractId, providerNetworkId: f.destinationNetworkId}
 		providerWant := forceCloseProviderProjection{}
@@ -161,9 +163,16 @@ func TestRedisCurrentJoinRecoveryUnderstandsReducedAppliedDebit(t *testing.T) {
 			if credit != want.credit || pending != want.pending || applied != want.applied || Testing_NetEscrowByteCount(ctx, f.balanceId) != want.token {
 				t.Fatalf("recovery conservation credit=%d pending=%d applied=%d; want=%+v", credit, pending, applied, want)
 			}
+			if want.gone {
+				requireTestContractRowGone(t, ctx, contract.ContractId)
+			}
 			server.Db(ctx, func(conn server.PgConn) {
 				var allocation, payout, debt ByteCount
 				var marked bool
+				if want.gone {
+					// what was charged is the provider's credit below and the grant's above
+					return
+				}
 				server.Raise(conn.QueryRow(ctx, `SELECT balance_byte_count,COALESCE(payout_byte_count,0),redis_reserved FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2`, contract.ContractId, f.balanceId).Scan(&allocation, &payout, &marked))
 				server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(sum(debit_byte_count),0) FROM transfer_debit_journal WHERE contract_id=$1 AND balance_id=$2`, contract.ContractId, f.balanceId).Scan(&debt))
 				if !marked || allocation != want.allocation || payout != want.payout || debt != want.debt {
@@ -230,7 +239,7 @@ func TestRedisCurrentJoinRecoveryUnderstandsReducedAppliedDebit(t *testing.T) {
 		if err != nil || n != 0 || released != 1 || busy || credit != 989 || pending+applied != 0 {
 			t.Fatal("writeback replay re-debited recovered credit", credit, pending, applied, err)
 		}
-		want.applied, want.debt = 0, 0
+		want.applied, want.debt, want.gone = 0, 0, true
 		requireState(want)
 		server.RunPosts(ctx, posts...)
 		ReconcileRedisContractReservation(ctx, contract.ContractId)

@@ -115,8 +115,8 @@ func requireDeadlineDeferredCommit(t testing.TB, ctx context.Context, f netEscro
 		var balance, payout, pending ByteCount
 		var journals int
 		server.Raise(conn.QueryRow(ctx, `SELECT outcome='settled' AND NOT dispute,
-			(SELECT settled FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2),
-			(SELECT payout_byte_count FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2),
+			`+contractTestChargedSql+`,
+			`+contractTestChargeByteCountSql+`,
 			(SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$2),
 			(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1),
 			COALESCE((SELECT debit_byte_count FROM transfer_debit_journal WHERE contract_id=$1 AND balance_id=$2 AND NOT applied),0)

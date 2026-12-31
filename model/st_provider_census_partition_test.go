@@ -44,13 +44,15 @@ func addStCensusPartitionTestContract(t testing.TB, ctx context.Context, closeTi
 	contractId := addStContractUsageSnapshotTestRow(t, ctx, closeTime, &contractUsageSnapshot{
 		Version: 1, ByteCount: 7, Providers: []contractProviderUsage{{ClientId: server.NewId(), NetworkId: server.NewId(), ByteCount: 7}},
 	})
+	// one side reports from one device
+	clientId := server.NewId()
 	server.Tx(ctx, func(tx server.PgTx) {
 		for _, reportId := range reportIds {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO contract_close_report (contract_id,party,report_id,used_transfer_byte_count,checkpoint) VALUES ($1,'source',$2,7,false)`, contractId, reportId))
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO contract_close_report_evidence (client_id,report_id,contract_id,party,acked_byte_count,unacked_byte_count,checkpoint,accepted_at)
 				VALUES ($1,$2,$3,'source',7,0,false,$4)
-			`, server.NewId(), reportId, contractId, closeTime))
+			`, clientId, reportId, contractId, closeTime))
 		}
 	})
 	return contractId

@@ -622,10 +622,11 @@ func writeContractLegacySettlementInTx(ctx context.Context, tx server.PgTx, cont
 				SET balance_byte_count=balance_byte_count-$2 WHERE balance_id=$1`, charge.balanceId, charge.byteCount))
 		}
 	}
+	nameless := contractUserCuts.get(ctx, tx).SideRecords
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-		for key, payout := range decision.sweeps {
-			batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-				payout.payoutByteCount, payout.payout, payout.providerPayouts)
+		for _, sweep := range contractSweeps(contractId, decision.sweeps, nameless) {
+			batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+				sweep.payoutByteCount, sweep.payout, sweep.providerPayouts)
 		}
 		queueEscrowSettlementUpdates(batch, contractId, settleTime, decision.payouts)
 	})

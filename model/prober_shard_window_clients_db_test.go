@@ -126,7 +126,7 @@ func TestProberShardWindowStepRemovesASettledPassWindowsAndKeepsItsIdentity(t *t
 		if registered, state, _ := proberRetentionTestRegistered(t, ctx, owner.Key); !registered || state != "draining" {
 			t.Fatalf("the pass's registry row is %s, want draining", state)
 		}
-		if rows := proberRetentionTestContractRows(t, ctx, []server.Id{contractId}); rows["transfer_contract"] != 1 || rows["transfer_escrow"] != 1 {
+		if rows := proberRetentionTestContractRows(t, ctx, []server.Id{contractId}); rows["transfer_contract"] != 1 || rows["contract_close"] != 2 || rows["transfer_escrow"] != 0 {
 			t.Fatalf("the window step changed the pass's contract: %v", rows)
 		}
 

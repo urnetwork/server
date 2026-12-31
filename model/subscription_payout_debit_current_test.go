@@ -114,12 +114,11 @@ func assertCurrentPayoutDebitTestConsumptionAndDrain(t testing.TB, ctx context.C
 		server.Db(ctx, func(conn server.PgConn) {
 			var valid bool
 			server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(bool_and(COALESCE(
-				escrow.balance_byte_count=expected.reserved AND escrow.redis_reserved
-				AND contract.outcome IS NOT NULL AND contract.payer_network_id=$6
+				contract.outcome IS NOT NULL AND contract.payer_network_id=$6
 				AND CASE WHEN expected.position<=$5 THEN
-					escrow.settled AND escrow.settle_time IS NOT NULL AND escrow.payout_byte_count=expected.consumed
-					AND journal.contract_id IS NULL
-				ELSE NOT escrow.settled AND escrow.settle_time IS NULL AND escrow.payout_byte_count IS NULL
+					escrow.contract_id IS NULL AND journal.contract_id IS NULL
+					AND expected.consumed=`+contractTestReportedByteCountSql+`
+				ELSE escrow.balance_byte_count=expected.reserved AND escrow.redis_reserved AND NOT escrow.settled AND escrow.settle_time IS NULL AND escrow.payout_byte_count IS NULL
 					AND journal.contract_id IS NOT NULL AND NOT journal.applied AND journal.debit_byte_count=expected.consumed
 				END,false)),false)
 				FROM unnest($2::uuid[],$3::bigint[],$4::bigint[]) WITH ORDINALITY AS expected(contract_id,reserved,consumed,position)
@@ -140,12 +139,12 @@ func assertCurrentPayoutDebitTestConsumptionAndDrain(t testing.TB, ctx context.C
 			}
 			if drained == len(contractIds) {
 				var escrows string
-				server.Raise(conn.QueryRow(ctx, `SELECT jsonb_agg(to_jsonb(escrow) ORDER BY contract_id)::text
+				server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(escrow) ORDER BY contract_id),'[]')::text
 					FROM transfer_escrow escrow WHERE balance_id=$1`, balanceId).Scan(&escrows))
 				if settledEscrows == "" {
 					settledEscrows = escrows
 				} else if settledEscrows != escrows {
-					t.Fatal("debit replay changed settled escrow metadata")
+					t.Fatal("debit replay changed the grant's reservation rows")
 				}
 			}
 		})

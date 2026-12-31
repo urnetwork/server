@@ -70,10 +70,11 @@ func (self *snHoldTestChain) record(t testing.TB, ctx context.Context, epoch int
 // margin) stay live, one 15 days old stays, and one 19 days old goes, into the
 // archive, as at 18 days before the hold. The contract days' retirement
 // follows the same 18 days. Once epoch 9 is recorded the floor is a week
-// before epoch 10's window, 17 days: the contract 17.5 days old goes, the one
-// 16.5 days old stays. Once epoch 10 is recorded and epoch 11 opens, the floor
-// is 10 days back and 16 days applies: the contract 16.5 days old goes, into
-// the archive, and only the one 15 days old stays.
+// before epoch 10's window, 17 days: the contract 17.5 days old goes, without
+// a copy since no epoch reads it any more, the one 16.5 days old stays. Once
+// epoch 10 is recorded and epoch 11 opens, the floor is 10 days back and 16
+// days applies: the contract 16.5 days old goes, without a copy too, and only
+// the one 15 days old stays.
 func TestContractHorizonKeepsAnUnrecordedSnEpochAtSixteenDays(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -110,6 +111,10 @@ func TestContractHorizonKeepsAnUnrecordedSnEpochAtSixteenDays(t *testing.T) {
 			rows, archived := countHorizonTestRows(t, ctx, contract.contractId)
 			return rows == [6]int{} && archived == 1
 		}
+		goneWithoutCopy := func(contract *horizonTestContract) bool {
+			rows, archived := countHorizonTestRows(t, ctx, contract.contractId)
+			return rows == [6]int{} && archived == 0
+		}
 		setHorizonTestControl(t, ctx, map[string]string{"mode": "on", horizonTestDaysField: "16"})
 		run := func() *ContractHorizonReport {
 			report, _, err := RemoveContractsPastHorizon(ctx, now, ContractHorizonCursor{}, horizonTestSettings())
@@ -132,7 +137,7 @@ func TestContractHorizonKeepsAnUnrecordedSnEpochAtSixteenDays(t *testing.T) {
 		if !live(recent) || !archivedGone(pastHold) {
 			t.Fatalf("past the 18-day hold the contract 19 days old stays (%t), or the one 15 days old went (%t)", live(pastHold), !live(recent))
 		}
-		if !report.HorizonTime.Equal(now.Add(-18*day)) || report.Deleted["transfer_contract"] != 1 || report.Archived != 1 {
+		if !report.HorizonTime.Equal(now.Add(-18*day)) || report.Deleted["transfer_contract"] != 1 || report.Archived != 1 || report.FinalUsage != 0 {
 			t.Fatalf("the horizon held by epoch 9 is not 18 days: %s, %+v", now.Sub(report.HorizonTime), report)
 		}
 		if retention := dayRetention(); retention != 18*day {
@@ -141,9 +146,9 @@ func TestContractHorizonKeepsAnUnrecordedSnEpochAtSixteenDays(t *testing.T) {
 
 		chain.record(t, ctx, 9)
 		report = run()
-		if !archivedGone(inMargin) || !live(inWindow) || !live(recent) {
-			t.Fatalf("with epoch 9 recorded the horizon is not epoch 10's floor, 17 days: 17.5 days old gone %t, 16.5 live %t, 15 live %t; horizon %s",
-				archivedGone(inMargin), live(inWindow), live(recent), now.Sub(report.HorizonTime))
+		if !goneWithoutCopy(inMargin) || !live(inWindow) || !live(recent) || report.Archived != 0 || report.FinalUsage != 1 {
+			t.Fatalf("with epoch 9 recorded the horizon is not epoch 10's floor, 17 days: 17.5 days old gone without a copy %t, 16.5 live %t, 15 live %t; horizon %s",
+				goneWithoutCopy(inMargin), live(inWindow), live(recent), now.Sub(report.HorizonTime))
 		}
 		if !report.HorizonTime.Equal(now.Add(-17 * day)) {
 			t.Fatalf("the horizon held by epoch 10 is not 17 days: %s", now.Sub(report.HorizonTime))
@@ -152,9 +157,9 @@ func TestContractHorizonKeepsAnUnrecordedSnEpochAtSixteenDays(t *testing.T) {
 		chain.record(t, ctx, 10)
 		chain.epoch(t, ctx, 11, 3*day, "open")
 		report = run()
-		if !archivedGone(inWindow) || !live(recent) {
-			t.Fatalf("with epochs 9 and 10 recorded the 16-day horizon does not apply: 16.5 days old gone %t, 15 live %t; horizon %s",
-				archivedGone(inWindow), live(recent), now.Sub(report.HorizonTime))
+		if !goneWithoutCopy(inWindow) || !live(recent) {
+			t.Fatalf("with epochs 9 and 10 recorded the 16-day horizon does not apply: 16.5 days old gone without a copy %t, 15 live %t; horizon %s",
+				goneWithoutCopy(inWindow), live(recent), now.Sub(report.HorizonTime))
 		}
 		if !report.HorizonTime.Equal(now.Add(-16 * day)) {
 			t.Fatalf("the horizon is not the control's 16 days: %s", now.Sub(report.HorizonTime))

@@ -105,8 +105,10 @@ func ProviderUsageArchiveKeepsSql(row string) string {
 	)`
 }
 
-// The capture's body from the migration that skips zero-byte snapshots on.
-var ProviderUsageArchiveCaptureFunctionBodySql = `
+// The capture's body as the migration that skips zero-byte snapshots published
+// it. That migration's SQL keeps it byte for byte;
+// ProviderUsageArchiveCaptureFunctionBodySql replaces it.
+var ProviderUsageArchiveCaptureZeroByteFunctionBodySql = `
 BEGIN
 	IF ` + ProviderUsageArchiveKeepsSql("OLD") + ` THEN
 		INSERT INTO st_provider_usage_archive (contract_id,outcome,close_time,provider_usage)
@@ -122,12 +124,13 @@ END
 // body at their next call.
 var providerUsageArchiveZeroByteSkipSql = `
 	CREATE OR REPLACE FUNCTION transfer_contract_usage_archive_capture()
-	RETURNS trigger LANGUAGE plpgsql AS $archive_capture$` + ProviderUsageArchiveCaptureFunctionBodySql + `$archive_capture$;
+	RETURNS trigger LANGUAGE plpgsql AS $archive_capture$` + ProviderUsageArchiveCaptureZeroByteFunctionBodySql + `$archive_capture$;
 `
 
-// The version of the migration that installs ProviderUsageArchiveCaptureFunctionBodySql,
-// its position in the migration list, for the monitor's contract of the
-// capture. Zero when the list lacks it.
+// The version of the migration that installs
+// ProviderUsageArchiveCaptureZeroByteFunctionBodySql, its position in the
+// migration list, for the monitor's contract of the capture. Zero when the
+// list lacks it.
 func ProviderUsageArchiveZeroByteSkipMigrationVersion() int {
 	return sqlMigrationVersion(providerUsageArchiveZeroByteSkipSql)
 }

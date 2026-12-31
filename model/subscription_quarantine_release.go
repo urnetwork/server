@@ -110,6 +110,7 @@ func ReleaseQuarantinedContractReservation(
 		return &QuarantineReservationReleaseResult{}, nil
 	}
 	if !server.NowUtc().Before(createTime.Add(quarantineReservationReleaseHorizon)) {
+		removeReleasedContractEscrows(ctx, args.ContractId)
 		return &QuarantineReservationReleaseResult{LeaseEnded: true}, nil
 	}
 	if !terminal {
@@ -124,6 +125,7 @@ func ReleaseQuarantinedContractReservation(
 		releaseErr = err
 	})
 	if releaseErr == nil {
+		removeReleasedContractEscrows(ctx, args.ContractId)
 		return &QuarantineReservationReleaseResult{}, nil
 	}
 	// The pending row counts this task's earlier failures. If it cannot be
@@ -140,6 +142,24 @@ func ReleaseQuarantinedContractReservation(
 		return nil, releaseErr
 	}
 	return nil, task.WithRetryDelay(releaseErr, quarantineReservationReleaseRetryDelay(errorCount, mathrand.Float64()))
+}
+
+// Removes the escrow rows of a closed contract without a debit, once its
+// reservation is released: a debit's own cleanup would
+// (transferDebitRemoveEscrowsSql), and each row names the paying balance.
+func removeReleasedContractEscrows(ctx context.Context, contractId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		if !contractUserCuts.get(ctx, tx).SideRecords {
+			return
+		}
+		server.RaisePgResult(tx.Exec(ctx, `
+			DELETE FROM transfer_escrow
+			WHERE
+				contract_id = $1 AND
+				EXISTS (SELECT 1 FROM transfer_contract WHERE contract_id = $1 AND outcome IS NOT NULL) AND
+				NOT EXISTS (SELECT 1 FROM transfer_debit_journal WHERE contract_id = $1)
+		`, contractId))
+	}, server.TxReadCommitted)
 }
 
 // Below the cap, the delay doubles from the base per earlier failure and adds

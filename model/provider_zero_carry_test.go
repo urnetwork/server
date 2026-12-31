@@ -322,7 +322,7 @@ func TestProviderZeroCarrySqlIsBounded(t *testing.T) {
 	for _, part := range []string{
 		providerZeroCarryCountedSql("older"),
 		fmt.Sprintf("(older.provider_usage->>'byte_count')::numeric END >= %d\n", ProviderZeroCarryMaxCarriedByteCount),
-		"OR NOT " + providerZeroCarryAgedSql("older") + ")",
+		"OR NOT (" + providerZeroCarryAgedSql("older") + "))",
 	} {
 		if !strings.Contains(older, part) {
 			t.Errorf("the search's carrying contract lacks %q:\n%s", part, older)

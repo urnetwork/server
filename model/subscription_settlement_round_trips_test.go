@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -99,16 +100,36 @@ func (self *settlementTrace) take() []settlementRoundTrip {
 	return trips
 }
 
+// Reads the value and keeps it until the returned release, however long that takes.
+func holdContractTxCache[T any](ctx context.Context, cache *contractTxCache[T]) (release func()) {
+	start, clock := time.Now(), cache.now
+	cache.now = func() time.Time { return start }
+	cache.forget()
+	server.Db(ctx, func(conn server.PgConn) { cache.get(ctx, conn) })
+	return func() { cache.now = clock }
+}
+
 // Installs the trace on the fixture pools. The caller defers the returned
 // close inside its environment callback, as server.TestPgQueryScope requires.
+// Until then the process keeps what it reads every 30 seconds and not at every
+// close, its switches and what it knows of the networks: read again in between,
+// it would be one statement more of whichever close came first.
 func traceSettlementRoundTrips(t testing.TB, ctx context.Context) (*settlementTrace, func()) {
 	t.Helper()
+	releases := []func(){
+		holdContractTxCache(ctx, contractUserCuts),
+		holdContractTxCache(ctx, contractMeasurementNetworks),
+		holdContractTxCache(ctx, contractPlatformEndpoints),
+	}
 	trace := &settlementTrace{}
 	scope, err := server.NewTestPgQueryScope(ctx, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return trace, func() {
+		for _, release := range releases {
+			release()
+		}
 		if err := scope.Close(); err != nil {
 			t.Error(err)
 		}
@@ -176,6 +197,11 @@ func settlementComparableStatements(statements []settlementStatement, names map[
 			return "nil"
 		case time.Time, *time.Time:
 			return "time"
+		case *contractUsageSnapshot:
+			// as it is sent: what its close answers from is not
+			sent, err := json.Marshal(v)
+			server.Raise(err)
+			return replace.Replace(string(sent))
 		case []byte:
 			if !utf8.Valid(v) {
 				return hex.EncodeToString(v)
@@ -283,18 +309,38 @@ func (self *settlementTestParties) legacyContract(t testing.TB, ctx context.Cont
 	return escrow.ContractId
 }
 
+// The contract's own id and the ids made from it, which stand where a row named the
+// user. Each is replaced by its side or place, so one of another contract, or one in
+// another place, stays and differs.
+func settlementContractNames(contractId server.Id) map[server.Id]string {
+	names := map[server.Id]string{contractId: "contract"}
+	for _, party := range []ContractParty{ContractPartySource, ContractPartyDestination} {
+		names[contractNamelessReporterId(contractId, party)] = "reporter of the " + string(party)
+	}
+	for place := range 4 {
+		names[contractNamelessId("sweep balance", contractId, strconv.Itoa(place))] = fmt.Sprintf("sweep balance %d", place)
+	}
+	return names
+}
+
 // The rows a settlement can write for one contract and its grants, each
 // without its time columns, which the clock decides, and with the contract's
-// own id and its reports' ids replaced, so twin contracts compare.
+// own id, the ids made from it and its reports' ids replaced, so twin contracts
+// compare.
 func settlementStateIn(ctx context.Context, query server.PgCanQuery, contractId server.Id, balanceIds []server.Id) []string {
 	state := []string{}
+	replaced := []string{}
+	for id, name := range settlementContractNames(contractId) {
+		replaced = append(replaced, id.String(), name)
+	}
+	names := strings.NewReplacer(replaced...)
 	read := func(label string, sql string, args ...any) {
 		rows, err := query.Query(ctx, sql, args...)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				var value string
 				server.Raise(rows.Scan(&value))
-				state = append(state, label+" "+strings.ReplaceAll(value, contractId.String(), "contract"))
+				state = append(state, label+" "+names.Replace(value))
 			}
 		})
 	}
@@ -366,7 +412,8 @@ func TestContractCloseSettlementRoundTrips(t *testing.T) {
 			if sequential {
 				traced = withSequentialSettlement(traced)
 			}
-			trips := closeTrips{names: map[server.Id]string{contractId: "contract", sender.ReportId: "sender-report", receiver.ReportId: "receiver-report"}}
+			trips := closeTrips{names: settlementContractNames(contractId)}
+			trips.names[sender.ReportId], trips.names[receiver.ReportId] = "sender-report", "receiver-report"
 			trace.take()
 			if applied, err := CloseContractWithReport(traced, sender); !applied || err != nil {
 				t.Fatal("sender's final was not admitted", applied, err)
@@ -737,7 +784,7 @@ func TestSettlementMatchesSequentialSettlement(t *testing.T) {
 			trips := roundTrips[path]
 			roundTrips[path] = [2]int{trips[0] + sequential.RoundTrips, trips[1] + batched.RoundTrips}
 
-			names := map[server.Id]string{contractId: "contract"}
+			names := settlementContractNames(contractId)
 			sequentialStatements := settlementComparableStatements(sequential.Statements, names)
 			batchedStatements := settlementComparableStatements(batched.Statements, names)
 			batchedRaw := batched.Statements
@@ -1115,8 +1162,9 @@ func settleEscrowWithOptionsInTxSequential(ctx context.Context, tx server.PgTx, 
 		if 0 < len(participantSweepPayouts) {
 			writePayouts := func(tx server.PgTx) {
 				server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-					for key, payout := range participantSweepPayouts {
-						batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
+					for _, sweep := range contractSweeps(contractId, participantSweepPayouts, contractUserCuts.get(ctx, tx).SideRecords) {
+						payout := sweep.participantSweepPayout
+						batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
 							payout.payoutByteCount, payout.payout, payout.providerPayouts)
 					}
 				})

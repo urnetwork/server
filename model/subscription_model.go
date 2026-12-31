@@ -3601,8 +3601,20 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		returnErr = fmt.Errorf("Contract not found: %s", contractId.String())
 		return
 	}
+	if party == "" && requestedParty == "" && outcome != nil {
+		// The contract is over and its user was taken out of the row, so a late
+		// report from the user matches neither end. It is answered as the user's:
+		// an exact retry is known again, anything else came too late.
+		switch (server.Id{}) {
+		case sourceId:
+			party = ContractPartySource
+		case destinationId:
+			party = ContractPartyDestination
+		}
+	}
 	if party == "" {
-		returnErr = fmt.Errorf("Client is not a party to the contract: %s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
+		// the text goes to logs, which must not say who used which provider
+		returnErr = fmt.Errorf("Client is not a party to the contract: %s", contractId.String())
 		return
 	}
 	if reportId != nil {
@@ -3629,12 +3641,11 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		}
 	}
 	if outcome != nil {
-		returnErr = newContractResolvedCloseError(party, *outcome, closeTime,
-			fmt.Sprintf("%s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String()))
+		returnErr = newContractResolvedCloseError(party, *outcome, closeTime, contractId.String())
 		return
 	}
 	if dispute && expiry == nil {
-		returnErr = fmt.Errorf("Contract in dispute: %s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
+		returnErr = fmt.Errorf("Contract in dispute: %s", contractId.String())
 		return
 	}
 
@@ -4195,35 +4206,43 @@ func claimContractOutcomeWithUsageInTx(ctx context.Context, tx server.PgTx, cont
 }
 
 // claimContractOutcomeWithUsageValueInTx's outcome writes, bound to the
-// contract's day (contract_id_day_bound.go).
+// contract's day (contract_id_day_bound.go). The unlinking ones also take the
+// contract's user out of the row (contract_unlink.go) and return the clients it
+// had until then.
 var (
-	claimContractOutcomeSql = boundContractIdEqualities(`
-            UPDATE transfer_contract
-            SET
-                outcome = $2,
-                close_time = clock_timestamp() AT TIME ZONE 'UTC',
-                provider_usage = $3
-            WHERE
-                contract_id = $1 AND
-                outcome IS NULL
-            RETURNING close_time, source_id, destination_id
-        `, "contract_id = $1", 1)
+	claimContractOutcomeSql       = claimContractOutcomeStatementSql(false, "")
+	claimContractOutcomeUnlinkSql = claimContractOutcomeStatementSql(false, "$5")
 	// a retired contract's outcome, which also ends its dispute and deadline
-	claimRetiredContractOutcomeSql = boundContractIdEqualities(`
+	claimRetiredContractOutcomeSql       = claimContractOutcomeStatementSql(true, "")
+	claimRetiredContractOutcomeUnlinkSql = claimContractOutcomeStatementSql(true, "$6")
+)
+
+func claimContractOutcomeStatementSql(retired bool, unlinkKeepPayer string) string {
+	assignments := ""
+	if retired {
+		assignments = `,
+                dispute = false,
+                usage_unverified = true,
+                expiration_time = LEAST(COALESCE(expiration_time, $5), $5)`
+	}
+	returning := `close_time, source_id, destination_id`
+	if unlinkKeepPayer != "" {
+		assignments += `,` + contractUnlinkAssignmentsSql(unlinkKeepPayer)
+		returning = `close_time, OLD.source_id, OLD.destination_id`
+	}
+	return boundContractIdEqualities(`
             UPDATE transfer_contract
             SET
                 outcome = $2,
                 close_time = clock_timestamp() AT TIME ZONE 'UTC',
                 provider_usage = $3,
-                dispute = false,
-                usage_unverified = true,
-                expiration_time = LEAST(COALESCE(expiration_time, $4), $4)
+                usage_answer = $4`+assignments+`
             WHERE
                 contract_id = $1 AND
                 outcome IS NULL
-            RETURNING close_time, source_id, destination_id
+            RETURNING `+returning+`
         `, "contract_id = $1", 1)
-)
+}
 
 // Forced reconciliation can retain an existing raw snapshot exactly, including
 // damaged historical evidence. It never replaces immutable attribution.
@@ -4255,11 +4274,19 @@ func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx,
 func claimContractOutcomeRowInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, usage any, retirementTime *time.Time) (claimed bool, closedAt time.Time, sourceId server.Id, destinationId server.Id, returnErr error) {
 	// Return the database clock from the outcome write, avoiding another round
 	// trip while grants are held. The signed original uses this exact stored time.
-	claimSql := claimContractOutcomeSql
-	claimArgs := []any{contractId, outcome, usage}
+	//
+	// The settlement's answers about the contract's user are written with the
+	// snapshot they belong to (contract_usage_answer.go).
+	usage, usageAnswer, unlink := contractUsageArgsInTx(ctx, tx, usage)
+	claimSql, claimUnlinkSql := claimContractOutcomeSql, claimContractOutcomeUnlinkSql
+	claimArgs := []any{contractId, outcome, usage, usageAnswer}
 	if retirementTime != nil {
-		claimSql = claimRetiredContractOutcomeSql
+		claimSql, claimUnlinkSql = claimRetiredContractOutcomeSql, claimRetiredContractOutcomeUnlinkSql
 		claimArgs = append(claimArgs, *retirementTime)
+	}
+	if unlink.user {
+		claimSql = claimUnlinkSql
+		claimArgs = append(claimArgs, unlink.keepPayer)
 	}
 	err := tx.QueryRow(ctx, renderContractIdDays(claimSql, contractId), claimArgs...).Scan(&closedAt, &sourceId, &destinationId)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -4782,11 +4809,13 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 		}
 
 		if 0 < len(participantSweepPayouts) {
+			// fixed here, so a write tried again finds its rows
+			sweeps := contractSweeps(contractId, participantSweepPayouts, contractUserCuts.get(ctx, tx).SideRecords)
 			writePayouts := func(tx server.PgTx) {
 				server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-					for key, payout := range participantSweepPayouts {
-						batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-							payout.payoutByteCount, payout.payout, payout.providerPayouts)
+					for _, sweep := range sweeps {
+						batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+							sweep.payoutByteCount, sweep.payout, sweep.providerPayouts)
 					}
 				})
 			}
@@ -5493,6 +5522,13 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			if !admitted {
 				server.Raise(errTransferBalanceOwnershipBusy)
 			}
+			usageArg, usageAnswer, unlink := contractUsageArgsInTx(ctx, tx, usage)
+			assignments := ""
+			args := []any{openContract.contractId, ContractOutcomeSettled, server.NowUtc(), usageArg, usageAnswer}
+			if unlink.user {
+				assignments = `,` + contractUnlinkAssignmentsSql("$6")
+				args = append(args, unlink.keepPayer)
+			}
 			commandTag := server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -5501,16 +5537,14 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
                         outcome = $2,
                         close_time = $3,
                         usage_unverified = true,
-                        provider_usage = $4
+                        provider_usage = $4,
+                        usage_answer = $5`+assignments+`
                     WHERE
                         contract_id = $1 AND
                         outcome IS NULL AND
                         dispute = false
                 `,
-				openContract.contractId,
-				ContractOutcomeSettled,
-				server.NowUtc(),
-				usage,
+				args...,
 			))
 			claimed = commandTag.RowsAffected() == 1
 			if claimed {
