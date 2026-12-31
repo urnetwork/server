@@ -647,7 +647,8 @@ func openUserModelTerminalHarness(t testing.TB, ctx context.Context, terminal *u
 	t.Cleanup(listener.Close)
 	return func(prompt string) string {
 		t.Helper()
-		command := terminal.command(ctx, terminal.executable, "harness", "--agent="+name)
+		// the line view, which shows the tool results and the retry beside the answer
+		command := terminal.command(ctx, terminal.executable, "harness", "--plain", "--agent="+name)
 		command.Stdin = strings.NewReader(prompt + "\n")
 		output, err := runUserCliWithoutTty(command)
 		if err != nil {

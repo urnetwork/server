@@ -265,7 +265,8 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		t.Fatal(err)
 	}
 
-	// In the terminal she asks it to drop the page. What isn't the agent's to edit it cannot.
+	// In the terminal's line view she asks it to drop the page. A prompt on a pipe without --plain prints the answer
+	// alone (DESIGN-COMPUTE §7.11). What isn't the agent's to edit it cannot.
 	entries := desk.sessionOf(ctx, t, dana.vaultId, runId)
 	protected := userBot7Protected(t, entries)
 	refusals := []*computetest.ScriptedToolCall{}
@@ -293,7 +294,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 			return nil
 		}, text: "The changelog has left my context."})
 	from = desk.events.count()
-	command := desk.cli.command(ctx, desk.cli.executable, "harness", "--agent="+userBot7Agent)
+	command := desk.cli.command(ctx, desk.cli.executable, "harness", "--plain", "--agent="+userBot7Agent)
 	command.Stdin = strings.NewReader(userBot7PagePrompt + "\n")
 	output, err := runUserCliWithoutTty(command)
 	if err != nil {

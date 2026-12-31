@@ -352,11 +352,11 @@ func (self *cacheTeeWorld) prompt(ctx context.Context, text string) {
 	self.awaitSettled(ctx)
 }
 
-// Dana's next message, sent from `ur harness`: what the terminal printed.
+// Dana's next message, sent from `ur harness`'s line view, which shows a cache miss: what the terminal printed.
 func (self *cacheTeeWorld) terminalPrompt(ctx context.Context, text string) string {
 	self.t.Helper()
 	self.promptCount++
-	command := self.cli.command(ctx, self.cli.executable, "harness", "--agent="+self.agent.Name())
+	command := self.cli.command(ctx, self.cli.executable, "harness", "--plain", "--agent="+self.agent.Name())
 	command.Stdin = strings.NewReader(text + "\n")
 	output, err := runUserCliWithoutTty(command)
 	if err != nil {
