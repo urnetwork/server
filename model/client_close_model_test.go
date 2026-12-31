@@ -75,9 +75,9 @@ func TestClientCloseRequestsAreTakenOnce(t *testing.T) {
 	})
 }
 
-// The sender's final settles a contract whose receiver checkpointed (owner,
-// 2026-10-28), and asks a receiver that has not reported for its final
-// (CLIENTCLOSE.md section 3).
+// The sender's final settles a contract whose receiver checkpointed at least
+// its count, and asks a receiver that has counted less, or has not reported,
+// for its final (CLIENTCLOSE.md section 3).
 func TestSourceFinalAsksDestinationToClose(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -123,15 +123,31 @@ func TestSourceFinalAsksDestinationToClose(t *testing.T) {
 			t.Fatal("the sender was asked to close its own final")
 		}
 
-		// counts that disagree beyond the tolerance leave the contract to the
-		// expiry sweep, as before
-		disagreeing := newContract()
-		report(disagreeing, f.destinationId, 1, true)
-		report(disagreeing, f.sourceId, AcceptableTransfersByteDifference+2, false)
-		if final, _, settled := settledDestination(disagreeing); final || settled {
+		// a receiver that counted less than the final has a report to make and is
+		// asked for its final, however much is missing
+		for _, senderByteCount := range []ByteCount{2, AcceptableTransfersByteDifference + 1, AcceptableTransfersByteDifference + 2} {
+			behind := newContract()
+			report(behind, f.destinationId, 1, true)
+			report(behind, f.sourceId, senderByteCount, false)
+			if final, _, settled := settledDestination(behind); final || settled {
+				t.Fatalf("a final of %d bytes above the receiver's checkpoint settled", senderByteCount)
+			}
+			if requests := takeDestination(); !slices.Equal(requests.ContractIds, []server.Id{behind}) || len(requests.PeerIds) != 0 {
+				t.Fatalf("a receiver below a final of %d bytes was asked to close %d contracts and %d peers, want the contract", senderByteCount, len(requests.ContractIds), len(requests.PeerIds))
+			}
+		}
+
+		// one that counted more than the tolerance above the final has none
+		// missing: the contract is left to the expiry sweep
+		ahead := newContract()
+		report(ahead, f.destinationId, AcceptableTransfersByteDifference+2, true)
+		report(ahead, f.sourceId, 1, false)
+		if final, _, settled := settledDestination(ahead); final || settled {
 			t.Fatal("counts beyond the tolerance settled")
 		}
-		takeDestination()
+		if requests := takeDestination(); !requests.Empty() {
+			t.Fatal("a receiver above the final was asked to close")
+		}
 
 		// a receiver that has no report yet is asked for its final
 		unreported := newContract()

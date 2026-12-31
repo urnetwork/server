@@ -425,7 +425,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	}
 	// The lock above owns both the old rolling receipt and the byte increment.
 	// Any refusal rolls back our reservation too.
-	applied, added, completion, settlementUnready := applyLockedContractCloseReportInTx(ctx, tx, report.ContractId, sourceId, destinationId, party, capacity, report.AckedByteCount, report.Checkpoint, &report.ReportId, true)
+	applied, added, completion, settlementUnready := applyLockedContractCloseReportInTx(ctx, tx, report.ContractId, sourceId, destinationId, party, capacity, report.AckedByteCount, report.Checkpoint, &report.ReportId, true, true)
 	if !applied {
 		return contractCloseReportAdmission{}, ErrContractCloseReportClosed
 	}

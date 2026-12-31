@@ -78,8 +78,8 @@ func exerciseContractCompletionRetry(t *testing.T, completion contractCheckpoint
 		prior.ReportId = server.NewId()
 		switch completion {
 		case contractSenderFinalAfterCheckpoint:
-			prior.ClientId, prior.AckedByteCount, prior.Checkpoint = f.destinationId, 9, true
-			report.AckedByteCount = 11
+			prior.ClientId, prior.AckedByteCount, prior.Checkpoint = f.destinationId, 11, true
+			report.AckedByteCount = 9
 		case contractCheckpointAfterSenderFinal:
 			prior.AckedByteCount = 11
 			report.ClientId, report.AckedByteCount, report.Checkpoint = f.destinationId, 11, true
@@ -130,7 +130,7 @@ func TestContractCompletionRetrySenderZeroFinal(t *testing.T) {
 	exerciseContractCompletionRetry(t, contractSenderZeroFinalUnreported, false)
 }
 
-// The sender-after-receiver decision permits a receiver below the exact sender.
+// The sender-after-receiver decision permits a receiver above the exact sender.
 func TestContractCompletionRetrySenderAfterCheckpoint(t *testing.T) {
 	exerciseContractCompletionRetry(t, contractSenderFinalAfterCheckpoint, false)
 }
@@ -262,16 +262,16 @@ func exerciseLegacyContractCompletionRetry(t *testing.T, identified bool) {
 		ctx := t.Context()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		contract := createRedisAdmissionTest(ctx, f, 40)
-		if err := CloseContract(ctx, contract.ContractId, f.destinationId, 9, true); err != nil {
+		if err := CloseContract(ctx, contract.ContractId, f.destinationId, 11, true); err != nil {
 			t.Fatal(err)
 		}
 		reportId := server.NewId()
 		report := func(ctx context.Context) error {
 			if identified {
-				_, err := CloseContractReport(ctx, contract.ContractId, f.sourceId, 11, false, reportId)
+				_, err := CloseContractReport(ctx, contract.ContractId, f.sourceId, 9, false, reportId)
 				return err
 			}
-			return CloseContract(ctx, contract.ContractId, f.sourceId, 11, false)
+			return CloseContract(ctx, contract.ContractId, f.sourceId, 9, false)
 		}
 		interrupted := errors.New("synthetic stop after legacy admission")
 		reportCtx := context.WithValue(ctx, contractSettlementTxTestKey{}, func(server.Id) { panic(interrupted) })
@@ -314,11 +314,11 @@ func TestContractCompletionRetryRechecksRacingReceiverCount(t *testing.T) {
 		ctx := t.Context()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		contract := createRedisAdmissionTest(ctx, f, 40)
-		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 9, Checkpoint: true}
+		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 11, Checkpoint: true}
 		if _, err := CloseContractWithReport(ctx, destination); err != nil {
 			t.Fatal(err)
 		}
-		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 11}
+		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 9}
 		interruptContractCompletionTestReport(t, ctx, source)
 		raced := false
 		retryCtx := context.WithValue(ctx, contractSettlementTxTestKey{}, func(server.Id) {
@@ -395,8 +395,9 @@ func TestContractCompletionRetryTwoFinalsOverrideZeroDecision(t *testing.T) {
 	})
 }
 
-// A receiver report after the final supersedes the earlier sender decision;
-// retries must keep decision B's refusal of a receiver below the sender.
+// A receiver report after the sender's final settles once the receiver's count
+// covers that final. Until then neither the report, its retry nor a retry of
+// the final settles.
 func TestContractCompletionRetryUsesLatestReceiverDecision(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -409,14 +410,16 @@ func TestContractCompletionRetryUsesLatestReceiverDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 11}
-		interruptContractCompletionTestReport(t, ctx, source)
+		if applied, err := CloseContractWithReport(ctx, source); !applied || err != nil {
+			t.Fatalf("source admission failed: applied=%t err=%v", applied, err)
+		}
 		destination.ReportId, destination.AckedByteCount = server.NewId(), 1
 		for _, report := range []ContractCloseReport{destination, destination, source} {
 			if _, err := CloseContractWithReport(ctx, report); err != nil {
 				t.Fatal(err)
 			}
 			if outcome, journals := readContractCompletionTestState(t, ctx, contract.ContractId); outcome != nil || journals != 0 {
-				t.Fatalf("stale sender decision broadened receiver decision B: outcome=%v journals=%d", outcome, journals)
+				t.Fatalf("a receiver below the sender's final settled: outcome=%v journals=%d", outcome, journals)
 			}
 		}
 		destination.ReportId = server.NewId()
@@ -439,19 +442,19 @@ func TestContractCompletionRetryFreshSenderDecisionRechecksReceiver(t *testing.T
 		ctx := t.Context()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		contract := createRedisAdmissionTest(ctx, f, 40)
-		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 9, Checkpoint: true}
+		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 11, Checkpoint: true}
 		if _, err := CloseContractWithReport(ctx, destination); err != nil {
 			t.Fatal(err)
 		}
 		raced := false
 		reportCtx := context.WithValue(ctx, contractSettlementTxTestKey{}, func(server.Id) {
 			raced = true
-			destination.ReportId, destination.AckedByteCount = server.NewId(), 1
+			destination.ReportId, destination.AckedByteCount = server.NewId(), AcceptableTransfersByteDifference
 			if _, err := CloseContractWithReport(ctx, destination); err != nil {
 				t.Fatal(err)
 			}
 		})
-		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 11}
+		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 9}
 		if applied, err := CloseContractWithReport(reportCtx, source); !applied || err != nil {
 			t.Fatalf("source admission failed: applied=%t err=%v", applied, err)
 		}
@@ -473,16 +476,16 @@ func TestContractCompletionRetryOldWriterChangesReceiverState(t *testing.T) {
 		ctx := t.Context()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		contract := createRedisAdmissionTest(ctx, f, 40)
-		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 9, Checkpoint: true}
+		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 11, Checkpoint: true}
 		if _, err := CloseContractWithReport(ctx, destination); err != nil {
 			t.Fatal(err)
 		}
-		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 11}
+		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 9}
 		interruptContractCompletionTestReport(t, ctx, source)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `SELECT contract_id FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contract.ContractId))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE contract_close
-				SET used_transfer_byte_count=10,identified_checkpoint_byte_count=10
+				SET used_transfer_byte_count=12,identified_checkpoint_byte_count=12
 				WHERE contract_id=$1 AND party=$2 AND checkpoint`, contract.ContractId, ContractPartyDestination))
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO contract_close_report
 				(contract_id,party,report_id,used_transfer_byte_count,checkpoint)
@@ -497,8 +500,8 @@ func TestContractCompletionRetryOldWriterChangesReceiverState(t *testing.T) {
 	})
 }
 
-// An identified zero increment is still a newer receiver decision. Its count
-// matches the sender witness, so decision B itself must supersede decision A.
+// An identified zero increment is still a newer receiver decision. It leaves
+// the receiver below the sender's final, so the contract stays open.
 func TestContractCompletionRetryZeroReceiverDecisionSupersedesSender(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -511,14 +514,16 @@ func TestContractCompletionRetryZeroReceiverDecisionSupersedesSender(t *testing.
 			t.Fatal(err)
 		}
 		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 11}
-		interruptContractCompletionTestReport(t, ctx, source)
+		if applied, err := CloseContractWithReport(ctx, source); !applied || err != nil {
+			t.Fatalf("source admission failed: applied=%t err=%v", applied, err)
+		}
 		destination.ReportId, destination.AckedByteCount = server.NewId(), 0
 		for _, report := range []ContractCloseReport{destination, destination, source} {
 			if _, err := CloseContractWithReport(ctx, report); err != nil {
 				t.Fatal(err)
 			}
 			if outcome, journals := readContractCompletionTestState(t, ctx, contract.ContractId); outcome != nil || journals != 0 {
-				t.Fatalf("sender witness overrode newer zero receiver decision: outcome=%v journals=%d", outcome, journals)
+				t.Fatalf("a zero receiver increment below the sender's final settled: outcome=%v journals=%d", outcome, journals)
 			}
 		}
 	})
@@ -533,11 +538,11 @@ func TestContractCompletionRetrySenderDecisionNeedsCheckpointWitness(t *testing.
 		ctx := t.Context()
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		contract := createRedisAdmissionTest(ctx, f, 40)
-		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 9, Checkpoint: true}
+		destination := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.destinationId, AckedByteCount: 11, Checkpoint: true}
 		if _, err := CloseContractWithReport(ctx, destination); err != nil {
 			t.Fatal(err)
 		}
-		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 11}
+		source := ContractCloseReport{ReportId: server.NewId(), ContractId: contract.ContractId, ClientId: f.sourceId, AckedByteCount: 9}
 		interruptContractCompletionTestReport(t, ctx, source)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE contract_close

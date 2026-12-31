@@ -3,8 +3,8 @@
 // recorded as a final, never a checkpoint, and is not refused or dropped after
 // the sender's final. A receiver checkpoint alone keeps the contract open for
 // the deadline closer unless it follows the sender's final and covers it
-// (owner decision B), or the sender's final follows it and the two counts
-// agree within model.AcceptableTransfersByteDifference (owner, 2026-10-28);
+// (owner decision B), or the sender's final follows it and the checkpoint
+// covers that final within model.AcceptableTransfersByteDifference;
 // connect_covered_checkpoint_test.go covers both. Legacy-escrow contracts
 // record the same final and defer settlement to a durable intent; the
 // subscription_legacy_settlement tests cover that path.
@@ -295,13 +295,15 @@ func TestTwoPartyFinalCloseSettlesNetworkContract(t *testing.T) {
 }
 
 // The sender's final after a receiver's checkpoint settles the contract when
-// the two counts agree within model.AcceptableTransfersByteDifference, in
-// either direction: the checkpoint is completed as a final of its retained
-// count, and the escrow debits the floor mean of both (owner, 2026-10-28).
-// Counts further apart leave the contract open after that final, with the
-// checkpoint retained; the receiver's next report or the deadline closer owns
-// it. Changing that rule is a settlement decision that must update this test.
-func TestTwoPartySenderFinalSettlesReceiverCheckpointOnlyWithinTolerance(t *testing.T) {
+// the receiver has counted at least as much as the sender, and at most
+// model.AcceptableTransfersByteDifference more: the checkpoint is completed as
+// a final of its retained count, and the escrow debits the floor mean of both.
+// A receiver that has counted less, by however little, has a report to make.
+// Its contract stays open after that final, as one with counts further apart
+// does, with the checkpoint retained; the receiver's next report or the
+// deadline closer owns it. Changing that rule is a settlement decision that
+// must update this test.
+func TestTwoPartySenderFinalSettlesReceiverCheckpointThatCoversIt(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -312,7 +314,8 @@ func TestTwoPartySenderFinalSettlesReceiverCheckpointOnlyWithinTolerance(t *test
 			settles           bool
 		}{
 			{receiverByteCount: byteCount, senderByteCount: byteCount, settles: true},
-			{receiverByteCount: byteCount, senderByteCount: byteCount + model.AcceptableTransfersByteDifference, settles: true},
+			{receiverByteCount: byteCount, senderByteCount: byteCount + 1, settles: false},
+			{receiverByteCount: byteCount, senderByteCount: byteCount + model.AcceptableTransfersByteDifference, settles: false},
 			{receiverByteCount: byteCount, senderByteCount: byteCount + model.AcceptableTransfersByteDifference + 1, settles: false},
 			{receiverByteCount: byteCount + model.AcceptableTransfersByteDifference, senderByteCount: byteCount, settles: true},
 			{receiverByteCount: byteCount + model.AcceptableTransfersByteDifference + 1, senderByteCount: byteCount, settles: false},
