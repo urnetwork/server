@@ -983,7 +983,6 @@ func (self *userMaildnsApp) servePolicyHost(ctx context.Context, t testing.TB, r
 // nor serves it, before every router leads its name to the edges.
 func (self *userMaildnsWorld) routeCustomHosts(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const router = "e2e-router-eth0"
 	root, settings := self.dnssec.root, dnsservice.DefaultDnsSettings()
 	check := func(err error) {
 		t.Helper()
@@ -991,31 +990,40 @@ func (self *userMaildnsWorld) routeCustomHosts(ctx context.Context, t testing.TB
 			t.Fatalf("the router's map of the customers' names: %v", err)
 		}
 	}
-	check(model.SyncDnsCustomHostMapInterfaces(ctx, []string{router}))
+	// the interfaces of the dns API's own inventory: it removes the reports of any other at its next round
+	routers := []string{}
+	for _, lbInterface := range self.lbInterfaces() {
+		routers = append(routers, lbInterface.Name)
+	}
+	check(model.SyncDnsCustomHostMapInterfaces(ctx, routers))
 	hosts, err := model.GetDnsCustomHostMap(ctx, root)
 	check(err)
 	if hosts == nil || len(hosts.Hosts) == 0 {
 		t.Fatal("the router's map holds none of the customers' names")
 	}
 	now := server.NowUtc()
-	check(model.RecordDnsCustomHostMapReportForRoot(ctx, root, &dnsservice.DnsCustomHostMapReport{
-		Format: dnsservice.DnsFormat, Interface: router, Version: hosts.Version, Digest: hosts.Digest,
-		Master: &dnsservice.DnsMapMaster{Pid: 100, StartTimeMillis: 1}, Added: hosts.Hosts,
-	}, now, settings.Probe.RouteHostCount, settings.Map.ReportHostMaxCount))
-	probed := dnsservice.DnsRouteProbeResult{
-		Name: router, Version: hosts.Version, ProbeName: dnsservice.DnsCustomHostMapProbeName(hosts.Digest), ProbePassed: true,
+	probes := &dnsservice.DnsRouteProbeReport{Format: dnsservice.DnsFormat}
+	for _, router := range routers {
+		check(model.RecordDnsCustomHostMapReportForRoot(ctx, root, &dnsservice.DnsCustomHostMapReport{
+			Format: dnsservice.DnsFormat, Interface: router, Version: hosts.Version, Digest: hosts.Digest,
+			Master: &dnsservice.DnsMapMaster{Pid: 100, StartTimeMillis: 1}, Added: hosts.Hosts,
+		}, now, settings.Probe.RouteHostCount, settings.Map.ReportHostMaxCount))
+		probed := dnsservice.DnsRouteProbeResult{
+			Name: router, Version: hosts.Version, ProbeName: dnsservice.DnsCustomHostMapProbeName(hosts.Digest), ProbePassed: true,
+		}
+		for _, host := range hosts.Hosts {
+			probed.Hosts = append(probed.Hosts, dnsservice.DnsRouteProbeHost{Host: host, Passed: true})
+		}
+		probes.Interfaces = append(probes.Interfaces, probed)
 	}
-	for _, host := range hosts.Hosts {
-		probed.Hosts = append(probed.Hosts, dnsservice.DnsRouteProbeHost{Host: host, Passed: true})
-	}
-	check(model.RecordDnsRouteProbes(ctx, &dnsservice.DnsRouteProbeReport{Format: dnsservice.DnsFormat, Interfaces: []dnsservice.DnsRouteProbeResult{probed}}, now))
+	check(model.RecordDnsRouteProbes(ctx, probes, now))
 	state, err := model.GetDnsCustomHostMapState(ctx, root)
 	check(err)
-	ready := settings.Map.Judge(state, now).Ready
-	if !ready[hosts.Version] {
-		t.Fatalf("the router's map %d is not in use: %+v", hosts.Version, ready)
+	judgment := settings.Map.Judge(state, now)
+	if !judgment.Ready[hosts.Version] {
+		t.Fatalf("the router's map %d is not in use: %+v, waiting for %v", hosts.Version, judgment.Ready, judgment.Pending[hosts.Version])
 	}
-	check(model.SetDnsCustomHostReadiness(ctx, root, ready, now))
+	check(model.SetDnsCustomHostReadiness(ctx, root, judgment.Ready, now))
 }
 
 // Fetches domain's MTA-STS policy as a mail server outside does: its own address lookup, HTTPS to the policy host at
