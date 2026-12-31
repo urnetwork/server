@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"math/big"
 	"slices"
 	"time"
 
@@ -667,25 +666,9 @@ func teamSeatMonthGrantRef(start time.Time) string {
 	return start.UTC().Format(time.RFC3339Nano)
 }
 
-// The part of a paid period's revenue that falls on length, to the nearest nano cent, where
-// paidLength is the period's. In whole numbers: a float64 loses a nano cent also over the whole
-// period.
-func teamRevenueShare(netRevenue NanoCents, length time.Duration, paidLength time.Duration) NanoCents {
-	if netRevenue <= 0 || length <= 0 || paidLength <= 0 {
-		return 0
-	}
-	share := new(big.Int).Mul(big.NewInt(netRevenue), big.NewInt(int64(length)))
-	share.Add(share, big.NewInt(int64(paidLength/2)))
-	return share.Div(share, big.NewInt(int64(paidLength))).Int64()
-}
-
-// The revenue of the month from start to end of the seat's paid period: what falls on the period up
-// to the month's end, less what falls on it up to the month's start. So the months of a period add
-// up to its revenue.
+// The revenue of the month from start to end of the seat's paid period.
 func teamSeatMonthRevenue(seat *TeamSeat, periodNetRevenue NanoCents, start time.Time, end time.Time) NanoCents {
-	paidLength := seat.PeriodEndTime.Sub(seat.PeriodStartTime)
-	return teamRevenueShare(periodNetRevenue, end.Sub(seat.PeriodStartTime), paidLength) -
-		teamRevenueShare(periodNetRevenue, start.Sub(seat.PeriodStartTime), paidLength)
+	return paidPeriodRevenue(periodNetRevenue, seat.PeriodStartTime, seat.PeriodEndTime, start, end)
 }
 
 // Grants the month of the seat's paid period that holds now, if it isn't yet, at the period's paid
@@ -842,7 +825,7 @@ func AdvanceTeamSeatPeriods(ctx context.Context, now time.Time) (grants []*TeamG
 				periodEnd := addProCycleMonths(periodStart, 1)
 				if seat.YearTerm {
 					// the month's share of the last year's, as each later month takes its own
-					paid = teamRevenueShare(paid, periodEnd.Sub(periodStart), periodStart.Sub(seat.PeriodStartTime))
+					paid = paidRevenueShare(paid, periodEnd.Sub(periodStart), periodStart.Sub(seat.PeriodStartTime))
 				} else {
 					anchorDay := periodStart.Day()
 					if subscription := GetTeamSubscriptionInTx(ctx, tx, seat.NetworkId, seat.SubscriptionRef); subscription != nil {
