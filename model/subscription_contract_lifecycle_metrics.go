@@ -42,6 +42,34 @@ var contractCoveredCheckpointMetric = prometheus.NewCounterFunc(prometheus.Count
 	Help: "Receiver checkpoints completed as finals because they covered the sender's final acked bytes, observed after a successful settlement commit on the report path.",
 }, func() float64 { return float64(contractCoveredCheckpointCounter.ConfirmedCount()) })
 
+// Sender finals above the receiver's checkpoint. Each left its contract open
+// and asked the receiver for its final (CLIENTCLOSE.md section 1).
+var contractReceiverBehindAskedCounter server.TxCommitCounter
+
+var contractReceiverBehindAskedMetric = prometheus.NewCounterFunc(prometheus.CounterOpts{
+	Name: "urnetwork_contract_receiver_behind_asked_total",
+	Help: "Sender finals above the receiver's checkpoint, which left the contract open and asked the receiver for its final, observed after a successful report commit.",
+}, func() float64 { return float64(contractReceiverBehindAskedCounter.ConfirmedCount()) })
+
+// The contracts among them that got no such report in time.
+var contractReceiverBehindExpiredCounter server.TxCommitCounter
+
+var contractReceiverBehindExpiredMetric = prometheus.NewCounterFunc(prometheus.CounterOpts{
+	Name: "urnetwork_contract_receiver_behind_expired_total",
+	Help: "Contracts the expiry sweep or the deadline ended while the receiver's last report was a checkpoint below the sender's final, observed after a successful commit.",
+}, func() float64 { return float64(contractReceiverBehindExpiredCounter.ConfirmedCount()) })
+
+// Counts a contract whose expiry begins, or whose deadline ends it, on these
+// reports, when the receiver's is a checkpoint below the sender's final.
+func countContractReceiverBehindExpiryInTx(tx server.PgTx, reports map[ContractParty]contractUsageClose) {
+	source, sourceOk := reports[ContractPartySource]
+	destination, destinationOk := reports[ContractPartyDestination]
+	if sourceOk && !source.Checkpoint && destinationOk && destination.Checkpoint && destination.ByteCount < source.ByteCount {
+		server.AddTxCommitCount(tx, &contractReceiverBehindExpiredCounter, 1)
+	}
+}
+
 func init() {
-	prometheus.MustRegister(contractOpenedMetric, contractClosedMetric, contractCoveredCheckpointMetric, contractZeroFinalSettledMetric)
+	prometheus.MustRegister(contractOpenedMetric, contractClosedMetric, contractCoveredCheckpointMetric, contractZeroFinalSettledMetric,
+		contractReceiverBehindAskedMetric, contractReceiverBehindExpiredMetric)
 }

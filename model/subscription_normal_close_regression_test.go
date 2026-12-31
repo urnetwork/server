@@ -112,20 +112,17 @@ func TestNormalCloseCheckpointReplayDisputeRootCause(t *testing.T) {
 				}
 				return CloseContract(ctx, contractId, report.ClientId, report.AckedByteCount, report.Checkpoint)
 			}
-			// The sender's final settles against the receiver's checkpoint (owner,
-			// 2026-10-28) at the mean of 40 and 32 MiB. A replay that doubled the
-			// checkpoint to 64 MiB would disagree by 24 MiB and leave the contract
-			// open for the receiver's final.
+			// The sender's final is above the receiver's checkpoint, so the
+			// contract waits for the receiver's final, which brings it to the same
+			// 40 MiB. A replay that doubled the checkpoint to 64 MiB would end at
+			// 72 MiB and dispute the contract.
 			for _, report := range []ContractCloseReport{
 				{ReportId: checkpointId, ClientId: f.destinationId, AckedByteCount: 32 * mib, Checkpoint: true},
 				{ReportId: checkpointId, ClientId: f.destinationId, AckedByteCount: 32 * mib, Checkpoint: true},
 				{ReportId: server.NewId(), ClientId: f.sourceId, AckedByteCount: 40 * mib},
+				{ReportId: server.NewId(), ClientId: f.destinationId, AckedByteCount: 8 * mib},
 			} {
 				server.Raise(closeContract(report))
-			}
-			// the receiver's later final is the benign close of a settled contract
-			if err := closeContract(ContractCloseReport{ReportId: server.NewId(), ClientId: f.destinationId, AckedByteCount: 8 * mib}); !errors.Is(err, errContractAlreadySettled) {
-				t.Fatalf("the receiver's final after the settlement: identified=%t err=%v, want already settled", identified, err)
 			}
 			var terminal, disputed, beforeExpiration bool
 			var sourceBytes, destinationBytes, earned ByteCount
@@ -138,7 +135,7 @@ func TestNormalCloseCheckpointReplayDisputeRootCause(t *testing.T) {
 					FROM transfer_contract WHERE contract_id=$1`, contractId).
 					Scan(&terminal, &disputed, &beforeExpiration, &sourceBytes, &destinationBytes, &earned))
 			})
-			wantDestination, wantEarned := 32*mib, 36*mib
+			wantDestination, wantEarned := 40*mib, 40*mib
 			if !terminal || disputed || !beforeExpiration || sourceBytes != 40*mib || destinationBytes != wantDestination || earned != wantEarned {
 				t.Fatalf("duplicated report did not determine ordinary dispute: identified=%t terminal=%t disputed=%t source=%d destination=%d earned=%d",
 					identified, terminal, disputed, sourceBytes, destinationBytes, earned)

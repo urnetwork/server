@@ -345,6 +345,14 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 	if !claimed {
 		server.Raise(fmt.Errorf("deadline reconciliation did not close locked contract"))
 	}
+	if !owner.unverified {
+		// an expiry that the sweep began has counted its contract
+		reports := map[ContractParty]contractUsageClose{}
+		for _, report := range owner.reports {
+			reports[report.party] = contractUsageClose{ByteCount: report.byteCount, Checkpoint: report.checkpoint}
+		}
+		countContractReceiverBehindExpiryInTx(tx, reports)
+	}
 	// The outcome released each positive reservation and advanced its revision.
 	publishSettlementNetEscrowSnapshots(ctx, tx, reservationSnapshots, positive, true)
 	redisDebits := make(map[server.Id]bool, len(escrows))

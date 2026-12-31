@@ -3649,7 +3649,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		return
 	}
 
-	applied, added, completion, settlementUnready = applyLockedContractCloseReportInTx(ctx, tx, contractId, sourceId, destinationId, party, capacity, usedTransferByteCount, checkpoint, reportId, clientReport)
+	applied, added, completion, settlementUnready = applyLockedContractCloseReportInTx(ctx, tx, contractId, sourceId, destinationId, party, capacity, usedTransferByteCount, checkpoint, reportId, clientReport, requestedParty == "")
 	return
 }
 
@@ -3718,7 +3718,7 @@ var applyLockedContractCloseReportSql = boundContractIdEqualities(`WITH prior AS
 	) SELECT changed.used_transfer_byte_count - COALESCE((SELECT used_transfer_byte_count FROM prior),0),
 		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$8 AND NOT checkpoint),
 		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$9 AND NOT checkpoint),
-		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$9 AND checkpoint),
+		(SELECT used_transfer_byte_count FROM contract_close WHERE contract_id=$1 AND party=$9 AND checkpoint),
 		changed.used_transfer_byte_count
 	FROM changed`, "contract_id=$1", 9)
 
@@ -3728,24 +3728,26 @@ var applyLockedContractCloseReportSql = boundContractIdEqualities(`WITH prior AS
 // writing, so the statement's snapshot proves each party's report order without
 // comparing the clocks of the servers that accepted them. capacity is the
 // locked contract's size, which bounds what the report counts in a total, not
-// what its party's close retains.
+// what its party's close retains. ownReport is false for a close the server
+// writes for a party, which asks the receiver for nothing.
 func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 	contractId, sourceId, destinationId server.Id, party ContractParty,
 	capacity, usedTransferByteCount ByteCount, checkpoint bool, reportId *server.Id,
-	clientReport bool,
+	clientReport, ownReport bool,
 ) (applied bool, added contractCloseReportIncrement, completion contractCheckpointCompletion, settlementUnready bool) {
 	// The existing contract row lock serializes the receipt with its party
 	// increment. No shared payer/network row is acquired here.
 	var senderFinal bool
 	var receiverFinal bool
-	var receiverCheckpointed bool
+	// the receiver's count, when its last report is a checkpoint
+	var receiverCheckpointByteCount *ByteCount
 	var partyUsedTransferByteCount ByteCount
 	result, err := tx.Query(ctx, renderContractIdDays(applyLockedContractCloseReportSql, contractId),
 		contractId, party, usedTransferByteCount, server.NowUtc(), checkpoint, reportId == nil, reportId, ContractPartySource, ContractPartyDestination,
 		contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint, contractSenderZeroFinalUnreported, clientReport)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&added.byteCount, &senderFinal, &receiverFinal, &receiverCheckpointed, &partyUsedTransferByteCount))
+			server.Raise(result.Scan(&added.byteCount, &senderFinal, &receiverFinal, &receiverCheckpointByteCount, &partyUsedTransferByteCount))
 			added.countedByteCount = contractCountedByteCount(capacity, partyUsedTransferByteCount) -
 				contractCountedByteCount(capacity, partyUsedTransferByteCount-added.byteCount)
 			applied = true
@@ -3756,25 +3758,39 @@ func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 	switch {
 	case applied && party == ContractPartyDestination && senderFinal:
 		completion = contractCheckpointAfterSenderFinal
-	case applied && party == ContractPartySource && !checkpoint && receiverCheckpointed:
+	case applied && party == ContractPartySource && !checkpoint && receiverCheckpointByteCount != nil:
 		completion = contractSenderFinalAfterCheckpoint
 	case applied && party == ContractPartySource && !checkpoint && !receiverFinal && partyUsedTransferByteCount == 0 && (reportId != nil || clientReport):
 		// Only a client-origin final authorizes the zero-ACK settlement policy.
 		completion = contractSenderZeroFinalUnreported
 	}
+	// A receiver without a final that has counted less than the sender's final,
+	// or nothing yet, may still have a report to make.
+	receiverBehind := false
+	if applied && party == ContractPartySource && !checkpoint && !receiverFinal {
+		var receiverByteCount ByteCount
+		if receiverCheckpointByteCount != nil {
+			receiverByteCount = *receiverCheckpointByteCount
+		}
+		receiverBehind = receiverByteCount < partyUsedTransferByteCount
+	}
 	// The statement returned the opposing party's state from under the
-	// contract lock. A newly applied report without two finals or an ordered
-	// completion needs no post-commit reread. Exact retries remain unknown and
-	// keep the existing fresh-read recovery path.
+	// contract lock. A newly applied final ahead of its receiver, or a report
+	// without two finals or an ordered completion, needs no post-commit reread.
+	// Exact retries remain unknown and keep the existing fresh-read recovery
+	// path.
 	hasSenderFinal := senderFinal || party == ContractPartySource && !checkpoint
 	hasReceiverFinal := receiverFinal || party == ContractPartyDestination && !checkpoint
-	settlementUnready = applied && completion == contractCheckpointNoCompletion && (!hasSenderFinal || !hasReceiverFinal)
-	// A receiver that has not reported is asked for its final now that the
-	// sender is done (CLIENTCLOSE.md section 3). One that checkpointed, or a
-	// sender final reporting zero acknowledged bytes, settles with this final. A
-	// retried final is not applied and asks nothing.
-	if applied && party == ContractPartySource && !checkpoint && !receiverFinal && !receiverCheckpointed && 0 < partyUsedTransferByteCount {
+	settlementUnready = applied && (receiverBehind || completion == contractCheckpointNoCompletion && (!hasSenderFinal || !hasReceiverFinal))
+	// A receiver behind is asked for its final now that the sender is done
+	// (CLIENTCLOSE.md section 3). Otherwise the contract settles with this
+	// final, or waits for the expiry task when the receiver counted more than
+	// the tolerance above it. A retried final is not applied and asks nothing.
+	if receiverBehind && ownReport {
 		addClientCloseRelayPostCommit(ctx, tx, destinationId, contractId)
+		if receiverCheckpointByteCount != nil {
+			server.AddTxCommitCount(tx, &contractReceiverBehindAskedCounter, 1)
+		}
 	}
 	// A checkpoint permits resuming the same contract. A final party close
 	// revokes transport permission even when financial settlement is deferred.
@@ -3857,8 +3873,9 @@ func readContractCloseRecords(ctx context.Context, conn server.PgCanQuery, contr
 // Whether a report's settlement can act on these closes: two finals settle; a
 // receiver checkpoint may complete when the report that completes it is the
 // receiver's after the sender's final (decision B) or the sender's final after
-// the checkpoint (owner, 2026-10-28); and a client-origin zero-ACK sender final
-// settles when the receiver has not reported (owner, 2026-10-28).
+// the checkpoint (owner, 2026-10-28), and its count covers the sender's, which
+// the settlement decides under the contract lock; and a client-origin zero-ACK
+// sender final settles when the receiver has not reported (owner, 2026-10-28).
 // Anything else leaves the contract to a later report or the expiry task.
 func contractClosesMaySettle(closes map[ContractParty]contractCloseRecord, completion contractCheckpointCompletion) bool {
 	source, sourceOk := closes[ContractPartySource]
@@ -3957,12 +3974,18 @@ var (
 //     final count, within the dispute tolerance. It is exact for identified
 //     checkpoints and a conservative lower bound for id-less ones; a lower
 //     bound below the sender's count cannot be verified, so it waits.
-//   - contractSenderFinalAfterCheckpoint (owner, 2026-10-28): the sender's
-//     final after the receiver's checkpoint, when the two counts agree within
-//     the dispute tolerance either way. The receiver's exit counted what it
-//     got and sends nothing more. A sender may report less after the
-//     receiver's last count and settle before the receiver answers, but only
-//     within the tolerance, so the receiver loses at most half of it.
+//   - contractSenderFinalAfterCheckpoint (owner, 2026-10-28; the receiver's
+//     count since 2026-12-31): the sender's final after the receiver's
+//     checkpoint, when the receiver's count covers the sender's final count,
+//     within the dispute tolerance. A receiver with a lower count may have a
+//     report to make, since the sender can go on using the contract after the
+//     checkpoint: it is asked for its final, and the contract settles with
+//     that report, or at the expiry task. It can also stay below with nothing
+//     to report, since a packet sent without an acknowledgement counts for
+//     the sender when it is written; its final then settles the contract on
+//     the two counts as they are. A sender that reports less than the
+//     receiver's last count settles before the receiver answers only within
+//     the tolerance.
 //
 // Admission retains the ordering decision with the aggregate in one commit.
 // Exact retries resume it under the contract lock, with the current counts and
@@ -4061,13 +4084,10 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 			if sourceOk && destinationOk {
 				diff := destinationClose.usedTransferByteCount - sourceClose.usedTransferByteCount
 				switch completion {
-				case contractCheckpointAfterSenderFinal:
-					// the receiver's count covers the sender's exact final
+				case contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint:
+					// the receiver's count covers the sender's exact final; a
+					// lower one may miss a report
 					countsAgree = 0 <= diff && diff <= AcceptableTransfersByteDifference
-				case contractSenderFinalAfterCheckpoint:
-					// the receiver's exit counted what it got and sends nothing
-					// more; the counts agree as two finals must
-					countsAgree = -AcceptableTransfersByteDifference <= diff && diff <= AcceptableTransfersByteDifference
 				}
 			}
 			if outcome == nil && !dispute && !expiryStarted &&

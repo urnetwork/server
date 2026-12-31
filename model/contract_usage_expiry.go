@@ -188,6 +188,9 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 			return nil, fmt.Errorf("retain original expiry proof: %w", err)
 		}
 		state.usageUnverifiedRetained = result.RowsAffected() == 1
+		if state.usageUnverifiedRetained {
+			countContractReceiverBehindExpiryInTx(tx, proof.Reports)
+		}
 	}
 	return state, nil
 }

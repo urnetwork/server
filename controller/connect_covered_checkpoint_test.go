@@ -2,18 +2,19 @@
 // dispatcher: a receiver checkpoint that follows the sender's final close
 // settles the contract in that receiver report when the receiver's retained
 // count covers the sender's final. A receiver checkpoint that predates the
-// sender's final settles in that final instead when the two counts agree
-// within model.AcceptableTransfersByteDifference either way, at the floor mean
-// of the two (owner, 2026-10-28). A sender can then report less after the
-// receiver's last count and settle before the receiver answers, but only
-// within the tolerance, so the receiver loses at most half of it. Beyond the
-// tolerance the checkpoint waits for the receiver's next report, which
-// settles only under decision B, or for the deadline closer. A forward
+// sender's final settles in that final instead when it covers it within
+// model.AcceptableTransfersByteDifference, at the floor mean of the two. A
+// sender can then report less than the receiver's last count and settle before
+// the receiver answers, but only within the tolerance. A checkpoint below the
+// final, or beyond the tolerance above it, waits for the receiver's next
+// report, which settles only under decision B, or for the deadline closer; a
+// receiver below the final is asked for that report. A forward
 // contract settled either way, like any closed forward contract, anchors the
 // provider's companions until its original deadline, on its stream.
 package controller
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -311,23 +312,22 @@ func TestCoveredCheckpointAfterSenderFinalSettles(t *testing.T) {
 }
 
 // A receiver checkpoint that predates the sender's final settles in that
-// final when the two counts agree within the tolerance (owner, 2026-10-28):
-// whether the final covers the checkpoint, reports zero, or exceeds it by the
-// whole tolerance, the checkpoint is completed as a final of its retained
-// count, the escrow debits the floor mean of both, and the receiver's next
-// report is refused as already settled. A final that exceeds the checkpoint
-// by more than the tolerance leaves the checkpoint waiting, and the
-// receiver's next report, after the final, settles at the mean of both once
-// it covers the final (decision B).
-func TestReceiverCheckpointBeforeSenderFinalSettlesWithinTolerance(t *testing.T) {
+// final when it covers it within the tolerance: whether the final equals the
+// checkpoint, stays below it or reports zero, the checkpoint is completed as a
+// final of its retained count, the escrow debits the floor mean of both, and
+// the receiver's next report is refused as already settled. A final that
+// exceeds the checkpoint, by one byte or by more than the tolerance, leaves
+// the checkpoint waiting, and the receiver's next report, after the final,
+// settles at the mean of both once it covers the final (decision B).
+func TestReceiverCheckpointBeforeSenderFinalSettlesOnceItCovers(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		const receiverByteCount = model.ByteCount(32 * 1024)
 		for _, senderByteCount := range []model.ByteCount{
 			receiverByteCount,
+			receiverByteCount - 1,
 			0,
-			receiverByteCount + model.AcceptableTransfersByteDifference,
 		} {
 			c := newCoveredCheckpointToleranceOrigin(t)
 			c.f.mustReport(t, c.receiverId, c.contractId, receiverByteCount, true, server.NewId().Bytes())
@@ -336,21 +336,26 @@ func TestReceiverCheckpointBeforeSenderFinalSettlesWithinTolerance(t *testing.T)
 			c.f.assertLateReportRefused(t, c.receiverId, c.contractId, 0, true, server.NewId().Bytes(), "receiver report after the sender final settled")
 		}
 
-		c := newCoveredCheckpointToleranceOrigin(t)
-		const senderByteCount = receiverByteCount + model.AcceptableTransfersByteDifference + 1
-		c.f.mustReport(t, c.receiverId, c.contractId, receiverByteCount, true, server.NewId().Bytes())
-		c.f.mustReport(t, c.senderId, c.contractId, senderByteCount, false, server.NewId().Bytes())
-		c.f.assertCheckpointWaits(t, c.contractId, "sender final beyond the tolerance after the receiver checkpoint")
-		const coveringByteCount = senderByteCount + 16*1024
-		c.f.mustReport(t, c.receiverId, c.contractId, coveringByteCount-receiverByteCount, true, server.NewId().Bytes())
-		c.f.assertCheckpointSettled(t, c.contractId, coveringByteCount, true, (senderByteCount+coveringByteCount)/2)
+		for _, senderByteCount := range []model.ByteCount{
+			receiverByteCount + 1,
+			receiverByteCount + model.AcceptableTransfersByteDifference,
+			receiverByteCount + model.AcceptableTransfersByteDifference + 1,
+		} {
+			c := newCoveredCheckpointToleranceOrigin(t)
+			c.f.mustReport(t, c.receiverId, c.contractId, receiverByteCount, true, server.NewId().Bytes())
+			c.f.mustReport(t, c.senderId, c.contractId, senderByteCount, false, server.NewId().Bytes())
+			c.f.assertCheckpointWaits(t, c.contractId, fmt.Sprintf("sender final %d bytes above the receiver checkpoint", senderByteCount-receiverByteCount))
+			coveringByteCount := senderByteCount + 16*1024
+			c.f.mustReport(t, c.receiverId, c.contractId, coveringByteCount-receiverByteCount, true, server.NewId().Bytes())
+			c.f.assertCheckpointSettled(t, c.contractId, coveringByteCount, true, (senderByteCount+coveringByteCount)/2)
+		}
 	})
 }
 
 // A sender that reports less than the receiver's checkpoint settles the
 // contract by itself only within the tolerance (owner, 2026-10-28). There its
-// final settles at once at the floor mean, so the receiver loses at most half
-// the tolerance, and later reports are refused as already settled. Beyond the
+// final settles at once at the floor mean, and later reports are refused as
+// already settled. Beyond the
 // tolerance it cannot settle by itself: neither its final, nor a
 // retransmission of that final, nor an older client's id-less final settles,
 // and neither does the receiver's next checkpoint, which does not cover the
@@ -392,47 +397,41 @@ func TestLyingSenderSettlesAloneOnlyWithinTolerance(t *testing.T) {
 }
 
 // The stale checkpoint order: the receiver checkpoints at its receive
-// timeout, the sender sends more on the same contract and then closes. A
-// final that exceeds the stale checkpoint by at most the tolerance settles at
-// once at the floor mean (owner, 2026-10-28), and the receiver's report of
-// the rest is refused as already settled. A final that exceeds it by more
-// leaves the checkpoint waiting: a receiver report after that final that
-// still undercounts the final waits, and the report that brings the
-// receiver's total to the final settles in full.
-func TestUndercountingReceiverCheckpointBeyondToleranceWaitsForCoverage(t *testing.T) {
+// timeout, the sender sends more on the same contract and then closes. The
+// final exceeds the stale checkpoint, within the tolerance or beyond it, so
+// the checkpoint waits: a receiver report after that final that still
+// undercounts the final waits too, and the report that brings the receiver's
+// total to the final settles in full.
+func TestUndercountingReceiverCheckpointWaitsForCoverage(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		const staleByteCount = model.ByteCount(24 * 1024)
-
-		within := newCoveredCheckpointToleranceOrigin(t)
-		const withinSenderByteCount = staleByteCount + model.AcceptableTransfersByteDifference
-		within.f.mustReport(t, within.receiverId, within.contractId, staleByteCount, true, server.NewId().Bytes())
-		within.f.mustReport(t, within.senderId, within.contractId, withinSenderByteCount, false, server.NewId().Bytes())
-		within.f.assertCheckpointSettled(t, within.contractId, staleByteCount, true, (staleByteCount+withinSenderByteCount)/2)
-		within.f.assertLateReportRefused(t, within.receiverId, within.contractId, withinSenderByteCount-staleByteCount, true, server.NewId().Bytes(), "receiver report of the rest after the sender final settled")
-
-		c := newCoveredCheckpointToleranceOrigin(t)
-		const senderByteCount = staleByteCount + model.AcceptableTransfersByteDifference + 1
-		c.f.mustReport(t, c.receiverId, c.contractId, staleByteCount, true, server.NewId().Bytes())
-		c.f.mustReport(t, c.senderId, c.contractId, senderByteCount, false, server.NewId().Bytes())
-		c.f.assertCheckpointWaits(t, c.contractId, "sender final beyond the tolerance after the stale receiver checkpoint")
-		c.f.mustReport(t, c.receiverId, c.contractId, 24*1024, true, server.NewId().Bytes())
-		c.f.assertCheckpointWaits(t, c.contractId, "undercounting receiver report after the sender final")
-		c.f.mustReport(t, c.receiverId, c.contractId, senderByteCount-2*staleByteCount, true, server.NewId().Bytes())
-		c.f.assertCheckpointSettled(t, c.contractId, senderByteCount, true, senderByteCount)
+		for _, senderByteCount := range []model.ByteCount{
+			4 * staleByteCount,
+			staleByteCount + model.AcceptableTransfersByteDifference,
+			staleByteCount + model.AcceptableTransfersByteDifference + 1,
+		} {
+			c := newCoveredCheckpointToleranceOrigin(t)
+			c.f.mustReport(t, c.receiverId, c.contractId, staleByteCount, true, server.NewId().Bytes())
+			c.f.mustReport(t, c.senderId, c.contractId, senderByteCount, false, server.NewId().Bytes())
+			c.f.assertCheckpointWaits(t, c.contractId, fmt.Sprintf("sender final of %d bytes after the stale receiver checkpoint", senderByteCount))
+			c.f.mustReport(t, c.receiverId, c.contractId, staleByteCount, true, server.NewId().Bytes())
+			c.f.assertCheckpointWaits(t, c.contractId, "undercounting receiver report after the sender final")
+			c.f.mustReport(t, c.receiverId, c.contractId, senderByteCount-2*staleByteCount, true, server.NewId().Bytes())
+			c.f.assertCheckpointSettled(t, c.contractId, senderByteCount, true, senderByteCount)
+		}
 	})
 }
 
 // Older clients send id-less reports, and the server keeps only the largest
 // id-less receiver checkpoint as a lower bound of the receiver's total. A
 // receiver checkpoint after the sender's final whose bound covers that final
-// settles. A sender's final after the bound settles at once at the floor mean
-// when the two agree within the tolerance, with the bound as the receiver's
-// final (owner, 2026-10-28). Beyond the tolerance the bound waits, and a
-// later checkpoint that raises it follows the sender's final, but when the
-// bound stays below the final it cannot be verified and waits, even though
-// the receiver's two checkpoints sum to the final.
+// settles. A sender's final above the bound, within the tolerance or beyond
+// it, leaves it waiting. A later checkpoint that raises the bound follows the
+// sender's final, but when the bound stays below the final it cannot be
+// verified and waits, even though the receiver's two checkpoints sum to the
+// final.
 func TestIdlessReceiverCheckpointAfterSenderFinalSettlesOnlyWithVerifiableCoverage(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -444,32 +443,31 @@ func TestIdlessReceiverCheckpointAfterSenderFinalSettlesOnlyWithVerifiableCovera
 		covered.f.assertCheckpointSettled(t, covered.contractId, senderByteCount, true, senderByteCount)
 
 		const firstByteCount = model.ByteCount(20 * 1024)
-		within := newCoveredCheckpointToleranceOrigin(t)
-		const withinSenderByteCount = firstByteCount + model.AcceptableTransfersByteDifference
-		within.f.mustReport(t, within.receiverId, within.contractId, firstByteCount, true, nil)
-		within.f.mustReport(t, within.senderId, within.contractId, withinSenderByteCount, false, nil)
-		within.f.assertCheckpointSettled(t, within.contractId, firstByteCount, true, (firstByteCount+withinSenderByteCount)/2)
-		within.f.assertLateReportRefused(t, within.receiverId, within.contractId, withinSenderByteCount-firstByteCount, true, nil, "id-less receiver checkpoint after the id-less sender final settled")
-
-		unverifiable := newCoveredCheckpointToleranceOrigin(t)
-		const unverifiableSenderByteCount = firstByteCount + model.AcceptableTransfersByteDifference + 1
-		const raisedByteCount = unverifiableSenderByteCount - firstByteCount
-		unverifiable.f.mustReport(t, unverifiable.receiverId, unverifiable.contractId, firstByteCount, true, nil)
-		unverifiable.f.mustReport(t, unverifiable.senderId, unverifiable.contractId, unverifiableSenderByteCount, false, nil)
-		unverifiable.f.assertCheckpointWaits(t, unverifiable.contractId, "id-less sender final beyond the tolerance after the receiver lower bound")
-		unverifiable.f.mustReport(t, unverifiable.receiverId, unverifiable.contractId, raisedByteCount, true, nil)
-		unverifiable.f.assertCheckpointWaits(t, unverifiable.contractId, "id-less receiver lower bound below the sender final")
-		if state := unverifiable.f.coveredState(t, unverifiable.contractId); state.destinationUsedTransferByteCount != raisedByteCount {
-			t.Fatalf("id-less receiver bound is %d bytes, want %d", state.destinationUsedTransferByteCount, raisedByteCount)
+		for _, senderByteCount := range []model.ByteCount{
+			firstByteCount + 8*1024,
+			firstByteCount + model.AcceptableTransfersByteDifference,
+			firstByteCount + model.AcceptableTransfersByteDifference + 1,
+		} {
+			unverifiable := newCoveredCheckpointToleranceOrigin(t)
+			unverifiable.f.mustReport(t, unverifiable.receiverId, unverifiable.contractId, firstByteCount, true, nil)
+			unverifiable.f.mustReport(t, unverifiable.senderId, unverifiable.contractId, senderByteCount, false, nil)
+			unverifiable.f.assertCheckpointWaits(t, unverifiable.contractId, fmt.Sprintf("id-less sender final of %d bytes above the receiver lower bound", senderByteCount))
+			// the bound keeps the larger of the two checkpoints
+			nextByteCount := senderByteCount - firstByteCount
+			unverifiable.f.mustReport(t, unverifiable.receiverId, unverifiable.contractId, nextByteCount, true, nil)
+			unverifiable.f.assertCheckpointWaits(t, unverifiable.contractId, "id-less receiver lower bound below the sender final")
+			if state, want := unverifiable.f.coveredState(t, unverifiable.contractId), max(firstByteCount, nextByteCount); state.destinationUsedTransferByteCount != want {
+				t.Fatalf("id-less receiver bound is %d bytes, want %d", state.destinationUsedTransferByteCount, want)
+			}
 		}
 	})
 }
 
 // An id-less report carries no identity, so the server cannot tell a new one
 // from a retransmission of one the receiver sent before the sender's final.
-// Within the tolerance the sender's final settles that earlier checkpoint at
-// once (owner, 2026-10-28), so a retransmission of it is refused as already
-// settled and changes nothing. Beyond the tolerance the checkpoint waits: a
+// A sender's final that the earlier checkpoint covers settles it at once, so a
+// retransmission of it is refused as already settled and changes nothing. A
+// final above the checkpoint leaves it waiting: a
 // retransmission adds nothing to the receiver's retained count and does not
 // settle, while a later id-less report that raises that count was never
 // applied before, so it follows the sender's final and settles once it covers
@@ -487,10 +485,10 @@ func TestIdlessReceiverRetransmissionCannotSettleAfterSenderFinal(t *testing.T) 
 		within.f.assertLateReportRefused(t, within.receiverId, within.contractId, receiverByteCount, true, nil, "id-less receiver retransmission after the zero sender final settled")
 
 		c := newCoveredCheckpointToleranceOrigin(t)
-		const senderByteCount = receiverByteCount + model.AcceptableTransfersByteDifference + 1
+		const senderByteCount = receiverByteCount + 8*1024
 		c.f.mustReport(t, c.receiverId, c.contractId, receiverByteCount, true, nil)
 		c.f.mustReport(t, c.senderId, c.contractId, senderByteCount, false, server.NewId().Bytes())
-		c.f.assertCheckpointWaits(t, c.contractId, "sender final beyond the tolerance")
+		c.f.assertCheckpointWaits(t, c.contractId, "sender final above the receiver checkpoint")
 		c.f.mustReport(t, c.receiverId, c.contractId, receiverByteCount, true, nil)
 		c.f.assertCheckpointWaits(t, c.contractId, "id-less receiver retransmission after the sender final")
 		if state := c.f.coveredState(t, c.contractId); state.destinationUsedTransferByteCount != receiverByteCount {
