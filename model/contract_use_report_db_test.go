@@ -224,6 +224,7 @@ func TestContractUseReportOfAVanishedSenderIsNoCount(t *testing.T) {
 		}
 		end := func(useReport bool, atDeadline bool, receiver func(contractId server.Id) *ContractCloseReport) (string, string) {
 			t.Helper()
+			refused := "nothing"
 			contractId := createRedisAdmissionTest(ctx, f, 40*mib).ContractId
 			reports := []ContractCloseReport{}
 			if useReport {
@@ -245,15 +246,22 @@ func TestContractUseReportOfAVanishedSenderIsNoCount(t *testing.T) {
 				if _, err := CloseContractAtDeadline(ctx, contractId, deadline); err != nil {
 					t.Fatal(err)
 				}
-			} else if count, err := ForceCloseOpenContractIds(ctx, server.NowUtc().Add(time.Hour), 10, 1, 0, 0); err != nil || count != 1 {
-				t.Fatalf("the sweep closed %d contracts: %v", count, err)
+			} else {
+				count, err := ForceCloseOpenContractIds(ctx, server.NowUtc().Add(time.Hour), 10, 1, 0, 0)
+				if count != 1 {
+					t.Fatalf("the sweep closed %d contracts: %v", count, err)
+				}
+				if err != nil {
+					// what the sweep refuses to pay out is told by its error
+					refused = strings.ReplaceAll(err.Error(), contractId.String(), "the contract")
+				}
 			}
 			usage := "gone"
 			server.Db(ctx, func(conn server.PgConn) {
 				server.Raise(conn.QueryRow(ctx, `SELECT COALESCE((SELECT concat_ws(' ', usage_unverified, provider_usage->>'byte_count', provider_usage->>'excluded_reason')
 					FROM transfer_contract WHERE contract_id=$1), 'gone')`, contractId).Scan(&usage))
 			})
-			return contractUseReportTestState(t, ctx, contractId), usage
+			return contractUseReportTestState(t, ctx, contractId) + " refused " + refused, usage
 		}
 		receiverReport := func(byteCount ByteCount, checkpoint bool) func(contractId server.Id) *ContractCloseReport {
 			return func(contractId server.Id) *ContractCloseReport {
@@ -271,10 +279,21 @@ func TestContractUseReportOfAVanishedSenderIsNoCount(t *testing.T) {
 			// further from nothing than two counts may be apart
 			{name: "receiver checkpoint past the tolerance", used: 20 * mib, receiver: receiverReport(20*mib, true)},
 			{name: "receiver final past the tolerance", used: 20 * mib, receiver: receiverReport(20*mib, false)},
+			// more than the contract holds: the sweep refuses to pay it out,
+			// and the deadline pays what the contract holds
+			{name: "receiver checkpoint past the contract", used: 160 * mib, receiver: receiverReport(160*mib, true)},
+			{name: "receiver final past the contract", used: 160 * mib, receiver: receiverReport(160*mib, false)},
 		} {
 			for _, atDeadline := range []bool{false, true} {
 				wantState, wantUsage := end(false, atDeadline, c.receiver)
-				if debited := fmt.Sprintf(" debited %d ", c.used); !strings.Contains(wantState, debited) {
+				used := c.used
+				if 40*mib < used {
+					used = 0
+					if atDeadline {
+						used = 40 * mib
+					}
+				}
+				if debited := fmt.Sprintf(" debited %d ", used); !strings.Contains(wantState, debited) {
 					t.Fatalf("%s, at the deadline %t: without a use report the contract ended as %q, want%s", c.name, atDeadline, wantState, debited)
 				}
 				state, usage := end(true, atDeadline, c.receiver)
