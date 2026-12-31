@@ -295,6 +295,8 @@ func (self *userFlSupportRun) send(t testing.TB, ctx context.Context, text strin
 		if err := json.Unmarshal([]byte(answer), result); err != nil {
 			t.Fatalf("support_send answered %q in the Harness", answer)
 		}
+		// the tool writes the client_ref with dashes, and support holds the message under its 32 digits
+		result.ClientRef = help1ClientRef(t, result.ClientRef)
 	default:
 		t.Fatal("the Harness finished without support_send's answer")
 	}
