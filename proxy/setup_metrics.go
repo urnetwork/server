@@ -172,9 +172,6 @@ type proxyDeviceSetup struct {
 	open          atomic.Pointer[proxyDeviceOpen]
 	firstDialDone atomic.Bool
 	firstExit     atomic.Pointer[proxyDeviceFirstExitWatch]
-	// the arm the device drew (cold_start_trial.go), set by its construction;
-	// nil outside the trial
-	trial *coldStartTrialDevice
 }
 
 // Records how a construction that began at buildStart opened the device,
@@ -185,7 +182,6 @@ func (self *proxyDeviceSetup) built(proxyId server.Id, buildStart time.Time, bui
 		start: buildStart,
 		built: builtTime,
 	})
-	self.trial.built(self.open.Load().kind)
 }
 
 // Counts an installed device and watches for its window's first exit.
@@ -208,7 +204,6 @@ func (self *proxyDeviceSetup) installed(source proxyDeviceWindowStatusSource) {
 
 // Releases the first-exit watch of a device that closes without an exit.
 func (self *proxyDeviceSetup) closed() {
-	self.trial.closed()
 	if watch := self.firstExit.Load(); watch != nil {
 		watch.finish(false)
 	}
@@ -227,7 +222,6 @@ func (self *proxyDeviceSetup) connectOpenKind(connectStart time.Time) string {
 
 // Observes one CONNECT's wait for an exit.
 func (self *proxyDeviceSetup) observeRouteWait(connectStart time.Time, routed bool, waited time.Duration) {
-	self.trial.noteRequest(connectStart)
 	outcome := "routed"
 	if !routed {
 		outcome = "unrouted"
@@ -237,7 +231,6 @@ func (self *proxyDeviceSetup) observeRouteWait(connectStart time.Time, routed bo
 
 // Observes the device's first dial, once.
 func (self *proxyDeviceSetup) observeDial(elapsed time.Duration, err error) {
-	self.trial.noteDial(err)
 	open := self.open.Load()
 	if open == nil || self.firstDialDone.Load() || !self.firstDialDone.CompareAndSwap(false, true) {
 		return
@@ -259,7 +252,6 @@ func (self *proxyDeviceSetup) connectSetup(protocol string, connectStages *proxy
 		protocol: protocol,
 		start:    connectStages.start,
 		observer: proxyConnectSetupSeconds.WithLabelValues(protocol, openKind),
-		trial:    self.trial,
 	}
 	if openKind == proxyOpenWarm {
 		firstByte.stages = connectStages
@@ -277,7 +269,6 @@ type proxyConnectFirstByte struct {
 	// the stages of a warm CONNECT; nil divides nothing
 	stages   *proxyConnectStages
 	observed atomic.Bool
-	trial    *coldStartTrialDevice
 }
 
 // The client's bytes are about to go to the destination. The relay calls it on
@@ -297,7 +288,6 @@ func (self *proxyConnectFirstByte) observe() {
 	if self.stages != nil {
 		self.stages.observe(self.protocol, setup)
 	}
-	self.trial.noteFirstByte()
 }
 
 // Waits for a device's window to hold its first exit, as WaitForRoute does,
