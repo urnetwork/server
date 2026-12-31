@@ -42,7 +42,6 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		NetworkBanWarning:              model.DefaultNetworkBanWarningSettings(),
 		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
-		coldStartTrial:                 defaultColdStartTrial,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
 		// the api's per-process budgets (see the field)
 		ContractOriginNotificationSettings: model.DefaultContractOriginNotificationSettings(),
@@ -233,10 +232,6 @@ type ProxyDeviceManagerSettings struct {
 	// into (window_client_metrics.go). The default is the process instance
 	// the proxy exports; nil counts nothing.
 	WindowClientStats *connect.WindowClientStats
-	// The comparison of how devices start that every device this manager opens
-	// may draw a way in (cold_start_trial.go). The default is the process's
-	// one; nil draws nothing.
-	coldStartTrial *coldStartTrial
 	// Each opened device's ProxyDeviceSettings.DisableStrictWindowHandover.
 	// The default comes from proxy.yml `window_strict_handover`
 	// (window_strict_handover.go).
@@ -919,7 +914,6 @@ func (self *ProxyDeviceManager) proxyDeviceSettings() *ProxyDeviceSettings {
 	settings.schedulerPauseDetector = self.schedulerPauseDetector
 	settings.hostedSmtpAttempt = self.bans.report
 	settings.windowClientStats = self.settings.WindowClientStats
-	settings.coldStartTrial = self.settings.coldStartTrial
 	settings.DisableStrictWindowHandover = self.settings.DisableStrictWindowHandover
 	return settings
 }
@@ -1522,9 +1516,6 @@ type ProxyDeviceSettings struct {
 	schedulerPauseDetector *connect.SchedulerPauseDetector
 	// the owning manager's window client counters; nil counts nothing
 	windowClientStats *connect.WindowClientStats
-	// the owning manager's comparison of how devices start
-	// (cold_start_trial.go); nil draws nothing
-	coldStartTrial *coldStartTrial
 	// the owning manager's ban of the network that holds a client
 	// (proxy_device_ban.go), called with the device's client when it sends to
 	// SMTP's port 25; nil bans nothing
@@ -1714,14 +1705,11 @@ func NewProxyDevice(
 		}
 	}
 	deviceLocalSettings.ClientCredentials = localControl
+	deviceLocalSettings.ClientControl = localControl
 	deviceLocalSettings.ProviderDiscovery = localControl
 	deviceLocalSettings.LocalApi = localControl
 	var activityDevice atomic.Pointer[ProxyDevice]
 	setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
-	// one way to start for the device's life, before its first window can form
-	startArm, startRecord := settings.coldStartTrial.open(proxyDeviceConfig, networkId)
-	startArm.apply(deviceLocalSettings)
-	deviceLocalSettings.ClientControl = startRecord.countContracts(localControl)
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
@@ -1862,7 +1850,6 @@ func NewProxyDevice(
 		tunTunnelNatUnmap:       tunTunnelNatUnmap,
 		fixedLocation:           fixedLocation,
 	}
-	proxyDevice.setup.trial = startRecord
 	proxyDevice.lastActivityNanos.Store(time.Now().UnixNano())
 	activityDevice.Store(proxyDevice)
 	if proxyDeviceConfig.UniqueExit {
@@ -2661,10 +2648,9 @@ func (self *ProxyDevice) Active() bool {
 }
 
 // UpdateActivity records user traffic, holding the device against the idle
-// reaper for its hold (usedIdleTimeout) from now on. The device's first
-// traffic, and the first traffic after a gap of proxyDeviceActivityWakeGap,
-// also wake any window that waits for a user (connect NoteUserActivity), so a
-// window the cold hold kept at one exit, or whose refill the idle hold kept,
+// reaper for its hold (usedIdleTimeout) from now on. The first traffic after a
+// gap of proxyDeviceActivityWakeGap also wakes any window that waits for a user
+// (connect NoteUserActivity), so a window whose refill the idle hold kept
 // expands at once. False once the device is done.
 func (self *ProxyDevice) UpdateActivity() bool {
 	return self.recordActivity(true)
@@ -2687,16 +2673,14 @@ func (self *ProxyDevice) recordActivity(userTraffic bool) bool {
 	case <-self.ctx.Done():
 		return false
 	default:
-		firstTraffic := false
 		if userTraffic && !self.carriedTraffic.Load() && self.carriedTraffic.CompareAndSwap(false, true) {
-			firstTraffic = true
 			if self.firstTraffic != nil {
 				self.firstTraffic()
 			}
 		}
 		nowNanos := time.Now().UnixNano()
 		previousNanos := self.lastActivityNanos.Swap(nowNanos)
-		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos, firstTraffic) && self.deviceLocal != nil {
+		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos) && self.deviceLocal != nil {
 			self.deviceLocal.NoteUserActivity()
 		}
 		return true
@@ -2704,11 +2688,10 @@ func (self *ProxyDevice) recordActivity(userTraffic bool) bool {
 }
 
 // Whether activity at `nowNanos`, after the previous at `previousNanos`, may
-// end a window's wait: it is the device's first user traffic, which the cold
-// hold waits for however soon it follows the open that built the device, or it
-// ends a gap long enough that a window may be waiting for it.
-func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64, firstTraffic bool) bool {
-	return firstTraffic || int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
+// end a window's wait: the gap is long enough that a window may be waiting for
+// it.
+func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
+	return int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
 }
 
 // Whether the device had activity, user traffic or an open, at or after `since`.
@@ -2727,30 +2710,15 @@ func proxyDeviceUserActivitySince(activityDevice *atomic.Pointer[ProxyDevice]) f
 	}
 }
 
-// Points the windows of the device in `activityDevice` at its own records:
-//   - of user activity, which the tun's upkeep (the DoH keepalive pings it
-//     sends through the device) never refreshes; until the device exists they
-//     read as active;
-//   - of whether it has carried user traffic, which its opens do not set:
-//     until it has, its windows hold one exit between them (connect's cold
-//     hold), so a device opened and never used builds one window client and
-//     its contracts instead of every exit of its windows (server
-//     docs/DB-GROWTH-1217.md, L1). Its first traffic expands them at once
-//     (recordActivity).
+// Points the windows of the device in `activityDevice` at its own record of
+// user activity, which the tun's upkeep (the DoH keepalive pings it sends
+// through the device) never refreshes; until the device exists they read as
+// active. The device's record of whether it has carried user traffic stays out:
+// with it the windows would hold one exit between them until the first traffic
+// (connect's cold hold), and that traffic would wait for the others. So every
+// window forms in full from the start.
 func setProxyDeviceWindowActivity(deviceLocalSettings *sdk.DeviceLocalSettings, activityDevice *atomic.Pointer[ProxyDevice]) {
 	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(activityDevice)
-	deviceLocalSettings.UserTrafficCarried = proxyDeviceUserTrafficCarried(activityDevice)
-}
-
-// The windows' read of whether the device in `activityDevice` has carried
-// user traffic since it opened, for the cold hold. Opens are not traffic.
-// Before the device is stored, while it is being created, it has carried
-// none, so its windows form cold.
-func proxyDeviceUserTrafficCarried(activityDevice *atomic.Pointer[ProxyDevice]) func() bool {
-	return func() bool {
-		device := activityDevice.Load()
-		return device != nil && device.carriedTraffic.Load()
-	}
 }
 
 func (self *ProxyDevice) isDone() bool {
