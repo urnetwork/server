@@ -51,6 +51,7 @@ func openUserDecPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace
 	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 	phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.keyStore, phone.settings.Instance = keyStore, instance
+		// what gives a lost or locked device back, or starts it over, goes by whose sign-in the phone holds
 		phone.signPersonIn(t, root)
 		return openUserSdkApp(t, phone)
 	}, sdk.SidecarComponentEvs)
@@ -132,21 +133,6 @@ func (self *userDecPhone) reopen(ctx context.Context, t testing.TB) {
 	}
 	self.awaitKey(ctx, t)
 	self.read(ctx, t)
-}
-
-// Leaves the account's sign-in in the phone's own store, as an app does: what gives a lost or locked device back, or starts
-// it over, goes by whose sign-in the phone holds (sdk's sidecarSignedInPerson), and a test world's space keeps none.
-func keepUserSdkSignIn(t testing.TB, phone *userSdkPhone) {
-	t.Helper()
-	if phone.root == "" {
-		t.Fatal("the phone's own store needs its person's sign-in to the account, and the case holds none")
-	}
-	state := sdk.NewAsyncLocalState(t.TempDir())
-	t.Cleanup(state.Close)
-	if err := state.GetLocalState().SetByJwt(strings.TrimPrefix(phone.root, "Bearer ")); err != nil {
-		t.Fatal(err)
-	}
-	sdk.SetSpaceSignInForTest(t, phone.space, state)
 }
 
 // What the app answers a confirmed start over with.
@@ -391,9 +377,6 @@ func TestE2eUserDec1(t *testing.T) {
 		defer clear(words)
 		home.write(ctx, t)
 		work.write(ctx, t)
-
-		// the phone is signed in to the network whose keychain it loses
-		keepUserSdkSignIn(t, home.userSdkPhone)
 
 		// 1. Nothing is lost while the network opens, and nothing says so while the phone is locked.
 		home.refuseStartOver(ctx, t, true, sdk.SidecarCodeStartOverNothingLost)
