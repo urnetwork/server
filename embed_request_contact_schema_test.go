@@ -18,8 +18,8 @@ func TestEmbedRequestContactMigrationIsAppended(t *testing.T) {
 	if sqlMigration, ok := migrations[version-1].(*SqlMigration); !ok || sqlMigration.sql != embedRequestContactSchemaSql {
 		t.Fatalf("Embed request contact migration version %d is not its position", version)
 	}
-	if previous := KeyColumnStatisticsMigrationVersion(); version <= previous {
-		t.Fatalf("Embed request contact migration %d is not behind the key columns' %d", version, previous)
+	if previous := BackupContractUserSchemaMigrationVersion(); version <= previous {
+		t.Fatalf("Embed request contact migration %d is not behind the backup's contract user schema %d", version, previous)
 	}
 }
 

@@ -549,7 +549,7 @@ accepts the terms, which are stored in the database
 | 1028 | `network_embed_grant` (§6), created only when absent under a five-second lock bound |
 | 1031 | `embed_request` and `embed_terms_acceptance` with their indexes (§7), created only when absent under a five-second lock bound |
 | 1032 | `embed_request_history` with its index (§7), created only when absent under a five-second lock bound |
-| 1095 | `country_code` and `contact_email` on `embed_request` and `embed_request_history` (§7), with a constant default, under a five-second lock bound |
+| 1102 | `country_code` and `contact_email` on `embed_request` and `embed_request_history` (§7), with a constant default, under a five-second lock bound |
 
 797 to 801, 1028, 1031 and 1032 are new tables and 802 adds a nullable
 column: nothing is rewritten. Each must exist before a binary that reads it serves (the peer

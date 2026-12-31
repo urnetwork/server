@@ -16,7 +16,8 @@ var migrationListCheckpoints = []struct {
 	identity string
 }{
 	{count: 1094, identity: "8551b3b1fbbfd67c13fe627fc46f47ab3d814e2abac66b62ec8f6bcd11b1ba94"},
-	{count: 1095, identity: "439946d9121d9f9c9389d2dde389621ad53760563562cb4ec9c640e7c0736c8c"},
+	{count: 1101, identity: "45afd88a9da6ae9e95f510b5412188e73bdc75bcd74659497552f6e046bd200d"},
+	{count: 1102, identity: "eec4f14cc4a781ed4b882e9410d1afbef83df38cda67bfad92d941e36f27f4b2"},
 }
 
 // Every recorded prefix of the list is unchanged, and the last one is the
