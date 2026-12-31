@@ -22,7 +22,7 @@ const userParQuestionTimeout = 45 * time.Minute
 
 const (
 	userParAnswered = "[sidecar] The person answered: "
-	userParDecided  = "[sidecar] Question timed out. Decided for you: "
+	userParDecided  = "[sidecar] Nobody answered in time, so what you recommended yourself holds, which is not your person's word. Decided for you: "
 	userParGoOn     = "Go on with what the answer won't change; the answer comes as a message."
 )
 
