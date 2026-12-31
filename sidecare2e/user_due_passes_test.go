@@ -638,10 +638,10 @@ func checkDue29Release(t testing.TB, closing *caseClose, stock *due26StockRun, z
 	}
 	due26Showed(closing, due26Laptop, due29ModelView, catalog, "local-small-off", due29MeasuredOn)
 	output, err := desk.terminal.command(ctx, desk.terminal.executable, "models", "--local").CombinedOutput()
-	if line := "settings measured " + due29MeasuredOn + ": deadline_clock=phase"; err != nil || strings.Count(string(output), "deadline_clock=") != 1 || !strings.Contains(string(output), line) {
+	if line := "settings measured " + due29MeasuredOn + ": how it is told the time left: phase"; err != nil || strings.Count(string(output), "how it is told the time left: ") != 1 || !strings.Contains(string(output), line) {
 		t.Fatalf("ur models did not show %q once: %v (%s)", line, err, output)
 	}
-	due26Showed(closing, due26Laptop, due26TerminalView, string(output), "deadline_clock=phase")
+	due26Showed(closing, due26Laptop, due26TerminalView, string(output), "how it is told the time left: phase")
 	stock.moment(ctx, t, world, vault, userBot5VaultPath)
 
 	for _, shows := range []struct {
