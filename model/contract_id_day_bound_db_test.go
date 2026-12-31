@@ -72,10 +72,10 @@ func contractIdDayStatements() []contractIdDayStatement {
 		{"settle escrow balance ids", settleEscrowBalanceIdsSql, contract},
 		{"settle escrow legacy balance lock", settleEscrowLegacyBalanceLockSql, contract},
 		{"claim outcome", claimContractOutcomeSql, func(f contractIdDayFixture) []any {
-			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage}
+			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, nil}
 		}},
 		{"claim retired outcome", claimRetiredContractOutcomeSql, func(f contractIdDayFixture) []any {
-			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, server.NowUtc()}
+			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, nil, server.NowUtc()}
 		}},
 		{"admission published", redisAdmissionPublishedSql, contract},
 		{"companion unexpired", companionContractUnexpiredSql, contract},
