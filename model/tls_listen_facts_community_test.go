@@ -18,7 +18,8 @@ import (
 // no standing read is installed; and a standing that cannot be read fails the facts, so the listen is unavailable and
 // never passed uncounted. Pro without a compute plan keeps its own storage too, so its facts carry its own tier's count
 // beside its tier, which the sockets service holds its publishes' lifetime to. With a compute plan its log is at api and
-// its endpoints are counted at grant activation, so its facts carry none and never read the standing for it.
+// its endpoints are counted at grant activation, so its facts carry none and never read the standing for it. In a binary
+// that links no compute plans every Pro network's log is at api, and its facts are those.
 func TestTlsCommunityListenFactsCarryTlsEndpoints(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -92,24 +93,26 @@ func TestTlsCommunityListenFactsCarryTlsEndpoints(t *testing.T) {
 		if tier := NetworkTierOfFresh(ctx, networkId); tier != NetworkTierPro {
 			t.Fatalf("the network's tier is %s", tier)
 		}
-		if _, err := GetTlsListenFacts(ctx, networkId, now); !errors.Is(err, standingErr) {
-			t.Fatalf("at Pro a standing read that fails: %v", err)
-		}
-		standing, standingErr = -1, nil
-		testDnsScopeSourceUnread(t, ctx)
-		facts, err := GetTlsListenFacts(ctx, networkId, now)
-		if err != nil || facts.Tier != string(NetworkTierPro) || facts.TlsEndpoints != 20 || !facts.ScopeLabelsLocal {
-			t.Fatalf("at Pro with its own storage the facts answered %+v, %v; want Pro's 20 and labels kept elsewhere", facts, err)
+		if networkStoragePlanRulesLinked() {
+			if _, err := GetTlsListenFacts(ctx, networkId, now); !errors.Is(err, standingErr) {
+				t.Fatalf("at Pro a standing read that fails: %v", err)
+			}
+			standing, standingErr = -1, nil
+			testDnsScopeSourceUnread(t, ctx)
+			facts, err := GetTlsListenFacts(ctx, networkId, now)
+			if err != nil || facts.Tier != string(NetworkTierPro) || facts.TlsEndpoints != 20 || !facts.ScopeLabelsLocal {
+				t.Fatalf("at Pro with its own storage the facts answered %+v, %v; want Pro's 20 and labels kept elsewhere", facts, err)
+			}
 		}
 
-		// with a compute plan and its log here, its standing read failing again
+		// with a compute plan, or on Pro where there is none, and its log here, its standing read failing again
 		defer Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) { return true, nil })()
 		testDnsScopeSource(t, networkId)
 		standingErr = errors.New("the standing could not be read")
 		Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
-		facts, err = GetTlsListenFacts(ctx, networkId, now)
+		facts, err := GetTlsListenFacts(ctx, networkId, now)
 		if err != nil || facts.Tier != string(NetworkTierPro) || facts.TlsEndpoints != -1 || facts.ScopeLabelsLocal {
-			t.Fatalf("with a compute plan the facts answered %+v, %v; want no limit and no standing read", facts, err)
+			t.Fatalf("with its log at api the facts answered %+v, %v; want no limit and no standing read", facts, err)
 		}
 	})
 }
