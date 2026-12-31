@@ -197,16 +197,19 @@ func checkUserReviewCommands(t testing.TB, ctx context.Context, desk *userReview
 			t.Errorf("the native ur still holds %q", name)
 		}
 	}
-	for command, role := range map[string]string{"ur harness mentor <mentor_model>": "mentor", "ur harness reviewer <review_model>": "review"} {
-		found := false
-		for line := range strings.Lines(desk.run(t, ctx, "harness", "--help")) {
-			if strings.Contains(line, command) {
-				found = true
-				checkUserReviewRole(t, "ur harness --help", line, role)
+	// the page of ur harness lists each with what it is for, and each has a page with its own usage (CO-257)
+	for _, listed := range []struct{ name, model, role string }{{name: "mentor", model: "<mentor_model>", role: "mentor"}, {name: "reviewer", model: "<review_model>", role: "review"}} {
+		for page, begins := range map[string]string{"ur harness --help": "  " + listed.name + " ", "ur harness " + listed.name + " --help": "  ur harness " + listed.name + " " + listed.model} {
+			found := false
+			for line := range strings.Lines(desk.run(t, ctx, strings.Fields(page)[1:]...)) {
+				if strings.HasPrefix(line, begins) {
+					found = true
+					checkUserReviewRole(t, page, line, listed.role)
+				}
 			}
-		}
-		if !found {
-			t.Errorf("ur harness --help has no %q", command)
+			if !found {
+				t.Errorf("%s has no line that begins %q", page, begins)
+			}
 		}
 	}
 	checkUserReviewRole(t, "ur help mentor ask", desk.run(t, ctx, "help", "mentor", "ask"), "mentor")

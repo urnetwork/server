@@ -30,7 +30,7 @@ const (
 	// Where the browser stand-in keeps the address it was given.
 	inst8Browser = "/tmp/browser"
 	inst8Next    = "\ninstall.sh: Next: ur setup\ninstall.sh: ur checks for updates once a day: ur update --daily off turns that off.\n"
-	inst8Help    = "ur setup is ur login, then ur install. Anything it does, those two do."
+	inst8Help    = "Runs ur login, then ur install, and does nothing that those two don't."
 	inst8Write   = "Write these changes to 1 harness's files and seal them? "
 	// What clears the terminal before each drawing of the checklist, and the last words of one.
 	inst8Clear    = "\x1b[H\x1b[2J"
