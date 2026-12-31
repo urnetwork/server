@@ -291,8 +291,39 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 // person answers at the prompt's end, which is a yes-or-no unless until says.
 type userFlAnswer struct {
 	question string
-	until    string
-	reply    string
+	// an id that stands right after question, in either form (DESIGN-COMPUTE §31.5)
+	id    string
+	until string
+	reply string
+}
+
+// Whether asked is what the person answers.
+func (self *userFlAnswer) isAsked(asked string) bool {
+	if self.id == "" {
+		return strings.Contains(asked, self.question)
+	}
+	return saysUserFlId(asked, self.question, self.id)
+}
+
+// Whether text has words and then id, in either form.
+func saysUserFlId(text, words, id string) bool {
+	parts := strings.Split(text, words)
+	return slices.ContainsFunc(parts[1:], func(after string) bool {
+		end := strings.IndexFunc(after, isNoUserFlIdLetter)
+		if end < 0 {
+			end = len(after)
+		}
+		return sidecar.ToolIdSame(after[:end], id)
+	})
+}
+
+// Whether text has id anywhere, in either form.
+func namesUserFlId(text, id string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(text, isNoUserFlIdLetter), func(word string) bool { return sidecar.ToolIdSame(word, id) })
+}
+
+func isNoUserFlIdLetter(letter rune) bool {
+	return !strings.ContainsRune("0123456789abcdefABCDEF-", letter)
 }
 
 // What a command left behind: all its terminal showed, and how it ended.
@@ -335,7 +366,7 @@ func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize
 			}
 			read += len(asked) + len(prompt)
 			reply := "n"
-			if 0 < len(answers) && bytes.Contains(asked, []byte(answers[0].question)) {
+			if 0 < len(answers) && answers[0].isAsked(string(asked)) {
 				reply, answers = answers[0].reply, answers[1:]
 			} else {
 				problems = append(problems, fmt.Errorf("ur %v asked what the person did not expect: %s", args, asked[max(0, len(asked)-160):]))
@@ -354,7 +385,7 @@ func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize
 	err = cmd.Wait()
 	casePrinted(cmd, output.String())
 	if 0 < len(answers) {
-		problems = append(problems, fmt.Errorf("ur %v never asked %q", args, answers[0].question))
+		problems = append(problems, fmt.Errorf("ur %v never asked %q", args, answers[0].question+answers[0].id))
 	}
 	return &userFlTerminal{output: strings.ReplaceAll(output.String(), "\r\n", "\n"), err: errors.Join(append(problems, err)...)}
 }

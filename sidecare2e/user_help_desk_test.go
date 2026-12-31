@@ -994,7 +994,7 @@ func (self *help1Desk) checkTerminal(ctx context.Context, t testing.TB, entry st
 	}
 }
 
-// The client_ref ur names for the message it queued.
+// The client_ref ur names for the message it queued, in the 32 digits that the workspace has it in.
 func help1RefOf(t testing.TB, shown string) string {
 	t.Helper()
 	_, rest, found := strings.Cut(shown, "(client_ref ")
@@ -1002,5 +1002,5 @@ func help1RefOf(t testing.TB, shown string) string {
 	if !found || !closed || ref == "" {
 		t.Fatalf("ur queued no message: %q", shown)
 	}
-	return ref
+	return help1ClientRef(t, ref)
 }
