@@ -157,6 +157,93 @@ func testingEmbedRequestArgs() *NetworkEmbedRequestArgs {
 		UseCase:              "Private browsing for the app's users.\nAbout 40,000 installations.",
 		ExpectedMonthlyUsers: 40_000,
 		ExpectedMonthlyBytes: 2_000_000_000_000,
+		CountryCode:          "DE",
+		ContactEmail:         "Owner@App.Synthetic.Example",
+	}
+}
+
+// A request names its country and a contact email. Each is stored in one form,
+// no country of the list is left out, and a request that sends neither, as a
+// page loaded before the fields does, is told what to do.
+func TestNewNetworkEmbedRequestNeedsACountryAndAContactEmail(t *testing.T) {
+	request, refusal := newNetworkEmbedRequest(testingEmbedRequestArgs())
+	connect.AssertEqual(t, refusal == nil, true)
+	connect.AssertEqual(t, request.CountryCode, "de")
+	connect.AssertEqual(t, request.ContactEmail, "owner@app.synthetic.example")
+
+	countryCodes := []string{"xk", "XK"}
+	for countryCode := range isoCountryNames {
+		countryCodes = append(countryCodes, countryCode)
+	}
+	for _, countryCode := range countryCodes {
+		args := testingEmbedRequestArgs()
+		args.CountryCode = countryCode
+		if _, refusal := newNetworkEmbedRequest(args); refusal != nil {
+			t.Errorf("country %q is refused: %+v", countryCode, refusal)
+		}
+	}
+
+	for _, c := range []struct {
+		countryCode  string
+		contactEmail string
+		field        string
+		message      string
+	}{
+		{countryCode: "", contactEmail: "", field: "country_code", message: networkEmbedCountryMessage},
+		{countryCode: "zz", contactEmail: "a@synthetic.example", field: "country_code", message: networkEmbedCountryMessage},
+		{countryCode: "Germany", contactEmail: "a@synthetic.example", field: "country_code", message: networkEmbedCountryMessage},
+		{countryCode: "de", contactEmail: " ", field: "contact_email", message: networkEmbedContactEmailMessage},
+		{countryCode: "de", contactEmail: "owner", field: "contact_email", message: networkEmbedInvalidEmailMessage},
+		{countryCode: "de", contactEmail: "owner@localhost", field: "contact_email", message: networkEmbedInvalidEmailMessage},
+		{countryCode: "de", contactEmail: "a@synthetic.example, b@synthetic.example", field: "contact_email", message: networkEmbedInvalidEmailMessage},
+		{countryCode: "de", contactEmail: "a@synthetic.example\nb", field: "contact_email", message: networkEmbedInvalidEmailMessage},
+		{countryCode: "de", contactEmail: strings.Repeat("a", 250) + "@synthetic.example", field: "contact_email", message: networkEmbedInvalidEmailMessage},
+	} {
+		args := testingEmbedRequestArgs()
+		args.CountryCode = c.countryCode
+		args.ContactEmail = c.contactEmail
+		request, refusal := newNetworkEmbedRequest(args)
+		if request != nil || refusal == nil || refusal.Code != NetworkEmbedErrorInvalidField || refusal.Field != c.field || refusal.Message != c.message {
+			t.Errorf("%q %q: %+v %+v, want %s %q", c.countryCode, c.contactEmail, request, refusal, c.field, c.message)
+		}
+	}
+}
+
+func TestEmbedRequestCountryText(t *testing.T) {
+	connect.AssertEqual(t, EmbedRequestCountryText("de"), "Germany (DE)")
+	connect.AssertEqual(t, EmbedRequestCountryText("xk"), "Kosovo (XK)")
+	connect.AssertEqual(t, EmbedRequestCountryText(""), "not given")
+}
+
+// A request from before the fields can be declined and not approved.
+func TestNetworkEmbedApprovalNeedsACountry(t *testing.T) {
+	for _, c := range []struct {
+		action      NetworkEmbedDecisionAction
+		countryCode string
+		refusals    int
+	}{
+		{action: NetworkEmbedDecisionApprove, countryCode: "", refusals: 1},
+		{action: NetworkEmbedDecisionApprove, countryCode: "de", refusals: 0},
+		{action: NetworkEmbedDecisionDecline, countryCode: "", refusals: 0},
+	} {
+		plan := &NetworkEmbedDecisionPlan{
+			Args: NetworkEmbedDecisionArgs{
+				Action:           c.action,
+				NetworkId:        server.NewId(),
+				ClientLimit:      DefaultEmbedOfferClientLimit,
+				MonthlyByteCount: DefaultEmbedOfferMonthlyByteCount,
+				Months:           DefaultEmbedOfferMonths,
+			},
+			Status: NetworkEmbedStatusRequested,
+			Request: &NetworkEmbedRequestRecord{
+				Status:  EmbedRequestPending,
+				Request: NetworkEmbedRequest{CountryCode: c.countryCode},
+			},
+		}
+		decideNetworkEmbedDecisionPlan(plan)
+		if len(plan.Refusals) != c.refusals || (plan.Digest == "") == (c.refusals == 0) {
+			t.Errorf("%s with country %q: %v digest %q", c.action, c.countryCode, plan.Refusals, plan.Digest)
+		}
 	}
 }
 
@@ -237,7 +324,7 @@ func TestDecideNetworkEmbedDecisionPlan(t *testing.T) {
 	pending := &NetworkEmbedRequestRecord{
 		NetworkId:  networkId,
 		Status:     EmbedRequestPending,
-		Request:    NetworkEmbedRequest{RequestedAt: now.Add(-time.Hour)},
+		Request:    NetworkEmbedRequest{RequestedAt: now.Add(-time.Hour), CountryCode: "de"},
 		UpdateTime: now.Add(-time.Hour),
 	}
 	approve := NetworkEmbedDecisionArgs{

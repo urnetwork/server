@@ -262,6 +262,9 @@ func networkEmbedStarterText(ctx context.Context, plan *model.NetworkEmbedStarte
 	}
 	fmt.Fprintf(b, "  embed %s, client limit %d (%s)\n", embedState, plan.ClientLimit, clientLimitSource)
 	fmt.Fprintf(b, "  monthly allowance: %s\n", networkEmbedStarterGrantText(plan.Grant, plan.Time))
+	if plan.NetworkExists {
+		b.WriteString(networkEmbedNoCountryText(model.GetNetworkEmbedRequestCountryCode(ctx, plan.Args.NetworkId)))
+	}
 	if plan.Grant != nil && plan.Grant.BalanceId != nil {
 		// what the last month's grant has left, for the operator only
 		balance := model.GetNetworkEmbedGrantBalance(ctx, *plan.Grant.BalanceId)

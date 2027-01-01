@@ -45,6 +45,19 @@ func (self *EmbedRequestTemplate) AccountLine() string {
 	return embedRequestLine(self.AccountUserAuth)
 }
 
+// The requester's country, "Germany (DE)", or what stands for none.
+func (self *EmbedRequestTemplate) Country() string {
+	return model.EmbedRequestCountryText(self.CountryCode)
+}
+
+// The contact email on one line, or what stands for none.
+func (self *EmbedRequestTemplate) ContactLine() string {
+	if self.ContactEmail == "" {
+		return "not given"
+	}
+	return embedRequestLine(self.ContactEmail)
+}
+
 // The expected monthly data in decimal units, with the exact count.
 func (self *EmbedRequestTemplate) ExpectedMonthlyData() string {
 	return fmt.Sprintf("%s (%d bytes)", model.FormatDecimalByteCount(self.ExpectedMonthlyBytes), self.ExpectedMonthlyBytes)

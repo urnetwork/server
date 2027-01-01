@@ -434,7 +434,8 @@ accepts the terms, which are stored in the database
     network whose term ended, whose Embed was disabled, or whose accepted pack
     ended is `ended`; any other network is `none`.
   - `request`: `{app_name, website, use_case, expected_monthly_users,
-    expected_monthly_bytes, requested_at}`, or null.
+    expected_monthly_bytes, requested_at, country_code, contact_email}`, or
+    null. The last two are empty on a request made before the fields.
   - `offer`: `{client_limit, monthly_bytes, months, terms_version,
     terms_markdown}` once approved (and after the acceptance), or null.
   - `grant`: `{start_time, end_time, client_limit, monthly_bytes,
@@ -449,11 +450,16 @@ accepts the terms, which are stored in the database
     authoritative and the top-level `client_limit` and `active_client_count`
     mirror them. `grant.end_time` is exclusive.
 - `POST /network/embed/request` takes `{app_name, website, use_case,
-  expected_monthly_users, expected_monthly_bytes}` and answers
+  expected_monthly_users, expected_monthly_bytes, country_code,
+  contact_email}` and answers
   `{status: "requested"}`. It is editable while pending; an edit keeps the
   request's time. The bounds: the app name 1 to 128 characters, the website 1
   to 256 (no spaces, a dot), the use case 1 to 4000, the users 1 to
-  1,000,000,000, the data 0 to 10^18 bytes. The first request adds one
+  1,000,000,000, the data 0 to 10^18 bytes. Both new fields are required: the
+  country the requester or their company is based in (ISO 3166-1 alpha-2, or
+  `xk`; no country is left out, and none is guessed from the address) and an
+  email address of at most 254 characters for a question about the request,
+  used for nothing else. The first request adds one
   notification to support@ur.io to the account message outbox, in its
   transaction (template `embed_request`, keyed by the network and the
   request's time, so an edit adds nothing): "Embed request: <network name>
@@ -482,8 +488,8 @@ accepts the terms, which are stored in the database
 - Every self-serve refusal carries a stable `error.code` beside
   `error.message`: `not_sign_in_token`, `not_network_token` (GET without a
   network token), `invalid_field` (with `error.field`: `app_name`,
-  `website`, `use_case`, `expected_monthly_users` or
-  `expected_monthly_bytes`), `decline_cooldown`, `already_approved`,
+  `website`, `use_case`, `expected_monthly_users`,
+  `expected_monthly_bytes`, `country_code` or `contact_email`), `decline_cooldown`, `already_approved`,
   `already_active`, `pack_ended`, `not_approved` and `terms_outdated`.
 
 ### The owner's commands
@@ -494,7 +500,8 @@ accepts the terms, which are stored in the database
 - `bringyourctl network embed-approve --network_id=<id> [--client-limit=100000]
   [--monthly-bytes=10000000000000] [--months=3]` stores an offer, with those
   defaults and the current terms version; `--monthly-bytes` takes a byte count
-  or decimal units (`10tb`), never binary ones.
+  or decimal units (`10tb`), never binary ones. A request without a country
+  can't be approved (it can still be declined).
 - `bringyourctl network embed-decline --network_id=<id>` declines and clears
   any offer.
 - Both write only with `--commit --expect=<digest>` of their dry run, which
@@ -526,6 +533,7 @@ accepts the terms, which are stored in the database
 - `embed_request_history`: each request a new request replaced, as it stood
   with its decision, and the time it was replaced, indexed by network and
   request time. The owner's list shows how many a network has.
+- Both request tables keep the country and the contact email.
 - All three go with their network (`network_deletion_cleanup.go`).
 
 ## Migrations (appended after 796)
@@ -541,6 +549,7 @@ accepts the terms, which are stored in the database
 | 1028 | `network_embed_grant` (§6), created only when absent under a five-second lock bound |
 | 1031 | `embed_request` and `embed_terms_acceptance` with their indexes (§7), created only when absent under a five-second lock bound |
 | 1032 | `embed_request_history` with its index (§7), created only when absent under a five-second lock bound |
+| 1102 | `country_code` and `contact_email` on `embed_request` and `embed_request_history` (§7), with a constant default, under a five-second lock bound |
 
 797 to 801, 1028, 1031 and 1032 are new tables and 802 adds a nullable
 column: nothing is rewritten. Each must exist before a binary that reads it serves (the peer

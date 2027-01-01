@@ -1338,6 +1338,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// how a backup leaves the users of open contracts out, versioned by
 		// position
 		[]snMainnetMigrationContract{backupContractUserMigrationContract()},
+		// the country and contact email of an Embed request, versioned by its
+		// position
+		[]snMainnetMigrationContract{embedRequestContactMigrationContract()},
 	))
 })
 

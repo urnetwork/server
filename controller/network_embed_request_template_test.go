@@ -25,6 +25,8 @@ func TestEmbedRequestNotificationIsSentOnce(t *testing.T) {
 			UseCase:              "Private browsing for the app's users.",
 			ExpectedMonthlyUsers: 40_000,
 			ExpectedMonthlyBytes: 2_000_000_000_000,
+			CountryCode:          "de",
+			ContactEmail:         "owner@app.synthetic.example",
 		}
 		if result, err := model.RequestNetworkEmbed(args, signin); err != nil || result.Error != nil {
 			t.Fatal("request", result, err)
@@ -46,7 +48,7 @@ func TestEmbedRequestNotificationIsSentOnce(t *testing.T) {
 		if subject != "Embed request: embed-request-notice ("+userAuth+")" {
 			t.Fatalf("subject %q", subject)
 		}
-		for _, want := range []string{"Synthetic App", "https://app.synthetic.example", "40000", "2 TB (2000000000000 bytes)", networkId.String()} {
+		for _, want := range []string{"Synthetic App", "https://app.synthetic.example", "40000", "2 TB (2000000000000 bytes)", "Germany (DE)", "owner@app.synthetic.example", networkId.String()} {
 			if !strings.Contains(bodyText, want) || !strings.Contains(bodyHtml, want) {
 				t.Errorf("the notification lacks %q", want)
 			}

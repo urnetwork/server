@@ -7,6 +7,8 @@ A network asked for an Embed starter pack.
 Network: {{.NetworkName}}
 Network id: {{.NetworkId}}
 Account: {{.AccountLine}}
+Country: {{.Country}}
+Contact email: {{.ContactLine}}
 App: {{.AppName}}
 Website: {{.Website}}
 Expected monthly users: {{.ExpectedMonthlyUsers}}

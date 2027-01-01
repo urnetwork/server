@@ -79,6 +79,15 @@ const (
 	embedRequestMaxUseCaseLength            = 4000
 	embedRequestMaxExpectedMonthlyUsers     = 1_000_000_000
 	embedRequestMaxExpectedMonthlyByteCount = ByteCount(1_000_000_000_000_000_000)
+	embedRequestMaxContactEmailLength       = 254
+)
+
+// The refusals of a request without a country or a contact email. A page
+// loaded before the fields existed sends neither, and shows these.
+const (
+	networkEmbedCountryMessage      = "Please choose your country. If you don't see the field, reload the page."
+	networkEmbedContactEmailMessage = "Please enter a contact email address. If you don't see the field, reload the page."
+	networkEmbedInvalidEmailMessage = "Enter a valid email address, such as name@example.com."
 )
 
 // The account message support gets of a network's request (controller
@@ -160,6 +169,10 @@ type NetworkEmbedRequest struct {
 	ExpectedMonthlyUsers int64     `json:"expected_monthly_users"`
 	ExpectedMonthlyBytes ByteCount `json:"expected_monthly_bytes"`
 	RequestedAt          time.Time `json:"requested_at"`
+	// ISO 3166-1 alpha-2, lowercase. It and ContactEmail are empty on a request
+	// made before the fields existed.
+	CountryCode  string `json:"country_code"`
+	ContactEmail string `json:"contact_email"`
 }
 
 // The owner's offer (GET /network/embed's offer), set once approved.
@@ -215,6 +228,11 @@ type NetworkEmbedRequestArgs struct {
 	UseCase              string    `json:"use_case"`
 	ExpectedMonthlyUsers int64     `json:"expected_monthly_users"`
 	ExpectedMonthlyBytes ByteCount `json:"expected_monthly_bytes"`
+	// the country the requester or their company is based in, ISO 3166-1
+	// alpha-2 in either case
+	CountryCode string `json:"country_code"`
+	// where to ask a question about the request; used for nothing else
+	ContactEmail string `json:"contact_email"`
 }
 
 // POST /network/embed/accept
@@ -234,6 +252,8 @@ type EmbedRequestNotice struct {
 	ExpectedMonthlyUsers int64     `json:"expected_monthly_users"`
 	ExpectedMonthlyBytes ByteCount `json:"expected_monthly_bytes"`
 	RequestTime          time.Time `json:"request_time"`
+	CountryCode          string    `json:"country_code"`
+	ContactEmail         string    `json:"contact_email"`
 }
 
 // networkEmbedUserSession reports whether the session is the network's own
@@ -305,6 +325,65 @@ func embedRequestText(value string, multiline bool) bool {
 	return utf8.ValidString(value)
 }
 
+// The stored form of a request's country code, and whether it names a
+// country: the ISO 3166-1 alpha-2 codes, and xk for Kosovo, which has no
+// assigned code and is where people are all the same. No country is left out.
+func embedRequestCountryCode(value string) (string, bool) {
+	countryCode := strings.ToLower(strings.TrimSpace(value))
+	if countryCode == "xk" {
+		return countryCode, true
+	}
+	_, ok := ISOCountryName(countryCode)
+	return countryCode, ok
+}
+
+// A request's country as the owner reads it, "Germany (DE)".
+func EmbedRequestCountryText(countryCode string) string {
+	if countryCode == "" {
+		return "not given"
+	}
+	name, ok := ISOCountryName(countryCode)
+	if !ok {
+		if strings.EqualFold(countryCode, "xk") {
+			name = "Kosovo"
+		} else {
+			return strings.ToUpper(countryCode)
+		}
+	}
+	return fmt.Sprintf("%s (%s)", name, strings.ToUpper(countryCode))
+}
+
+// The stored form of a contact email, or false for what is not one address
+// with a domain.
+func embedRequestContactEmail(value string) (string, bool) {
+	if !embedRequestText(value, false) {
+		return "", false
+	}
+	email, userAuthType := NormalUserAuth(value)
+	if userAuthType != UserAuthTypeEmail || embedRequestMaxContactEmailLength < utf8.RuneCountInString(email) {
+		return "", false
+	}
+	_, domain, ok := strings.Cut(email, "@")
+	if !ok || !strings.Contains(domain, ".") || strings.ContainsAny(email, " \t") {
+		return "", false
+	}
+	return email, true
+}
+
+// The country code of the network's request, empty without a request or
+// without a country.
+func GetNetworkEmbedRequestCountryCode(ctx context.Context, networkId server.Id) (countryCode string) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT country_code FROM embed_request WHERE network_id = $1`, networkId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&countryCode))
+			}
+		})
+	})
+	return
+}
+
 // newNetworkEmbedRequest validates and normalizes a request. A refusal is
 // invalid_field, naming the field, with the message shown to the person
 // filling in the form.
@@ -332,7 +411,20 @@ func newNetworkEmbedRequest(args *NetworkEmbedRequestArgs) (*NetworkEmbedRequest
 	if args.ExpectedMonthlyBytes < 0 || embedRequestMaxExpectedMonthlyByteCount < args.ExpectedMonthlyBytes {
 		return invalid("expected_monthly_bytes", fmt.Sprintf("Expected monthly data must be between 0 and %d bytes.", embedRequestMaxExpectedMonthlyByteCount))
 	}
+	countryCode, ok := embedRequestCountryCode(args.CountryCode)
+	if !ok {
+		return invalid("country_code", networkEmbedCountryMessage)
+	}
+	if strings.TrimSpace(args.ContactEmail) == "" {
+		return invalid("contact_email", networkEmbedContactEmailMessage)
+	}
+	contactEmail, ok := embedRequestContactEmail(args.ContactEmail)
+	if !ok {
+		return invalid("contact_email", networkEmbedInvalidEmailMessage)
+	}
 	return &NetworkEmbedRequest{
+		CountryCode:          countryCode,
+		ContactEmail:         contactEmail,
 		AppName:              appName,
 		Website:              website,
 		UseCase:              useCase,
@@ -379,7 +471,9 @@ const networkEmbedRequestColumns = `
 		SELECT count(*)
 		FROM embed_request_history
 		WHERE embed_request_history.network_id = embed_request.network_id
-	)
+	),
+	embed_request.country_code,
+	embed_request.contact_email
 `
 
 const networkEmbedRequestFrom = `
@@ -417,6 +511,8 @@ func scanNetworkEmbedRequest(result server.PgResult) *NetworkEmbedRequestRecord 
 		&networkName,
 		&userAuth,
 		&record.EarlierRequestCount,
+		&record.Request.CountryCode,
+		&record.Request.ContactEmail,
 	))
 	record.Offer = embedRequestOffer(offerClientLimit, offerMonthlyByteCount, offerMonths, offerTermsVersion)
 	if networkName != nil {
@@ -597,7 +693,9 @@ func requestNetworkEmbedInTx(
 					offer_months,
 					offer_terms_version,
 					accept_time,
-					archive_time
+					archive_time,
+					country_code,
+					contact_email
 				)
 				SELECT
 					$2,
@@ -617,7 +715,9 @@ func requestNetworkEmbedInTx(
 					offer_months,
 					offer_terms_version,
 					accept_time,
-					$3
+					$3,
+					country_code,
+					contact_email
 				FROM embed_request
 				WHERE network_id = $1
 			`,
@@ -645,9 +745,11 @@ func requestNetworkEmbedInTx(
 				expected_monthly_byte_count,
 				request_time,
 				update_time,
-				status
+				status,
+				country_code,
+				contact_email
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11)
 			ON CONFLICT (network_id) DO UPDATE
 			SET
 				user_id = $2,
@@ -656,7 +758,9 @@ func requestNetworkEmbedInTx(
 				use_case = $5,
 				expected_monthly_users = $6,
 				expected_monthly_byte_count = $7,
-				update_time = $8
+				update_time = $8,
+				country_code = $10,
+				contact_email = $11
 			WHERE embed_request.status = $9
 			RETURNING request_time
 		`,
@@ -669,6 +773,8 @@ func requestNetworkEmbedInTx(
 		request.ExpectedMonthlyBytes,
 		now,
 		EmbedRequestPending,
+		request.CountryCode,
+		request.ContactEmail,
 	)
 	server.WithPgResult(upsert, err, func() {
 		if upsert.Next() {
@@ -689,6 +795,8 @@ func requestNetworkEmbedInTx(
 		ExpectedMonthlyUsers: request.ExpectedMonthlyUsers,
 		ExpectedMonthlyBytes: request.ExpectedMonthlyBytes,
 		RequestTime:          requestTime,
+		CountryCode:          request.CountryCode,
+		ContactEmail:         request.ContactEmail,
 	}
 	names, err := tx.Query(
 		ctx,
@@ -825,6 +933,9 @@ func decideNetworkEmbedDecisionPlan(plan *NetworkEmbedDecisionPlan) {
 	}
 	switch args.Action {
 	case NetworkEmbedDecisionApprove:
+		if plan.Request != nil && plan.Request.Request.CountryCode == "" {
+			plan.refuse("the request has no country; it can't be approved until the network adds one")
+		}
 		if message := networkTopLevelClientLimitMessage(args.ClientLimit); message != "" {
 			plan.refuse("client limit %d: %s", args.ClientLimit, message)
 		}
