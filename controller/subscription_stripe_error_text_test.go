@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,8 +130,12 @@ func captureStripeErrorTextTestLog(t testing.TB, f func()) string {
 	}()
 	contents, err := os.ReadFile(file.Name())
 	connect.AssertEqual(t, err, nil)
-	return string(contents)
+	return stripeErrorTextTestLogHeader.ReplaceAllString(string(contents), "")
 }
+
+// What the logger puts before a line's text. Its time and its numbers can have
+// the card's digits by chance.
+var stripeErrorTextTestLogHeader = regexp.MustCompile(`(?m)^[IWEF]\d{4} \d\d:\d\d:\d\d\.\d+ +\d+ [^\s\]]+:\d+\] `)
 
 // Each kind of call the server makes with a card, refused for the card and for
 // the request: neither the error, as every log line of the server prints it, nor

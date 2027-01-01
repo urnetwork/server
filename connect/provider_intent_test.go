@@ -722,7 +722,11 @@ func (self *providerIntentTestServer) dialH3(t testing.TB, byJwt string, provide
 	}
 	stream.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if _, err := framer.Read(stream); err != nil {
-		t.Fatalf("read h3 auth: %s", err)
+		// under load the close that refuses this client overtakes the answer
+		var applicationErr *quic.ApplicationError
+		if !errors.As(err, &applicationErr) || applicationErr.ErrorCode != quic.ApplicationErrorCode(4001) {
+			t.Fatalf("read h3 auth: %s", err)
+		}
 	}
 	return &providerIntentTestH3{
 		conn:   conn,
