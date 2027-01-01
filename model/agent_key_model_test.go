@@ -100,6 +100,22 @@ func TestApiKeyUsageRange(t *testing.T) {
 	connect.AssertEqual(t, message, "")
 	connect.AssertEqual(t, to, time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC))
 	connect.AssertEqual(t, from, time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC))
+	// Both endpoints count, including a leap day when it is the last date.
+	for _, count := range []int{1, 400, 401, 402} {
+		last := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)
+		first := last.AddDate(0, 0, 1-count)
+		start, end, issue := apiKeyUsageRange(&GetApiKeyUsageArgs{
+			From: first.Format(time.DateOnly),
+			To:   last.Format(time.DateOnly),
+		}, now)
+		if count <= ApiKeyUsageReadMaxDays {
+			connect.AssertEqual(t, issue, "")
+			connect.AssertEqual(t, start, first)
+			connect.AssertEqual(t, end, last)
+		} else if issue == "" {
+			t.Errorf("accepted %d inclusive dates", count)
+		}
+	}
 	_, _, message = apiKeyUsageRange(&GetApiKeyUsageArgs{From: "2025-01-01", To: "2026-12-18"}, now)
 	connect.AssertNotEqual(t, message, "")
 	_, _, message = apiKeyUsageRange(&GetApiKeyUsageArgs{From: "2026-12-19", To: "2026-12-18"}, now)

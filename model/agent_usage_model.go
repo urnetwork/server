@@ -239,7 +239,7 @@ func apiKeyUsageRange(args *GetApiKeyUsageArgs, now time.Time) (from time.Time, 
 	if to.Before(from) {
 		return time.Time{}, time.Time{}, "from is after to."
 	}
-	if ApiKeyUsageReadMaxDays < int(to.Sub(from)/(24*time.Hour)) {
+	if to.After(from.AddDate(0, 0, ApiKeyUsageReadMaxDays-1)) {
 		return time.Time{}, time.Time{}, fmt.Sprintf("A read covers at most %d days.", ApiKeyUsageReadMaxDays)
 	}
 	return from, to, ""
