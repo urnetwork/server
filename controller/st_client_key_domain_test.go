@@ -79,6 +79,8 @@ func TestProviderDomainActualEnrollmentRotationAndClosedWork(t *testing.T) {
 		fixture, credential, _ := newStClientKeyHistoryControllerFixture(t)
 		owner, stopOwner := context.WithTimeout(t.Context(), 45*time.Second)
 		defer stopOwner()
+		// the payer is on the provider's own network, so both are the user's side
+		keepControlCloseOriginals(t, owner)
 		domainBytes, err := json.Marshal(fixture.domain)
 		if err != nil {
 			t.Fatal(err)
