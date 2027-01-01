@@ -1103,6 +1103,11 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closi
 // The site's languages. Its LANGS is the list a release builds.
 var userFlSiteLanguages = []string{"en", "es", "de", "zh", "ru", "ar"}
 
+// The switch that the apps call Not private (localizations' model_tier_not_private).
+var userFlNotPrivateSwitches = map[string]string{
+	"en": "Not private", "es": "No privado", "de": "Nicht privat", "zh": "不私密", "ru": "Не конфиденциально", "ar": "غير خاص",
+}
+
 // What testdata/fl10/visit.mjs says the two pages showed. A browser also opens
 // each language by its link; Node only reads what is served.
 type userFlSiteVisit struct {
@@ -1123,7 +1128,7 @@ type userFlSiteVisit struct {
 
 // Where your words go, on ur.io's Bot page and on its security page as the
 // release builds them (testdata/fl10/stage.sh): who reads what a person sends
-// to their own plans and harnesses, and what TEE only does to it.
+// to their own plans and harnesses, and that turning Not private off stops it.
 func TestE2eUserFl10(t *testing.T) {
 	run := newUserVariantRun(t, "FL-10", "node", "headless")
 	site := site1Input(t, "UR_FL10_SITE")
@@ -1181,7 +1186,7 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		t.Fatalf("the security page's table is followed by %q with the button %q", visit.Security.Next, visit.Security.Button)
 	}
 	// a table with a row of three words for each of names, and what every language's must hold
-	check := func(what string, rows [][]string) {
+	check := func(what string, language string, rows [][]string) {
 		t.Helper()
 		if len(rows) != len(names) {
 			t.Fatalf("%s has %d rows, not %d: %q", what, len(rows), len(names), rows)
@@ -1204,8 +1209,8 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 			if index == plans && strings.Contains(strings.Join(rows[index], " "), "Google") {
 				t.Errorf("%s's row %q names Google, whose plan nobody connects (owner decision 1599): %q", what, rows[index][0], rows[index])
 			}
-			if !strings.Contains(rows[index][1], "TEE") {
-				t.Errorf("%s's row %q does not say what TEE only does to it: %q", what, rows[index][0], rows[index][1])
+			if !strings.Contains(rows[index][1], userFlNotPrivateSwitches[language]) {
+				t.Errorf("%s's row %q does not say what turning Not private off does to it: %q", what, rows[index][0], rows[index][1])
 			}
 		}
 		// no Google AI plan can be connected (owner decision 1599); Google reads only what its own harness is sent
@@ -1215,7 +1220,7 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 	}
 	english := func(what string, rows [][]string) {
 		t.Helper()
-		check(what, rows)
+		check(what, "en", rows)
 		shown := []string{}
 		for index, row := range rows {
 			shown = append(shown, row[0])
@@ -1229,8 +1234,8 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		if !userFlStaysHere.MatchString(strings.Join(rows[0], " ")) {
 			t.Errorf("%s does not say the prompt stays on the device: %q", what, rows[0])
 		}
-		if !strings.HasSuffix(rows[plans][1], "TEE only stops it.") || !strings.HasSuffix(rows[harnesses][1], "TEE only stops both.") {
-			t.Errorf("%s's personal rows do not say TEE only stops them: %q", what, rows[plans:harnesses+1])
+		if !strings.HasSuffix(rows[plans][1], "Turning Not private off stops it.") || !strings.HasSuffix(rows[harnesses][1], "Turning Not private off stops both.") {
+			t.Errorf("%s's personal rows do not say that turning Not private off stops them: %q", what, rows[plans:harnesses+1])
 		}
 	}
 	english("the Bot page", visit.Bot.Rows)
@@ -1244,7 +1249,7 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		if language == "en" {
 			english(what, tables.Picked)
 		} else {
-			check(what, tables.Picked)
+			check(what, language, tables.Picked)
 		}
 		if tables.Linked != nil && !reflect.DeepEqual(tables.Linked, tables.Picked) {
 			t.Errorf("%s shows %q by its link and %q when picked", what, tables.Linked, tables.Picked)
