@@ -158,7 +158,7 @@ func TestUserVariantStoreOpensAgainAfterAClockStep(t *testing.T) {
 				t.Fatalf("%s: %v after %d asks, the NAS started again: %t, and was waited for %d times", test.name, err, askCount, opened, backCount)
 			}
 		}
-		// the NAS that has just started again answers a dry run
+		// the NAS answers a dry run as soon as it is back, also before its store has read the clock twice
 		if err := world.Nas.AskPastClockStep(ctx, t, func() { world.awaitStoreAgain(ctx, t, repoId, world.Laptop) }, func() error {
 			callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
 			evs.DropHistoryPreview(repoId, "note.txt", false, callback)
