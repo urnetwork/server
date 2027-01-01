@@ -27,7 +27,7 @@ siblings:
   # module from the same revision. Build's sidecar gitlink pins this commit too.
   - repository: urnetwork/sidecar
     path: sidecar
-    ref: 01d1b6502e45a3f5ff9e2e296d7a9096d89853c2
+    ref: 4695e1093bfbee4828024c3469d2c88fb39a3f58
   # Server and sidecar require this module, the host contract between them
   # (owner decision 251), and server its nested coretest module from the same
   # revision. Build's operator-core gitlink pins this commit too.
