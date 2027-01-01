@@ -3692,6 +3692,14 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 	store := model.SubscriptionMarketX402
 	ctx := run.clientSession.Ctx
 
+	// The regular worker has a pinned connection. Recover receipts before
+	// reading its queue, including a process stop just after confirmation.
+	if run.connOwner != nil && !run.dryRun {
+		settings := run.runSettings()
+		if model.RecoverAgentPaymentsInConn(run.connOwner, ctx, run.now.Add(-settings.X402SettlementPendingDelay), settings.RowLimit) {
+			run.storeDetail(store)["agent_payment_awaiting_receipt"] = true
+		}
+	}
 	events := x402ListUnresolvedSettledNotGranted(run.connOwner, ctx, run.runSettings().RowLimit)
 	for _, event := range events {
 		if x402ComputeEvent(event) {

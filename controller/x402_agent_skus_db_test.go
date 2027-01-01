@@ -95,7 +95,22 @@ func x402AgentTestDbConfig(tb testing.TB, facilitatorUrl string) {
 // signed in with bearer.
 func x402AgentTestBuy(tb testing.TB, bearer string, skuId string, amount string) *httptest.ResponseRecorder {
 	tb.Helper()
-	payment, _ := x402CdpTestEvmPayment(tb, "base", x402CdpTestPayToBase, amount)
+	return x402AgentTestPay(tb, bearer, skuId, x402AgentTestPayment(tb, amount))
+}
+
+// Give each job a distinct synthetic authorization. A transport retry keeps it.
+func x402AgentTestPayment(tb testing.TB, amount string) string {
+	tb.Helper()
+	_, data := x402CdpTestEvmPayment(tb, "base", x402CdpTestPayToBase, amount)
+	auth := data["payload"].(map[string]any)["authorization"].(map[string]any)
+	auth["nonce"] = fmt.Sprintf("0x%064x", server.NewId().Bytes())
+	payment, _ := x402CdpTestPayment(tb, data)
+	return payment
+}
+
+// Send an already prepared fixture through the signed-in purchase handler.
+func x402AgentTestPay(tb testing.TB, bearer string, skuId string, payment string) *httptest.ResponseRecorder {
+	tb.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/x402/purchase", bytes.NewReader([]byte(`{"sku_id":"`+skuId+`"}`)))
 	r.RemoteAddr = "192.0.2.61:4500"
 	r.Header.Set("Authorization", "Bearer "+bearer)
@@ -181,10 +196,17 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		connect.AssertEqual(t, w.Header().Get(X402V2PaymentRequiredHeader), "")
 		connect.AssertEqual(t, facilitator.calls.Load(), closedCallCount)
 		testComputeSpendableSale.open(networkId)
-		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
+		// Retry the same authorization. A second job that is assigned the
+		// same settlement by the fixture has no second payment to grant.
+		payment := x402AgentTestPayment(t, "10000000")
+		w = x402AgentTestPay(t, bearer, "compute_credit_10", payment)
 		connect.AssertEqual(t, w.Code, http.StatusOK)
-		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
+		confirmed := facilitator.calls.Load()
+		w = x402AgentTestPay(t, bearer, "compute_credit_10", payment)
 		connect.AssertEqual(t, w.Code, http.StatusOK)
+		connect.AssertEqual(t, facilitator.calls.Load(), confirmed)
+		w = x402AgentTestBuy(t, bearer, "compute_credit_10", "10000000")
+		connect.AssertEqual(t, w.Code, http.StatusConflict)
 		otherId, otherUserId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, otherId, "x402agentother", otherUserId)
 		otherBearer := session.NewByJwt(otherId, otherUserId, "x402agentother", false, false).Testing_Sign()

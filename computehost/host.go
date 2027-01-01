@@ -296,6 +296,10 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		regionLookup = hostRegionLookup{}
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, hostComputeSettings(settings.Compute), &computeservice.ComputeEngineDeps{
+		InlineCredit: func(caller *computeservice.ComputeCaller, route *computeservice.ComputeRoute, next http.Handler) http.Handler {
+			work := &controller.X402ComputeWork{NetworkId: caller.NetworkId, ClientId: caller.ClientId, SidecarId: caller.SidecarId, Resource: route.Pattern}
+			return work.Handler(next)
+		},
 		EnclaveInstallation: deps.Enclaves,
 		EnclaveRecoveryHeld: self.recoveryHeld,
 		SearchRecoveryHeld:  self.recoveryHeld,

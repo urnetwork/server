@@ -233,10 +233,11 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (sign_in_token_use_schema.go): a new empty table that the api that ships with
 // it writes on every sign-in with a provider, and the taskworker clears; a head
 // without it refuses those sign-ins, so it takes no allowance.
+// Agent spending, 1099, requires its admission records before any purchase.
 // Behind them stand Sidecar's groups, once they are linked or
 // registered (local/sidecar-migrations), and none of those takes one either.
 // Binaries require the full head. The list before the groups is pinned: whoever adds
-// migration 1099 to it updates this test, and decides there whether binaries with it
+// migration 1100 to it updates this test, and decides there whether binaries with it
 // run against a head without it. So does whoever merges a new one of main's, which
 // goes before Sidecar's four.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
@@ -247,14 +248,17 @@ func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
 		t.Fatalf("the last of Sidecar's own before its groups, the launch notice's consent, stands at %d, want 1097", version)
 	}
 	if version := SignInTokenUseSchemaMigrationVersion(); version != 1098 {
-		t.Fatalf("the last migration before Sidecar's groups, what the sign-in tokens were used for, stands at %d, want 1098", version)
+		t.Fatalf("what the sign-in tokens were used for, stands at %d, want 1098", version)
+	}
+	if version := AgentSpendMigrationVersion(); version != 1099 {
+		t.Fatalf("agent spending stands at %d, want 1099", version)
 	}
 	count, required := MigrationCount(), MinimumRuntimeMigrationVersion()
-	if !SidecarMg0Linked() && count != 1098 {
-		t.Fatalf("%d migrations without Sidecar's groups, want 1098", count)
+	if !SidecarMg0Linked() && count != 1099 {
+		t.Fatalf("%d migrations without Sidecar's groups, want 1099", count)
 	}
-	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1098+pending {
-		t.Fatalf("%d migrations, want 1098 before %d pending", count, pending)
+	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1099+pending {
+		t.Fatalf("%d migrations, want 1099 before %d pending", count, pending)
 	}
 	if required != count {
 		t.Fatalf("%d migrations require head %d, want the full head", count, required)

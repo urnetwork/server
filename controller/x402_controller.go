@@ -1278,6 +1278,20 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 	// what the purchase may not do is refused before anything moves: the
 	// key's payment and spend caps, a seat without a live Team month, the
 	// day's load of compute credit (x402_agent_skus.go)
+	request, decoded, err := x402AgentSpend(networkId, purchase.ApiKeyId, sku, payment, resource)
+	if err != nil {
+		return nil, err
+	}
+	if request != nil {
+		var previous *model.AgentSpend
+		var refusal string
+		server.Db(ctx, func(conn server.PgConn) {
+			previous, refusal = model.FindAgentSpend(ctx, conn, request)
+		})
+		if previous != nil || refusal != "" {
+			return x402AgentSpendReply(ctx, request, sku, decoded, previous, refusal)
+		}
+	}
 	if err := x402PreSettleCheck(ctx, networkId, sku, purchase.ApiKeyId); err != nil {
 		return nil, err
 	}
@@ -1285,6 +1299,20 @@ func x402Purchase(ctx context.Context, networkId server.Id, payment string, purc
 	verified, err := x402VerifyPayment(ctx, &networkId, payment, purchase, sku, resource)
 	if err != nil {
 		return nil, err
+	}
+	if request != nil {
+		if result, err := x402HoldAgentSpend(ctx, request, sku, decoded, verified.prepared); result != nil || err != nil {
+			return result, err
+		}
+		verified.spend = request
+		verified.paymentFrom = x402AuthorizationFrom(decoded)
+		verified.prepared.trackedSpend = true
+		if err := ctx.Err(); err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), x402FacilitatorTimeout)
+			defer cancel()
+			server.Raise(model.RecordAgentPayment(cleanup, request, model.AgentSpendRefused, "", ""))
+			return nil, err
+		}
 	}
 	if beforeSettlement != nil {
 		beforeSettlement()
@@ -1307,7 +1335,9 @@ type x402SettledPayment struct {
 // A payment matched to the terms of its sku and verified by the facilitator,
 // not yet settled: nothing has moved.
 type x402VerifiedPayment struct {
-	sku *X402Sku
+	spend       *model.AgentSpend
+	paymentFrom string
+	sku         *X402Sku
 	// what a settlement that fails is quoted again; nil for the Pro month
 	quotedTerms    *X402Terms
 	prepared       *x402PreparedPayment
@@ -1416,12 +1446,50 @@ func x402SettleVerifiedPayment(
 	// canceled the settle's read of the answer or the grant's transaction, and
 	// the settled_not_granted record failed on the same context: the payment
 	// was taken and nothing granted it or recorded it for the reconciler.
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*x402FacilitatorTimeout)
+	defer cancel()
 
 	settleResponse, err := x402Settle(ctx, prepared)
+	if spend := verified.spend; spend != nil {
+		// Network errors can hide a completed payment. Leave the allowance
+		// reserved until reconciliation determines the outcome.
+		state, transaction, chain := model.AgentSpendUnknown, "", ""
+		if err == nil {
+			switch {
+			case settleResponse.pending():
+				state = model.AgentSpendPending
+			case settleResponse.Success:
+				state = model.AgentSpendPaid
+			default:
+				state = model.AgentSpendRefused
+			}
+			if state != model.AgentSpendRefused {
+				payer := settleResponse.Payer
+				if payer == "" {
+					payer = verifyResponse.Payer
+				}
+				spend.PayerInPayment = payer != "" && payer == verified.paymentFrom
+				transaction = settleResponse.Transaction
+				chain = x402NetworkName(settleResponse.Network)
+				if chain == "" {
+					chain = prepared.network
+				}
+			}
+		}
+		if saveErr := model.RecordAgentPayment(ctx, spend, state, transaction, chain); saveErr != nil {
+			if errors.Is(saveErr, model.ErrAgentSettlementUsed) {
+				return nil, &X402PaymentError{Status: http.StatusConflict, Reason: x402SettleTransactionUsedReason, Message: x402SettleTransactionUsedMessage}
+			}
+			return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "Payment awaits reconciliation.", Reason: x402SettlementPending}
+		}
+	}
+
 	if err != nil {
 		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", x402LogNetwork(networkId), sku.SkuId, prepared.version, err)
 		x402CountPayment(prepared.version, "facilitator_error")
+		if verified.spend != nil {
+			return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "The payment is awaiting confirmation. Do not submit another payment.", Reason: x402SettlementPending}
+		}
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 settle failed"}
 	}
 	// our name for the network the money is on, whichever way the
@@ -1485,7 +1553,9 @@ func x402GrantSettledPayment(
 	prepared := settled.prepared
 	verifyResponse := settled.verifyResponse
 	settleResponse := settled.settleResponse
-	ctx = withX402PurchaseApiKey(context.WithoutCancel(ctx), purchase.ApiKeyId)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), x402FacilitatorTimeout)
+	defer cancel()
+	ctx = withX402PurchaseApiKey(ctx, purchase.ApiKeyId)
 
 	// paid. grant it. The receipt, when one was asked for, commits with the
 	// grant in the account message outbox.
@@ -1563,6 +1633,9 @@ func x402RecordSettlementPending(
 		x402LogNetwork(networkId), sku.SkuId, settleResponse.Transaction, settleResponse.Network, prepared.version,
 	)
 	details := x402SettledNotGrantedDetails(sku, settleResponse, errors.New(x402SettlementPending))
+	if prepared.trackedSpend {
+		details["agent_spend"] = true
+	}
 	details["x402_version"] = prepared.version
 	details["amount"] = prepared.amount
 	if err := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{

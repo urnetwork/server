@@ -15,8 +15,8 @@ package model
 //     for the clients a key opened (account_api_key_client), in the same
 //     transaction as the client's own monthly usage, so a block counts once;
 //   - purchases: the x402 grant, in its own transaction (x402_purchase_model.go);
-//   - enclave seconds, model calls, charges and searches: AddApiKeyUsage, the
-//     interface the compute service and the MCP enclave report through.
+//   - enclave seconds, model calls, charges and searches are posted by the
+//     compute transaction (agent_compute_usage.go).
 //
 // Rows are kept 400 days, as the day rollups are (ReapApiKeyUsage).
 
@@ -156,6 +156,14 @@ func addApiKeyClientBytesInTx(ctx context.Context, tx server.PgTx, blockStart ti
 func ReapApiKeyUsage(ctx context.Context, now time.Time, limit int) (deleted int64) {
 	cutoff := apiKeyUsageDay(now.Add(-ApiKeyUsageRetention))
 	server.Tx(ctx, func(tx server.PgTx) {
+		// Leave payments to financial reconciliation and keep open work.
+		server.RaisePgResult(tx.Exec(ctx, `
+			DELETE FROM agent_spend WHERE spend_id IN (
+				SELECT spend_id FROM agent_spend
+				WHERE kind <> 'payment' AND state IN ('posted','refused') AND admitted_at < $1
+				ORDER BY admitted_at,spend_id LIMIT $2
+			)
+		`, cutoff, limit))
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`

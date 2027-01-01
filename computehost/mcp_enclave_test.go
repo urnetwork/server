@@ -229,3 +229,33 @@ func TestMcpEnclaveToolsMeetTheBroker(t *testing.T) {
 		t.Fatalf("stop: %+v, %v", stopped, err)
 	}
 }
+
+// The unpaid first hold keeps its claim. A retry can dispatch that
+// incarnation once, only for its initiating client and agent key.
+func TestMcpEnclaveAwaitingCredit(t *testing.T) {
+	ctx := t.Context()
+	networkId, key, other := server.NewId(), server.NewId(), server.NewId()
+	orchestrator, launcher, _ := newTestMcpOrchestrator(t, networkId)
+	create := &mcp.McpEnclaveCreateArgs{
+		NetworkId: networkId, ClientId: "agent-client-synthetic", AgentOnly: true,
+		Provider: mcp.McpEnclaveProviderCathedral, ApiKeyId: &key,
+	}
+	status, err := orchestrator.Create(ctx, create)
+	if err != nil || status.PendingBirth == nil || status.PendingBirth(create.ClientId, &key) {
+		t.Fatalf("a dispatched launch was resumable: %v", err)
+	}
+	for ref := range launcher.records {
+		if _, err := launcher.set(ref, protocol.EnclaveState_ENCLAVE_STATE_REQUESTED); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, err = orchestrator.Status(ctx, networkId)
+	if err != nil || status.PendingBirth == nil || !status.PendingBirth(create.ClientId, &key) ||
+		status.PendingBirth("another-client", &key) || status.PendingBirth(create.ClientId, &other) ||
+		status.PendingBirth(create.ClientId, nil) {
+		t.Fatalf("wrong caller for the reserved birth: %v", err)
+	}
+	if _, err := orchestrator.Create(ctx, create); err != nil || launcher.creates != 1 {
+		t.Fatalf("did not resume the existing birth: %v", err)
+	}
+}
