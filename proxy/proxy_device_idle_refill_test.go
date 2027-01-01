@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
-	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 )
 
@@ -89,13 +88,13 @@ func TestProxyDeviceWindowsReadTheDeviceRecordOfUserTraffic(t *testing.T) {
 // window waits out, so that first activity always signals a waiting window.
 func TestProxyDeviceActivitySignalsTheWindowsAfterAGap(t *testing.T) {
 	now := time.Now().UnixNano()
-	if proxyDeviceActivityWakesWindows(now-int64(time.Millisecond), now, false) {
+	if proxyDeviceActivityWakesWindows(now-int64(time.Millisecond), now) {
 		t.Fatal("activity a millisecond after the last signals the windows")
 	}
-	if !proxyDeviceActivityWakesWindows(now-int64(proxyDeviceActivityWakeGap), now, false) {
+	if !proxyDeviceActivityWakesWindows(now-int64(proxyDeviceActivityWakeGap), now) {
 		t.Fatal("activity after the gap does not signal the windows")
 	}
-	if !proxyDeviceActivityWakesWindows(now-int64(time.Hour), now, false) {
+	if !proxyDeviceActivityWakesWindows(now-int64(time.Hour), now) {
 		t.Fatal("activity after an hour does not signal the windows")
 	}
 	if connect.DefaultMultiClientSettings().BalanceRestoreSpreadIdle <= proxyDeviceActivityWakeGap ||
@@ -117,60 +116,29 @@ func TestProxyDeviceActivitySignalsTheWindowsAfterAGap(t *testing.T) {
 	}
 }
 
-// The root cause of the hosted devices that carried nothing (docs/DB-GROWTH-1217.md,
-// L1): a device opened and never used built every exit of its windows, each a
-// window client with its contracts. A device's windows now read its record of
-// whether it has carried user traffic, connect's cold hold: until it has, they
-// hold one exit between them. A device still being created has carried none,
-// and neither has one only opened, however often; its first relayed byte has.
-// The cold hold itself is connect's TestColdDeviceWindowsHoldOneExitUntilTheFirstUserTraffic.
-func TestProxyDeviceWindowsHoldColdUntilTheDeviceCarriesUserTraffic(t *testing.T) {
+// A device's windows form in full from the start, so its first connection has
+// every exit to try and does not wait for the others to be built. The root cause
+// of that wait was that the windows read the device's record of user traffic:
+// until it had carried some, connect's cold hold kept them at one exit between
+// them. They are given their own record of activity alone. That windows without
+// that record form in full is connect's
+// TestDeviceWindowsFormInFullWithoutTheHostsTrafficRecord.
+func TestProxyDeviceWindowsFormInFullFromTheStart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var activityDevice atomic.Pointer[ProxyDevice]
-	deviceLocalSettings := &sdk.DeviceLocalSettings{}
-	setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
-	if deviceLocalSettings.UserActivitySince == nil || deviceLocalSettings.UserTrafficCarried == nil {
-		t.Fatal("the device's windows do not read its records of user activity and traffic")
-	}
-	userTrafficCarried := deviceLocalSettings.UserTrafficCarried
-
-	// while the device is being created it has carried nothing: its windows
-	// form cold
-	if userTrafficCarried() {
-		t.Fatal("a device still being created has carried user traffic to its windows")
-	}
-	device := budgetTestProxyDevice(t, ctx)
-	activityDevice.Store(device)
-	for range 3 {
-		if !device.noteOpen() {
-			t.Fatal("a live device refused an open")
+	manager := budgetTestManager(t, ctx)
+	defer manager.CloseAndWait(context.Background())
+	settings := manager.proxyDeviceSettings()
+	settings.DisableWindowIdentityPersistence = true
+	for _, freePlan := range []bool{false, true} {
+		deviceLocalSettings := newProxyDeviceLocalSettings(ctx, &model.ProxyDeviceConfig{}, settings, freePlan)
+		var activityDevice atomic.Pointer[ProxyDevice]
+		setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
+		if deviceLocalSettings.UserTrafficCarried != nil {
+			t.Errorf("free plan %t: the windows wait for the device's first user traffic", freePlan)
 		}
-	}
-	if userTrafficCarried() {
-		t.Fatal("opens of the device are user traffic to its windows")
-	}
-	if !deviceLocalSettings.UserActivitySince(time.Now().Add(-time.Second)) {
-		t.Fatal("an open is not activity to the device's windows")
-	}
-
-	if !device.UpdateActivity() {
-		t.Fatal("a live device refused an activity update")
-	}
-	if !userTrafficCarried() {
-		t.Fatal("the device's first user traffic did not end its windows' cold hold")
-	}
-}
-
-// The device's first user traffic signals its windows however soon it follows
-// the open that built the device, so the cold hold ends within one expansion;
-// later traffic signals them only after the gap.
-func TestProxyDeviceFirstUserTrafficSignalsTheWindowsAtOnce(t *testing.T) {
-	now := time.Now().UnixNano()
-	if !proxyDeviceActivityWakesWindows(now-int64(time.Millisecond), now, true) {
-		t.Fatal("the device's first traffic a millisecond after its open does not signal the windows")
-	}
-	if proxyDeviceActivityWakesWindows(now-int64(time.Millisecond), now, false) {
-		t.Fatal("later traffic a millisecond after the last signals the windows")
+		if deviceLocalSettings.UserActivitySince == nil {
+			t.Errorf("free plan %t: the windows do not read the device's record of user activity", freePlan)
+		}
 	}
 }
