@@ -1516,6 +1516,8 @@ func TestE2eUserTier23(t *testing.T) {
 		dana.repoId = dana.createRepo(ctx, "Studio archive")
 		world.write(ctx, dana.laptop, dana.repoId, "sessions", 1, 8)
 		old := world.write(ctx, dana.laptop, dana.repoId, "drafts", 2, 2)
+		// the phone's own list is stored and charged like any file, so it is there before the first count
+		dana.tierAwaitPhoneList(ctx)
 		before := world.count(ctx, networkId)
 		world.remove(ctx, dana.laptop, dana.repoId, old...)
 		held := world.count(ctx, networkId)
@@ -1600,6 +1602,7 @@ func checkUserTier23Pro(ctx context.Context, t testing.TB, world *userTierStorag
 	networkId := ben.network.NetworkId
 	ben.repoId = ben.createRepo(ctx, "Client films")
 	world.write(ctx, ben.laptop, ben.repoId, "films", 3, 2)
+	ben.tierAwaitPhoneList(ctx)
 	world.endPlan(ctx, networkId)
 	if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Hosted || plan.Tier != model.NetworkTierPro {
 		t.Fatalf("after the compute plan ended the network is on %s with a hosted store %t", plan.Tier, plan.Hosted)
