@@ -27,7 +27,10 @@ var catalogChangePlaces = map[string]string{
 	"db.go CreateTempJoinTableInTx":            "the helper",
 	"db_migrations.go outside of functions":    "once, in a migration",
 
+	"backup_contract_user_schema.go outside of functions": "once per backup, on the backup's own copy of the database",
+
 	"model/account_model.go RemoveNetworkWithRemovals":                                             "once per removed network",
+	"model/contract_user_key.go sweepContractUserKeys":                                             "once an hour, when a key's time is over",
 	"model/network_client_location_model.go UpdateClientLocations":                                 "once per refresh of the provider list",
 	"model/network_client_location_reliability_multiplier.go RefreshCountryReliabilityMultipliers": "once per refresh of the multipliers",
 	"model/network_client_proxy_model.go GetProxyClients":                                          "no caller",

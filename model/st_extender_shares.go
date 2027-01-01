@@ -76,15 +76,38 @@ func stContractSharesForEpoch(
 	if snapshot == nil {
 		return nil, fmt.Errorf("missing contract usage snapshot")
 	}
-	inForce := amendment.InForce(epoch)
-	if inForce && originNetworkId == (server.Id{}) {
+	if amendment.InForce(epoch) && originNetworkId == (server.Id{}) {
 		return nil, fmt.Errorf("the extender amendment needs the contract's origin network")
 	}
+	ownShares := make([]bool, len(snapshot.Providers))
+	for i, provider := range snapshot.Providers {
+		ownShares[i] = contractShareIsIntraNetwork(provider.NetworkId, originNetworkId)
+	}
+	return stContractSharesByOwnShares(snapshot, epoch, ownShares, createTime, amendment)
+}
+
+// stContractSharesForEpoch for a contract whose origin's network is known only
+// by which of the snapshot's shares are on it: ownShares[i] is provider i's
+// (contract_usage_answer.go).
+func stContractSharesByOwnShares(
+	snapshot *contractUsageSnapshot,
+	epoch uint64,
+	ownShares []bool,
+	createTime time.Time,
+	amendment stExtenderAmendment,
+) (*stContractEpochShares, error) {
+	if snapshot == nil {
+		return nil, fmt.Errorf("missing contract usage snapshot")
+	}
+	if len(ownShares) != len(snapshot.Providers) {
+		return nil, fmt.Errorf("the contract's own shares differ from its usage snapshot")
+	}
+	inForce := amendment.InForce(epoch)
 	shares := &stContractEpochShares{
 		Providers: make([]contractProviderUsage, 0, len(snapshot.Providers)),
 	}
 	var total int64
-	for _, provider := range snapshot.Providers {
+	for i, provider := range snapshot.Providers {
 		if provider.ByteCount < 0 || int64(provider.ByteCount) > math.MaxInt64-total {
 			return nil, fmt.Errorf("invalid or overflowing contract provider usage")
 		}
@@ -93,7 +116,7 @@ func stContractSharesForEpoch(
 		case inForce && amendment.PlatformEndpoints.holds(provider.ClientId, createTime):
 			shares.IntraPlatform += provider.ByteCount
 			shares.Pooled = append(shares.Pooled, provider)
-		case inForce && contractShareIsIntraNetwork(provider.NetworkId, originNetworkId):
+		case inForce && ownShares[i]:
 			shares.IntraNetwork += provider.ByteCount
 			shares.Pooled = append(shares.Pooled, provider)
 		default:

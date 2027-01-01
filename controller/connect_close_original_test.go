@@ -13,6 +13,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // Tracing the real hosted and frame owners catches schema checks hidden below
@@ -41,6 +42,18 @@ func (self *closeOriginalCatalogTripwire) TraceQueryStart(ctx context.Context, _
 func (self *closeOriginalCatalogTripwire) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
 }
 
+// Reports accepted from here on keep their client's id and signed bytes when that
+// client is the contract's user too, as under an operator who keeps them. Without
+// this only the provider's stay.
+func keepControlCloseOriginals(t testing.TB, ctx context.Context) {
+	t.Helper()
+	if _, err := model.SetContractUserCut(ctx, &model.ContractUserCutChange{SideRecords: model.ContractUserCutOff}); err != nil {
+		t.Fatal(err)
+	}
+	model.Testing_ForgetContractUserCut()
+	t.Cleanup(model.Testing_ForgetContractUserCut)
+}
+
 // This signs at creation, before either actual control route sees the frame.
 func signedCloseControlReport(t testing.TB, f *closeReportControlFixture, domain [32]byte) *protocol.CloseContract {
 	t.Helper()
@@ -65,6 +78,7 @@ func TestCloseOriginalHttpFrameLostReplyRetainsExactSignature(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newCloseReportControlFixture(t)
+		keepControlCloseOriginals(t, f.ctx)
 		report := signedCloseControlReport(t, f, [32]byte{3})
 		tripwire := &closeOriginalCatalogTripwire{}
 		scope, err := server.NewTestPgQueryScope(f.ctx, tripwire)

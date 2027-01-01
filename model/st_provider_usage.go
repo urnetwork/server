@@ -127,6 +127,9 @@ type stEpochUsageRow struct {
 	originNetworkId *server.Id
 	payerNetworkId  *server.Id
 	createTime      *time.Time
+	// the settlement's answers about the contract's user, stored at the close
+	// (contract_usage_answer.go); nil when a release without them closed it
+	answer *int64
 }
 
 // The refusals one row raises alone, in the read's order. Safe to run

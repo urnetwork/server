@@ -196,12 +196,39 @@ func readSignedContractCloseReportBeforeBegin(ctx context.Context, conn server.P
 	return retained, key, nil
 }
 
-// The retained original of one owner/report identity.
-const contractCloseReportEvidenceSql = `SELECT contract_id,acked_byte_count,unacked_byte_count::text,checkpoint,original_report,original_inventory
-  FROM contract_close_report_evidence WHERE client_id=$1 AND report_id=$2`
+// Whether a row of contract_close_report_evidence is the report reportId of the
+// client that is first in reporterIds (contractCloseReporterIds). A row without
+// the device is one side's report of the contract. It is not the client's when the
+// contract names somebody else on that side, or the client on the other: then the
+// other side's report under the same id, or a stranger's, would pass as a repeat.
+func contractCloseReportOwnSql(contractId string, reporterIds string, reportId string) string {
+	return fmt.Sprintf(`client_id=ANY(%[2]s) AND report_id=%[3]s AND (client_id=(%[2]s)[1] OR NOT EXISTS(
+   SELECT 1 FROM transfer_contract AS named WHERE named.contract_id = %[1]s AND %[4]s
+   AND (CASE contract_close_report_evidence.party WHEN '%[5]s' THEN named.source_id ELSE named.destination_id END NOT IN ((%[2]s)[1], '%[6]s'::uuid)
+    OR CASE contract_close_report_evidence.party WHEN '%[5]s' THEN named.destination_id ELSE named.source_id END = (%[2]s)[1])))`,
+		contractId, reporterIds, reportId, contractIdDaysBoundSql("named.contract_id"), ContractPartySource, server.Id{})
+}
+
+// The retained original of one owner/report identity. The user's report is
+// retained under an id made from its contract and side
+// (contractNamelessReporterId), so an owner is asked for by each id it can
+// have (contractCloseReporterIds); the client's own comes first. $3 is the
+// report's contract, whose day renders the statement (contract_id_day_bound.go).
+var contractCloseReportEvidenceSql = `SELECT client_id,contract_id,acked_byte_count,unacked_byte_count::text,checkpoint,original_report,original_inventory
+  FROM contract_close_report_evidence WHERE ` + contractCloseReportOwnSql("$3", "$1", "$2") + ` ORDER BY client_id=($1)[1] DESC LIMIT 1`
+
+// The ids a report's evidence can be retained under.
+func contractCloseReporterIds(report ContractCloseReport) []server.Id {
+	return []server.Id{
+		report.ClientId,
+		contractNamelessReporterId(report.ContractId, ContractPartySource),
+		contractNamelessReporterId(report.ContractId, ContractPartyDestination),
+	}
+}
 
 // Only immutable retained facts; no current client membership is consulted.
 type retainedContractCloseReport struct {
+	clientId   server.Id
 	contractId server.Id
 	acked      ByteCount
 	unacked    string
@@ -212,7 +239,7 @@ type retainedContractCloseReport struct {
 
 // The destinations of contractCloseReportEvidenceSql's columns.
 func (self *retainedContractCloseReport) scanDestinations() []any {
-	return []any{&self.contractId, &self.acked, &self.unacked, &self.checkpoint, &self.original, &self.inventory}
+	return []any{&self.clientId, &self.contractId, &self.acked, &self.unacked, &self.checkpoint, &self.original, &self.inventory}
 }
 
 // A missing identity scans as nil.
@@ -230,7 +257,7 @@ func scanRetainedContractCloseReport(row pgx.Row) (*retainedContractCloseReport,
 
 // Reads a retained identity on any connection; a missing identity is nil.
 func readRetainedContractCloseReport(ctx context.Context, conn server.PgCanQuery, report ContractCloseReport) (*retainedContractCloseReport, error) {
-	rows, err := conn.Query(ctx, contractCloseReportEvidenceSql, report.ClientId, report.ReportId)
+	rows, err := conn.Query(ctx, renderContractIdDays(contractCloseReportEvidenceSql, report.ContractId), contractCloseReporterIds(report), report.ReportId, report.ContractId)
 	if err != nil {
 		return nil, err
 	}
@@ -245,10 +272,15 @@ func readRetainedContractCloseReport(ctx context.Context, conn server.PgCanQuery
 	return retained, rows.Err()
 }
 
-// An exact retry repeats every retained fact.
+// An exact retry repeats every retained fact. The user's report is retained
+// without its signed original, which names the device, so a retry of it is
+// matched by its contract, side, report id and amounts.
 func (self *retainedContractCloseReport) match(report ContractCloseReport) error {
 	if self.contractId != report.ContractId || self.acked != report.AckedByteCount || self.unacked != strconv.FormatUint(report.UnackedByteCount, 10) || self.checkpoint != report.Checkpoint {
 		return ErrContractCloseReportConflict
+	}
+	if self.clientId != report.ClientId {
+		return nil
 	}
 	// Older intermediaries may omit evidence; their exact retry cannot erase it.
 	// A previously unsigned admission cannot be backfilled as an original signature.
@@ -263,7 +295,7 @@ func (self *retainedContractCloseReport) match(report ContractCloseReport) error
 
 // Read only immutable retained facts; no current client membership is consulted.
 func matchContractCloseReportInTx(ctx context.Context, tx server.PgTx, report ContractCloseReport) (bool, error) {
-	retained, err := scanRetainedContractCloseReport(tx.QueryRow(ctx, contractCloseReportEvidenceSql, report.ClientId, report.ReportId))
+	retained, err := scanRetainedContractCloseReport(tx.QueryRow(ctx, renderContractIdDays(contractCloseReportEvidenceSql, report.ContractId), contractCloseReporterIds(report), report.ReportId, report.ContractId))
 	server.Raise(err)
 	if retained == nil {
 		return false, nil
@@ -313,8 +345,9 @@ var (
 	contractCloseReportPendingSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract
  WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute)`, "contract_id=$1", 1)
 	// the contract lock, unless the report's evidence is already retained
-	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute,close_time,transfer_byte_count FROM transfer_contract
- WHERE contract_id=$1 AND NOT EXISTS(SELECT 1 FROM contract_close_report_evidence WHERE client_id=$2 AND report_id=$3)
+	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute,close_time,transfer_byte_count,
+  source_network_id,destination_network_id,usage_origin_is_source FROM transfer_contract
+ WHERE contract_id=$1 AND NOT EXISTS(SELECT 1 FROM contract_close_report_evidence WHERE `+contractCloseReportOwnSql("$1", "$2", "$3")+`)
  FOR UPDATE`, "contract_id=$1", 1)
 	// an increment an older writer accepted for the client's party
 	admitContractCloseReportLegacySql = boundContractIdEqualities(`SELECT used_transfer_byte_count,checkpoint FROM contract_close_report
@@ -335,6 +368,8 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	var dispute bool
 	var closeTime *time.Time
 	var capacity ByteCount
+	var sourceNetworkId, destinationNetworkId server.Id
+	var usageOriginIsSource *bool
 	var retained *retainedContractCloseReport
 	legacyFound := false
 	var legacyAcked ByteCount
@@ -344,15 +379,16 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	// finished, so both reads observe a report that committed while the lock
 	// waited. An exact retry whose original already committed locks nothing.
 	batch := &pgx.Batch{}
-	batch.Queue(renderContractIdDays(admitContractCloseReportLockSql, report.ContractId), report.ContractId, report.ClientId, report.ReportId).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime, &capacity)
+	reporterIds := contractCloseReporterIds(report)
+	batch.Queue(renderContractIdDays(admitContractCloseReportLockSql, report.ContractId), report.ContractId, reporterIds, report.ReportId).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime, &capacity, &sourceNetworkId, &destinationNetworkId, &usageOriginIsSource)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		locked = err == nil
 		return err
 	})
-	batch.Queue(contractCloseReportEvidenceSql, report.ClientId, report.ReportId).QueryRow(func(row pgx.Row) (err error) {
+	batch.Queue(renderContractIdDays(contractCloseReportEvidenceSql, report.ContractId), reporterIds, report.ReportId, report.ContractId).QueryRow(func(row pgx.Row) (err error) {
 		retained, err = scanRetainedContractCloseReport(row)
 		return
 	})
@@ -412,10 +448,20 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	// Reserve before accumulating. A different-contract collision must never
 	// commit an increment before discovering that its report key already exists.
 	acceptedAt := server.NowUtc()
+	reporterId, originalReport, originalInventory := report.ClientId, report.OriginalReport, report.OriginalInventory
+	if contractUserCuts.get(ctx, tx).SideRecords && !keepsProviderWorkOriginals(ctx) {
+		userIsSource, userIsDestination := contractUserSides(sourceNetworkId, destinationNetworkId, usageOriginIsSource)
+		if userIsSource && party == ContractPartySource || userIsDestination && party == ContractPartyDestination {
+			// The signature was checked. The device it names, its key and its
+			// signed bytes are not kept.
+			reporterId, originalReport, originalInventory = contractNamelessReporterId(report.ContractId, party), nil, nil
+			key.registration, key.issue = nil, ""
+		}
+	}
 	tag := server.RaisePgResult(tx.Exec(ctx, `INSERT INTO contract_close_report_evidence
 	  (client_id,report_id,contract_id,party,acked_byte_count,unacked_byte_count,checkpoint,accepted_at,original_report,original_key_registration,original_key_issue,original_inventory)
 	  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(client_id,report_id) DO NOTHING`,
-		report.ClientId, report.ReportId, report.ContractId, party, report.AckedByteCount, strconv.FormatUint(report.UnackedByteCount, 10), report.Checkpoint, acceptedAt, report.OriginalReport, key.registration, key.issue, report.OriginalInventory))
+		reporterId, report.ReportId, report.ContractId, party, report.AckedByteCount, strconv.FormatUint(report.UnackedByteCount, 10), report.Checkpoint, acceptedAt, originalReport, key.registration, key.issue, originalInventory))
 	if tag.RowsAffected() == 0 {
 		found, err := matchContractCloseReportInTx(ctx, tx, report)
 		if !found && err == nil {
@@ -425,7 +471,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	}
 	// The lock above owns both the old rolling receipt and the byte increment.
 	// Any refusal rolls back our reservation too.
-	applied, added, completion, settlementUnready := applyLockedContractCloseReportInTx(ctx, tx, report.ContractId, sourceId, destinationId, party, capacity, report.AckedByteCount, report.Checkpoint, &report.ReportId, true)
+	applied, added, completion, settlementUnready := applyLockedContractCloseReportInTx(ctx, tx, report.ContractId, sourceId, destinationId, party, capacity, report.AckedByteCount, report.Checkpoint, &report.ReportId, true, true)
 	if !applied {
 		return contractCloseReportAdmission{}, ErrContractCloseReportClosed
 	}

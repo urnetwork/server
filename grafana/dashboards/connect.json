@@ -2111,8 +2111,8 @@
         {
             "id": 56,
             "type": "timeseries",
-            "title": "covered receiver checkpoints and client data usage / s",
-            "description": "Receiver checkpoints completed as finals because they covered the sender's final acknowledged bytes (counted after the settlement commit), billable byte records added to the per-client usage meter, and drained usage hashes.",
+            "title": "covered receiver checkpoints, receivers behind and client data usage / s",
+            "description": "Receiver checkpoints completed as finals because they covered the sender's final acknowledged bytes (counted after the settlement commit). Receiver behind, asked: sender's finals above the receiver's checkpoint, which left the contract open and asked the receiver for its final (CLIENTCLOSE.md section 1); receiver behind, expired: contracts the expiry sweep or the deadline ended with the receiver still below, so asked less expired is how many receivers answered. Billable byte records added to the per-client usage meter, and drained usage hashes.",
             "gridPos": {
                 "h": 8,
                 "w": 24,
@@ -2156,6 +2156,16 @@
                     "refId": "C",
                     "expr": "sum by (service, result) (rate(urnetwork_client_data_usage_drain_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "usage drain {{service}} {{result}}"
+                },
+                {
+                    "refId": "D",
+                    "expr": "sum by (service) (rate(urnetwork_contract_receiver_behind_asked_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "receiver behind, asked {{service}}"
+                },
+                {
+                    "refId": "E",
+                    "expr": "sum by (service) (rate(urnetwork_contract_receiver_behind_expired_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "receiver behind, expired {{service}}"
                 }
             ]
         },

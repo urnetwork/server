@@ -426,7 +426,8 @@ func walkProviderTransferHour(ctx context.Context, hourStart time.Time) *provide
 			}
 			sum.contractCount += 1
 			sum.byteCount += contract.byteCount
-			if 0 < contract.byteCount {
+			// a return contract that no longer names its user went to no provider
+			if 0 < contract.byteCount && contract.destinationId != (server.Id{}) {
 				sum.clientIdByteCounts[contract.destinationId] += contract.byteCount
 			}
 			if contract.unresolved {

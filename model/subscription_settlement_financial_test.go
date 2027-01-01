@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,8 +202,14 @@ func settlementReadFinancialArm(
 			})
 			defer releaseHooks()
 			posts, closed, settleErr = settleEscrowInTx(hooked, tx, fixture.contractId, ContractOutcomeSettled)
-			if reads != 1 {
-				t.Fatal("exact owning settlement read was not exercised once")
+			// an open contract's reservations are read once; a closed one's
+			// settlement ends at the contract's row
+			wantReads := 1
+			if attempt == 1 && !reject {
+				wantReads = 0
+			}
+			if reads != wantReads {
+				t.Fatalf("attempt %d read the reservations %d times, want %d", attempt, reads, wantReads)
 			}
 		}, server.TxReadCommitted, server.OptNoRetry())
 		if reject {
@@ -222,18 +229,43 @@ func settlementReadFinancialArm(
 			if terminal == reject {
 				t.Fatal("financial attempt changed the contract outcome incorrectly")
 			}
+			// an earnings row does not name its balance, so the contract's rows for
+			// the provider's network are matched to the balances by their amounts
+			sweeps := map[[2]int64]int{}
+			rows, err := conn.Query(ctx, `SELECT balance_id,payout_byte_count,payout_net_revenue_nano_cents
+				FROM transfer_escrow_sweep WHERE contract_id=$1 AND network_id=$2`, fixture.contractId, fixture.providerNetworkId)
+			server.WithPgResult(rows, err, func() {
+				for rows.Next() {
+					var balanceId server.Id
+					var swept [2]int64
+					server.Raise(rows.Scan(&balanceId, &swept[0], &swept[1]))
+					if slices.Contains(balanceIds, balanceId) {
+						t.Fatal("an earnings row names the payer's balance")
+					}
+					if swept != [2]int64{} {
+						sweeps[swept]++
+					}
+				}
+			})
 			for index, balanceId := range balanceIds {
 				state := &states[index]
+				if want := [2]int64{balances[index].payout, balances[index].payoutRevenue}; 0 < sweeps[want] {
+					sweeps[want]--
+					state.sweptBytes, state.sweptRevenue = balances[index].payout, balances[index].payoutRevenue
+				}
 				server.Raise(conn.QueryRow(ctx, `SELECT e.settled,e.settle_time IS NOT NULL,
 					coalesce(e.payout_byte_count,0),b.balance_id IS NOT NULL,coalesce(b.balance_byte_count,0),
-					coalesce(s.payout_byte_count,0),coalesce(s.payout_net_revenue_nano_cents,0),
 					sibling.settled,coalesce(sibling.payout_byte_count,0)
 					FROM transfer_escrow e LEFT JOIN transfer_balance b USING(balance_id)
-					LEFT JOIN transfer_escrow_sweep s ON s.contract_id=e.contract_id AND s.balance_id=e.balance_id AND s.network_id=$4
 					JOIN transfer_escrow sibling ON sibling.contract_id=$3 AND sibling.balance_id=e.balance_id
-					WHERE e.contract_id=$1 AND e.balance_id=$2`, fixture.contractId, balanceId, siblingId, fixture.providerNetworkId).Scan(
+					WHERE e.contract_id=$1 AND e.balance_id=$2`, fixture.contractId, balanceId, siblingId).Scan(
 					&state.settled, &state.settleTime, &state.payout, &state.balanceFound, &state.balance,
-					&state.sweptBytes, &state.sweptRevenue, &state.siblingSettled, &state.siblingPayout))
+					&state.siblingSettled, &state.siblingPayout))
+			}
+			for swept, count := range sweeps {
+				if count != 0 {
+					t.Fatalf("%d earnings rows of %v belong to no balance", count, swept)
+				}
 			}
 		})
 		server.Redis(ctx, func(r server.RedisClient) {

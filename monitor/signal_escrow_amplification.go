@@ -28,17 +28,19 @@ func (escrowAmplificationProbe) cadence() time.Duration { return time.Minute }
 // The outer primary-key limit bounds the contract visit even when the host
 // is idle. Each lateral primary-key prefix scan reads at most 513 rows; the
 // extra row identifies truncation rather than silently accepting a prefix.
-// ULID order selects candidates only; server create_time decides freshness.
+// ULID order selects candidates only; server create_time decides freshness. A
+// closed contract is not sampled: its escrow goes with its charge (server
+// model/contract_user_cut.go), so having none says nothing about its opening.
 const escrowAmplificationQuery = `
 WITH candidates AS MATERIALIZED (
-    SELECT contract_id, create_time, transfer_byte_count, payer_network_id
+    SELECT contract_id, create_time, transfer_byte_count, payer_network_id, outcome
     FROM transfer_contract
     ORDER BY contract_id DESC
     LIMIT 100
 ), sampled AS MATERIALIZED (
     SELECT contract_id
     FROM candidates
-    WHERE payer_network_id IS NOT NULL AND transfer_byte_count > 0
+    WHERE payer_network_id IS NOT NULL AND transfer_byte_count > 0 AND outcome IS NULL
       AND create_time >= (now() AT TIME ZONE 'UTC') - interval '2 minutes'
       AND create_time <= (now() AT TIME ZONE 'UTC') + interval '30 seconds'
 ), allocations AS (

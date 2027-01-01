@@ -70,6 +70,15 @@ func providerWorkSessionSourceFromContext(ctx context.Context) *ProviderWorkSess
 	return source
 }
 
+// Whether this operator keeps the signed originals of its providers' work.
+// Those name both ends of a contract, and a validator holds the reports and the
+// row against them, so a record beside them that left the user out would hide
+// nothing and be refused. An operation that has not pinned its source yet loads
+// it.
+func keepsProviderWorkOriginals(ctx context.Context) bool {
+	return providerWorkSessionSourceFromContext(providerWorkSessionContext(ctx)) != nil
+}
+
 // A decoded source, or its decoding failure, for one vault resource version.
 type providerWorkSessionSourceLoad struct {
 	source *ProviderWorkSessionSource

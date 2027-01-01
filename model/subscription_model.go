@@ -3601,8 +3601,20 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		returnErr = fmt.Errorf("Contract not found: %s", contractId.String())
 		return
 	}
+	if party == "" && requestedParty == "" && outcome != nil {
+		// The contract is over and its user was taken out of the row, so a late
+		// report from the user matches neither end. It is answered as the user's:
+		// an exact retry is known again, anything else came too late.
+		switch (server.Id{}) {
+		case sourceId:
+			party = ContractPartySource
+		case destinationId:
+			party = ContractPartyDestination
+		}
+	}
 	if party == "" {
-		returnErr = fmt.Errorf("Client is not a party to the contract: %s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
+		// the text goes to logs, which must not say who used which provider
+		returnErr = fmt.Errorf("Client is not a party to the contract: %s", contractId.String())
 		return
 	}
 	if reportId != nil {
@@ -3629,16 +3641,15 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		}
 	}
 	if outcome != nil {
-		returnErr = newContractResolvedCloseError(party, *outcome, closeTime,
-			fmt.Sprintf("%s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String()))
+		returnErr = newContractResolvedCloseError(party, *outcome, closeTime, contractId.String())
 		return
 	}
 	if dispute && expiry == nil {
-		returnErr = fmt.Errorf("Contract in dispute: %s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
+		returnErr = fmt.Errorf("Contract in dispute: %s", contractId.String())
 		return
 	}
 
-	applied, added, completion, settlementUnready = applyLockedContractCloseReportInTx(ctx, tx, contractId, sourceId, destinationId, party, capacity, usedTransferByteCount, checkpoint, reportId, clientReport)
+	applied, added, completion, settlementUnready = applyLockedContractCloseReportInTx(ctx, tx, contractId, sourceId, destinationId, party, capacity, usedTransferByteCount, checkpoint, reportId, clientReport, requestedParty == "")
 	return
 }
 
@@ -3707,7 +3718,7 @@ var applyLockedContractCloseReportSql = boundContractIdEqualities(`WITH prior AS
 	) SELECT changed.used_transfer_byte_count - COALESCE((SELECT used_transfer_byte_count FROM prior),0),
 		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$8 AND NOT checkpoint),
 		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$9 AND NOT checkpoint),
-		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$9 AND checkpoint),
+		(SELECT used_transfer_byte_count FROM contract_close WHERE contract_id=$1 AND party=$9 AND checkpoint),
 		changed.used_transfer_byte_count
 	FROM changed`, "contract_id=$1", 9)
 
@@ -3717,24 +3728,26 @@ var applyLockedContractCloseReportSql = boundContractIdEqualities(`WITH prior AS
 // writing, so the statement's snapshot proves each party's report order without
 // comparing the clocks of the servers that accepted them. capacity is the
 // locked contract's size, which bounds what the report counts in a total, not
-// what its party's close retains.
+// what its party's close retains. ownReport is false for a close the server
+// writes for a party, which asks the receiver for nothing.
 func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 	contractId, sourceId, destinationId server.Id, party ContractParty,
 	capacity, usedTransferByteCount ByteCount, checkpoint bool, reportId *server.Id,
-	clientReport bool,
+	clientReport, ownReport bool,
 ) (applied bool, added contractCloseReportIncrement, completion contractCheckpointCompletion, settlementUnready bool) {
 	// The existing contract row lock serializes the receipt with its party
 	// increment. No shared payer/network row is acquired here.
 	var senderFinal bool
 	var receiverFinal bool
-	var receiverCheckpointed bool
+	// the receiver's count, when its last report is a checkpoint
+	var receiverCheckpointByteCount *ByteCount
 	var partyUsedTransferByteCount ByteCount
 	result, err := tx.Query(ctx, renderContractIdDays(applyLockedContractCloseReportSql, contractId),
 		contractId, party, usedTransferByteCount, server.NowUtc(), checkpoint, reportId == nil, reportId, ContractPartySource, ContractPartyDestination,
 		contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint, contractSenderZeroFinalUnreported, clientReport)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&added.byteCount, &senderFinal, &receiverFinal, &receiverCheckpointed, &partyUsedTransferByteCount))
+			server.Raise(result.Scan(&added.byteCount, &senderFinal, &receiverFinal, &receiverCheckpointByteCount, &partyUsedTransferByteCount))
 			added.countedByteCount = contractCountedByteCount(capacity, partyUsedTransferByteCount) -
 				contractCountedByteCount(capacity, partyUsedTransferByteCount-added.byteCount)
 			applied = true
@@ -3745,25 +3758,39 @@ func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 	switch {
 	case applied && party == ContractPartyDestination && senderFinal:
 		completion = contractCheckpointAfterSenderFinal
-	case applied && party == ContractPartySource && !checkpoint && receiverCheckpointed:
+	case applied && party == ContractPartySource && !checkpoint && receiverCheckpointByteCount != nil:
 		completion = contractSenderFinalAfterCheckpoint
 	case applied && party == ContractPartySource && !checkpoint && !receiverFinal && partyUsedTransferByteCount == 0 && (reportId != nil || clientReport):
 		// Only a client-origin final authorizes the zero-ACK settlement policy.
 		completion = contractSenderZeroFinalUnreported
 	}
+	// A receiver without a final that has counted less than the sender's final,
+	// or nothing yet, may still have a report to make.
+	receiverBehind := false
+	if applied && party == ContractPartySource && !checkpoint && !receiverFinal {
+		var receiverByteCount ByteCount
+		if receiverCheckpointByteCount != nil {
+			receiverByteCount = *receiverCheckpointByteCount
+		}
+		receiverBehind = receiverByteCount < partyUsedTransferByteCount
+	}
 	// The statement returned the opposing party's state from under the
-	// contract lock. A newly applied report without two finals or an ordered
-	// completion needs no post-commit reread. Exact retries remain unknown and
-	// keep the existing fresh-read recovery path.
+	// contract lock. A newly applied final ahead of its receiver, or a report
+	// without two finals or an ordered completion, needs no post-commit reread.
+	// Exact retries remain unknown and keep the existing fresh-read recovery
+	// path.
 	hasSenderFinal := senderFinal || party == ContractPartySource && !checkpoint
 	hasReceiverFinal := receiverFinal || party == ContractPartyDestination && !checkpoint
-	settlementUnready = applied && completion == contractCheckpointNoCompletion && (!hasSenderFinal || !hasReceiverFinal)
-	// A receiver that has not reported is asked for its final now that the
-	// sender is done (CLIENTCLOSE.md section 3). One that checkpointed, or a
-	// sender final reporting zero acknowledged bytes, settles with this final. A
-	// retried final is not applied and asks nothing.
-	if applied && party == ContractPartySource && !checkpoint && !receiverFinal && !receiverCheckpointed && 0 < partyUsedTransferByteCount {
+	settlementUnready = applied && (receiverBehind || completion == contractCheckpointNoCompletion && (!hasSenderFinal || !hasReceiverFinal))
+	// A receiver behind is asked for its final now that the sender is done
+	// (CLIENTCLOSE.md section 3). Otherwise the contract settles with this
+	// final, or waits for the expiry task when the receiver counted more than
+	// the tolerance above it. A retried final is not applied and asks nothing.
+	if receiverBehind && ownReport {
 		addClientCloseRelayPostCommit(ctx, tx, destinationId, contractId)
+		if receiverCheckpointByteCount != nil {
+			server.AddTxCommitCount(tx, &contractReceiverBehindAskedCounter, 1)
+		}
 	}
 	// A checkpoint permits resuming the same contract. A final party close
 	// revokes transport permission even when financial settlement is deferred.
@@ -3846,8 +3873,9 @@ func readContractCloseRecords(ctx context.Context, conn server.PgCanQuery, contr
 // Whether a report's settlement can act on these closes: two finals settle; a
 // receiver checkpoint may complete when the report that completes it is the
 // receiver's after the sender's final (decision B) or the sender's final after
-// the checkpoint (owner, 2026-10-28); and a client-origin zero-ACK sender final
-// settles when the receiver has not reported (owner, 2026-10-28).
+// the checkpoint (owner, 2026-10-28), and its count covers the sender's, which
+// the settlement decides under the contract lock; and a client-origin zero-ACK
+// sender final settles when the receiver has not reported (owner, 2026-10-28).
 // Anything else leaves the contract to a later report or the expiry task.
 func contractClosesMaySettle(closes map[ContractParty]contractCloseRecord, completion contractCheckpointCompletion) bool {
 	source, sourceOk := closes[ContractPartySource]
@@ -3946,12 +3974,18 @@ var (
 //     final count, within the dispute tolerance. It is exact for identified
 //     checkpoints and a conservative lower bound for id-less ones; a lower
 //     bound below the sender's count cannot be verified, so it waits.
-//   - contractSenderFinalAfterCheckpoint (owner, 2026-10-28): the sender's
-//     final after the receiver's checkpoint, when the two counts agree within
-//     the dispute tolerance either way. The receiver's exit counted what it
-//     got and sends nothing more. A sender may report less after the
-//     receiver's last count and settle before the receiver answers, but only
-//     within the tolerance, so the receiver loses at most half of it.
+//   - contractSenderFinalAfterCheckpoint (owner, 2026-10-28; the receiver's
+//     count since 2026-12-31): the sender's final after the receiver's
+//     checkpoint, when the receiver's count covers the sender's final count,
+//     within the dispute tolerance. A receiver with a lower count may have a
+//     report to make, since the sender can go on using the contract after the
+//     checkpoint: it is asked for its final, and the contract settles with
+//     that report, or at the expiry task. It can also stay below with nothing
+//     to report, since a packet sent without an acknowledgement counts for
+//     the sender when it is written; its final then settles the contract on
+//     the two counts as they are. A sender that reports less than the
+//     receiver's last count settles before the receiver answers only within
+//     the tolerance.
 //
 // Admission retains the ordering decision with the aggregate in one commit.
 // Exact retries resume it under the contract lock, with the current counts and
@@ -4050,13 +4084,10 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 			if sourceOk && destinationOk {
 				diff := destinationClose.usedTransferByteCount - sourceClose.usedTransferByteCount
 				switch completion {
-				case contractCheckpointAfterSenderFinal:
-					// the receiver's count covers the sender's exact final
+				case contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint:
+					// the receiver's count covers the sender's exact final; a
+					// lower one may miss a report
 					countsAgree = 0 <= diff && diff <= AcceptableTransfersByteDifference
-				case contractSenderFinalAfterCheckpoint:
-					// the receiver's exit counted what it got and sends nothing
-					// more; the counts agree as two finals must
-					countsAgree = -AcceptableTransfersByteDifference <= diff && diff <= AcceptableTransfersByteDifference
 				}
 			}
 			if outcome == nil && !dispute && !expiryStarted &&
@@ -4195,35 +4226,43 @@ func claimContractOutcomeWithUsageInTx(ctx context.Context, tx server.PgTx, cont
 }
 
 // claimContractOutcomeWithUsageValueInTx's outcome writes, bound to the
-// contract's day (contract_id_day_bound.go).
+// contract's day (contract_id_day_bound.go). The unlinking ones also take the
+// contract's user out of the row (contract_unlink.go) and return the clients it
+// had until then.
 var (
-	claimContractOutcomeSql = boundContractIdEqualities(`
-            UPDATE transfer_contract
-            SET
-                outcome = $2,
-                close_time = clock_timestamp() AT TIME ZONE 'UTC',
-                provider_usage = $3
-            WHERE
-                contract_id = $1 AND
-                outcome IS NULL
-            RETURNING close_time, source_id, destination_id
-        `, "contract_id = $1", 1)
+	claimContractOutcomeSql       = claimContractOutcomeStatementSql(false, "")
+	claimContractOutcomeUnlinkSql = claimContractOutcomeStatementSql(false, "$5")
 	// a retired contract's outcome, which also ends its dispute and deadline
-	claimRetiredContractOutcomeSql = boundContractIdEqualities(`
+	claimRetiredContractOutcomeSql       = claimContractOutcomeStatementSql(true, "")
+	claimRetiredContractOutcomeUnlinkSql = claimContractOutcomeStatementSql(true, "$6")
+)
+
+func claimContractOutcomeStatementSql(retired bool, unlinkKeepPayer string) string {
+	assignments := ""
+	if retired {
+		assignments = `,
+                dispute = false,
+                usage_unverified = true,
+                expiration_time = LEAST(COALESCE(expiration_time, $5), $5)`
+	}
+	returning := `close_time, source_id, destination_id`
+	if unlinkKeepPayer != "" {
+		assignments += `,` + contractUnlinkAssignmentsSql(unlinkKeepPayer)
+		returning = `close_time, OLD.source_id, OLD.destination_id`
+	}
+	return boundContractIdEqualities(`
             UPDATE transfer_contract
             SET
                 outcome = $2,
                 close_time = clock_timestamp() AT TIME ZONE 'UTC',
                 provider_usage = $3,
-                dispute = false,
-                usage_unverified = true,
-                expiration_time = LEAST(COALESCE(expiration_time, $4), $4)
+                usage_answer = $4`+assignments+`
             WHERE
                 contract_id = $1 AND
                 outcome IS NULL
-            RETURNING close_time, source_id, destination_id
+            RETURNING `+returning+`
         `, "contract_id = $1", 1)
-)
+}
 
 // Forced reconciliation can retain an existing raw snapshot exactly, including
 // damaged historical evidence. It never replaces immutable attribution.
@@ -4255,11 +4294,19 @@ func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx,
 func claimContractOutcomeRowInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, usage any, retirementTime *time.Time) (claimed bool, closedAt time.Time, sourceId server.Id, destinationId server.Id, returnErr error) {
 	// Return the database clock from the outcome write, avoiding another round
 	// trip while grants are held. The signed original uses this exact stored time.
-	claimSql := claimContractOutcomeSql
-	claimArgs := []any{contractId, outcome, usage}
+	//
+	// The settlement's answers about the contract's user are written with the
+	// snapshot they belong to (contract_usage_answer.go).
+	usage, usageAnswer, unlink := contractUsageArgsInTx(ctx, tx, usage)
+	claimSql, claimUnlinkSql := claimContractOutcomeSql, claimContractOutcomeUnlinkSql
+	claimArgs := []any{contractId, outcome, usage, usageAnswer}
 	if retirementTime != nil {
-		claimSql = claimRetiredContractOutcomeSql
+		claimSql, claimUnlinkSql = claimRetiredContractOutcomeSql, claimRetiredContractOutcomeUnlinkSql
 		claimArgs = append(claimArgs, *retirementTime)
+	}
+	if unlink.user {
+		claimSql = claimUnlinkSql
+		claimArgs = append(claimArgs, unlink.keepPayer)
 	}
 	err := tx.QueryRow(ctx, renderContractIdDays(claimSql, contractId), claimArgs...).Scan(&closedAt, &sourceId, &destinationId)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -4603,6 +4650,13 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 	// lock. Both go in the first round trip, with a native close's balances
 	// and settlement owner (readSettlementHeadInTx).
 	head := readSettlementHeadInTx(ctx, tx, contractId)
+	if head.ownerErr == nil && head.owner.priorOutcome != nil {
+		// Another close settled the contract before this one had its lock. Its
+		// applied debit may have taken the reservation away already
+		// (transferDebitRemoveEscrowsSql), so the reports have nothing left to
+		// be compared with.
+		return nil, false, nil
+	}
 	asyncDebit, hasEscrow := head.asyncDebit, head.hasEscrow
 	lockedBalanceIds, settlementRows, settlementRowsErr := head.balanceIds, head.owner, head.ownerErr
 	if !asyncDebit {
@@ -4782,11 +4836,13 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 		}
 
 		if 0 < len(participantSweepPayouts) {
+			// fixed here, so a write tried again finds its rows
+			sweeps := contractSweeps(contractId, participantSweepPayouts, contractUserCuts.get(ctx, tx).SideRecords)
 			writePayouts := func(tx server.PgTx) {
 				server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-					for key, payout := range participantSweepPayouts {
-						batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-							payout.payoutByteCount, payout.payout, payout.providerPayouts)
+					for _, sweep := range sweeps {
+						batch.Queue(participantSweepInsertSQL, contractId, sweep.balanceId, sweep.networkId,
+							sweep.payoutByteCount, sweep.payout, sweep.providerPayouts)
 					}
 				})
 			}
@@ -5493,6 +5549,13 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			if !admitted {
 				server.Raise(errTransferBalanceOwnershipBusy)
 			}
+			usageArg, usageAnswer, unlink := contractUsageArgsInTx(ctx, tx, usage)
+			assignments := ""
+			args := []any{openContract.contractId, ContractOutcomeSettled, server.NowUtc(), usageArg, usageAnswer}
+			if unlink.user {
+				assignments = `,` + contractUnlinkAssignmentsSql("$6")
+				args = append(args, unlink.keepPayer)
+			}
 			commandTag := server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -5501,16 +5564,14 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
                         outcome = $2,
                         close_time = $3,
                         usage_unverified = true,
-                        provider_usage = $4
+                        provider_usage = $4,
+                        usage_answer = $5`+assignments+`
                     WHERE
                         contract_id = $1 AND
                         outcome IS NULL AND
                         dispute = false
                 `,
-				openContract.contractId,
-				ContractOutcomeSettled,
-				server.NowUtc(),
-				usage,
+				args...,
 			))
 			claimed = commandTag.RowsAffected() == 1
 			if claimed {

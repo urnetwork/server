@@ -44,7 +44,7 @@ func TestContractCloseOriginalRetainsKeyPolicyAcrossRotationAndCleanup(t *testin
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		input := newStClientKeyHistoryTestInput(t)
 		input.ClientID = f.sourceId
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{51}, 32))
@@ -92,7 +92,7 @@ func TestContractCloseOriginalMissingAndForeignHistoryRemainUnknown(t *testing.T
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		input := newStClientKeyHistoryTestInput(t)
 		input.ClientID = f.sourceId
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{53}, 32))
@@ -126,7 +126,7 @@ func TestContractCloseOriginalTupleConflictAndLateBackfillRefuse(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{54}, 32))
 		report := signCloseReportOriginal(t, f.report(), [32]byte{1}, key)
 		changed := report
@@ -153,7 +153,7 @@ func TestStClosedWorkCensusCarriesOriginalSignaturesAcrossRetention(t *testing.T
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		start := server.NowUtc().Add(-time.Minute)
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{55}, 32))
 		var originals [][]byte
@@ -203,7 +203,7 @@ func TestStClosedWorkOriginalReportCapacityOmitsWholeProof(t *testing.T) {
 		if stOriginalCloseReportLimit != 1024 {
 			t.Fatal("original SQL sentinel differs from shared decoder capacity")
 		}
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		start := server.NowUtc().Add(-time.Minute)
 		// Zero-byte checkpoint rows exercise the actual immutable census without
 		// introducing any additional byte credit or fabricated signatures.
@@ -235,7 +235,7 @@ func TestContractCloseOriginalRetainsRegistrationDerivedFromEvidence(t *testing.
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		f := newCloseReportFixture(t)
+		f := newSignedCloseReportFixture(t)
 		input := newStClientKeyHistoryUnitTestInput(t, f.sourceId)
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{53}, 32))
 		input.PublicKey = key[32:]

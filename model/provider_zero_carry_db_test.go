@@ -140,11 +140,13 @@ func zeroCarryTestContracts(
 }
 
 // Closes perNetwork contracts from each source network to the provider at
-// their deadline, through the expiry itself: each party filed a checkpoint of
-// nothing and no final, so the deadline close found both parties' reports,
-// credited the lower, 0, and kept the reports as its proof. Such usage is
-// unverified and has no excluded reason (contract_usage_expiry.go,
-// deadlineUsageSnapshot), which this checks of every row.
+// their deadline, through the expiry itself: the client filed a checkpoint of a
+// byte, the provider one of nothing, and neither a final, so the deadline close
+// found both parties' reports, credited the lower, 0, and kept the reports as
+// its proof. Such usage is unverified and has no excluded reason
+// (contract_usage_expiry.go, deadlineUsageSnapshot), which this checks of every
+// row. A client's checkpoint of nothing is its use report and no count
+// (contract_use_report.go).
 func zeroCarryTestDeadlineCloses(
 	ctx context.Context,
 	t testing.TB,
@@ -160,7 +162,7 @@ func zeroCarryTestDeadlineCloses(
 			addContractPayoutTestClients(ctx, map[server.Id]server.Id{sourceId: sourceNetworkId})
 			contractId, err := CreateContractNoEscrowWithUsageOrigin(ctx, sourceNetworkId, sourceId, provider.networkId, provider.clientId, 1048576, true)
 			server.Raise(err)
-			server.Raise(CloseContract(ctx, contractId, sourceId, 0, true))
+			server.Raise(CloseContract(ctx, contractId, sourceId, 1, true))
 			server.Raise(CloseContract(ctx, contractId, provider.clientId, 0, true))
 			contractIds = append(contractIds, contractId)
 		}

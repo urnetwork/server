@@ -132,10 +132,13 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 			rows.Close()
 			return nil, err
 		}
-		proof.Reports[party] = report
 		if lastReport.Before(reported) {
 			lastReport = reported
 		}
+		if contractCloseIsUseReport(party, report.ByteCount, report.Checkpoint) {
+			continue
+		}
+		proof.Reports[party] = report
 		switch party {
 		case ContractPartySource:
 			state.sourceCloseTime, state.sourceUsedTransferByteCount, state.sourceCheckpoint = &reported, &report.ByteCount, &report.Checkpoint
@@ -188,6 +191,9 @@ func inspectContractExpiryInTx(ctx context.Context, tx server.PgTx, contractId s
 			return nil, fmt.Errorf("retain original expiry proof: %w", err)
 		}
 		state.usageUnverifiedRetained = result.RowsAffected() == 1
+		if state.usageUnverifiedRetained {
+			countContractReceiverBehindExpiryInTx(tx, proof.Reports)
+		}
 	}
 	return state, nil
 }

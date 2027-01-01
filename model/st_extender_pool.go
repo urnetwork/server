@@ -73,10 +73,16 @@ type stEpochAmendedUsage struct {
 	clientIdUsages        map[server.Id]*StProviderUsage
 	pool                  StEpochExtenderPool
 	payerNetworkIds       map[server.Id]bool
+	// an answer differed from its row's names, and was logged
+	answerDiffered bool
 	// plain reads an epoch the amendment does not cover exactly as
 	// GetStEpochProviderUsageAtEpoch does: the usage statement's rows, every
 	// provider share of each snapshot added to its provider, and no pool
 	plain bool
+	// take, when set, gets each row with its checked snapshot instead of this
+	// reader: the week proof adds it to two readers of its own
+	// (st_week_proof.go). Nil in every settlement.
+	take func(row *stEpochUsageRow, snapshot *contractUsageSnapshot) error
 }
 
 // A reader of one epoch under the amendment, with nothing counted yet.
@@ -103,9 +109,10 @@ func addStEpochPoolBytes(total *ByteCount, bytes ByteCount) error {
 }
 
 // The contract origin unlink (contract_origin_unlink.go) replaced the row's
-// usage origin or payer with the zero id: it ran past the SN floor, which
-// keeps every contract an epoch build can still read. The build refuses the
-// epoch rather than classify the shares by an origin the row no longer holds.
+// usage origin or payer with the zero id, and the row has no answer to stand in
+// for them: it ran past the SN floor, which keeps every contract an epoch build
+// can still read. The build refuses the epoch rather than classify the shares
+// by an origin the row no longer holds.
 func stEpochUnlinkedOriginError(row *stEpochUsageRow) error {
 	if (row.originNetworkId != nil && *row.originNetworkId == (server.Id{})) ||
 		(row.payerNetworkId != nil && *row.payerNetworkId == (server.Id{})) {
@@ -117,10 +124,14 @@ func stEpochUnlinkedOriginError(row *stEpochUsageRow) error {
 // Adds one contract of the epoch's earning window. A contract's shares are
 // read once (stContractSharesForEpoch): each provider share is added to its
 // provider's usage, and the pooled shares to one part of the pool by the
-// contract's payer. A contract with bytes needs its usage origin network,
-// which only the live contract row holds. A zero-byte contract moves nothing,
-// so it is added exactly as the reader before the amendment adds it.
+// contract's payer. A contract with bytes needs its usage origin, by its names
+// or by the answer its close stored (stContractOriginOf), which only the live
+// contract row holds. A zero-byte contract moves nothing, so it is added
+// exactly as the reader before the amendment adds it.
 func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsageSnapshot) error {
+	if self.take != nil {
+		return self.take(row, snapshot)
+	}
 	if self.plain {
 		return self.addProviders(snapshot.Providers)
 	}
@@ -130,16 +141,15 @@ func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsa
 	if !row.live {
 		return fmt.Errorf("subnet contract %s is archived without the origin network the extender amendment classifies its shares by; epoch %d must be built within the contract horizon", row.contractId, self.epoch)
 	}
-	if row.originNetworkId == nil {
-		return fmt.Errorf("subnet contract %s has usage shares but no usage origin", row.contractId)
-	}
-	if err := stEpochUnlinkedOriginError(row); err != nil {
+	origin, compared, err := stContractOriginOf(row, snapshot, self.measurementNetworkIds)
+	if err != nil {
 		return err
 	}
+	self.observeAnswer(row, compared)
 	if row.createTime == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no create time", row.contractId)
 	}
-	shares, err := stContractSharesForEpoch(snapshot, self.epoch, *row.originNetworkId, *row.createTime, self.amendment)
+	shares, err := stContractSharesByOwnShares(snapshot, self.epoch, origin.ownShares, *row.createTime, self.amendment)
 	if err != nil {
 		return fmt.Errorf("subnet contract %s: %w", row.contractId, err)
 	}
@@ -157,11 +167,11 @@ func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsa
 		}
 		self.pool.ClientIdPooledBytes[share.ClientId] = total
 	}
-	switch {
-	case row.payerNetworkId == nil:
+	switch origin.funding {
+	case contractUsageUnfunded:
 		self.pool.UnfundedContracts++
 		return addStEpochPoolBytes(&self.pool.UnfundedBytes, pooled)
-	case self.measurementNetworkIds[*row.payerNetworkId]:
+	case contractUsageMeasurement:
 		self.pool.MeasurementContracts++
 		return addStEpochPoolBytes(&self.pool.MeasurementBytes, pooled)
 	}
@@ -175,8 +185,26 @@ func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsa
 		return fmt.Errorf("subnet extender pool bytes overflow")
 	}
 	self.pool.Contracts++
-	self.payerNetworkIds[*row.payerNetworkId] = true
+	if origin.payerNetworkId != nil {
+		self.payerNetworkIds[*origin.payerNetworkId] = true
+	} else {
+		// A close keeps a payer that only its name can tell (a platform
+		// endpoint's share, a payer other than the origin). One that lost it all
+		// the same must not hold back the epoch of every provider: such payers
+		// count as one, which every read of the epoch repeats.
+		self.payerNetworkIds[server.Id{}] = true
+	}
 	return nil
+}
+
+// Counts how a contract's answer compared with its names, and logs this
+// reader's first that differs, by contract only.
+func (self *stEpochAmendedUsage) observeAnswer(row *stEpochUsageRow, compared string) {
+	stUsageAnswerCounter.WithLabelValues(compared).Inc()
+	if compared == stUsageAnswerDiffers && !self.answerDiffered {
+		self.answerDiffered = true
+		glog.Warningf("[st]epoch %d: the usage answer of contract %s differs from its names, which decide\n", self.epoch, row.contractId)
+	}
 }
 
 // Adds provider shares to their providers' usage, as the reader before the
@@ -211,7 +239,7 @@ func (self *stEpochAmendedUsage) result() ([]*StProviderUsage, *StEpochExtenderP
 }
 
 // The usage statement (stEpochProviderUsageSql) with each live contract's
-// usage origin network, payer and create time. The origin is the endpoint the
+// usage origin network, payer, create time and answer. The origin is the endpoint the
 // usage snapshot left out of the contract's hops, so its network is the one the
 // amendment calls the origin's; it is NULL for a legacy direction, which
 // writes no snapshot with shares. The create time fixes which platform
@@ -230,7 +258,7 @@ const stEpochAmendedUsageSql = `
 		 ORDER BY close_time, contract_id LIMIT 1)
 	)
 	SELECT contract_id, provider_usage, close_time, duplicate,
-		false AS live, NULL::uuid AS origin_network_id, NULL::uuid AS payer_network_id, NULL::timestamp AS create_time
+		false AS live, NULL::uuid AS origin_network_id, NULL::uuid AS payer_network_id, NULL::timestamp AS create_time, NULL::bigint AS usage_answer
 	FROM missing_time
 	UNION ALL
 	SELECT source.contract_id, source.provider_usage, source.close_time,
@@ -239,7 +267,8 @@ const stEpochAmendedUsageSql = `
 		CASE WHEN source.usage_origin_is_source THEN source.source_network_id
 			WHEN NOT source.usage_origin_is_source THEN source.destination_network_id END,
 		source.payer_network_id,
-		source.create_time
+		source.create_time,
+		source.usage_answer
 	FROM transfer_contract AS source
 	LEFT JOIN st_provider_usage_archive AS archive ON archive.contract_id=source.contract_id
 		AND $1 <= archive.close_time AND archive.close_time < $2
@@ -248,7 +277,7 @@ const stEpochAmendedUsageSql = `
 		AND source.outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination')
 	UNION ALL
 	SELECT contract_id, provider_usage, close_time, false,
-		false, NULL::uuid, NULL::uuid, NULL::timestamp
+		false, NULL::uuid, NULL::uuid, NULL::timestamp, NULL::bigint
 	FROM st_provider_usage_archive
 	WHERE NOT EXISTS (SELECT 1 FROM missing_time)
 		AND $1 <= close_time AND close_time < $2
@@ -257,7 +286,7 @@ const stEpochAmendedUsageSql = `
 
 // Scans one row of the amended usage read into row.
 func scanStEpochAmendedUsageRow(rows pgx.Rows, row *stEpochUsageRow) error {
-	return rows.Scan(&row.contractId, &row.data, &row.closedAt, &row.duplicate, &row.live, &row.originNetworkId, &row.payerNetworkId, &row.createTime)
+	return rows.Scan(&row.contractId, &row.data, &row.closedAt, &row.duplicate, &row.live, &row.originNetworkId, &row.payerNetworkId, &row.createTime, &row.answer)
 }
 
 // Scans one row of the usage statement (stEpochProviderUsageSql) into row, as

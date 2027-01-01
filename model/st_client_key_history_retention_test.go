@@ -398,6 +398,8 @@ func TestOriginalCloseVerificationReadsHistoryWithinRetention(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newCloseReportFixture(t)
+		// this test looks the evidence up by the client that signed it
+		keepTestContractUserRecords(t, f.ctx)
 		input := newStClientKeyHistoryTestInput(t)
 		input.ClientID = f.sourceId
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x5a}, 32))

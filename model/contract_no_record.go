@@ -8,7 +8,9 @@
 // settles the contract on the other party's count while its usage stays
 // expired_unconfirmed, so SN25 credits none of the bytes only one side
 // confirmed (contract_usage_expiry.go). A checkpoint the party did report
-// stands, and the sweep finalizes it on its count.
+// stands, and the sweep finalizes it on its count. Only a sender's use report
+// is none (contract_use_report.go): a sender that made nothing else counts as
+// one that never reported.
 package model
 
 import (
@@ -62,6 +64,11 @@ func GetContractNoRecordStates(ctx context.Context, clientId server.Id, contract
 						CASE
 							WHEN source_id = $1 THEN $3::text
 							WHEN destination_id = $1 THEN $4::text
+							-- a closed contract no longer names its user
+							-- (contract_unlink.go): a client that is not the
+							-- other end asks as the user it was
+							WHEN outcome IS NOT NULL AND source_id = '00000000-0000-0000-0000-000000000000' THEN $3::text
+							WHEN outcome IS NOT NULL AND destination_id = '00000000-0000-0000-0000-000000000000' THEN $4::text
 						END AS party,
 						outcome IS NOT NULL OR dispute AS closed
 					FROM transfer_contract

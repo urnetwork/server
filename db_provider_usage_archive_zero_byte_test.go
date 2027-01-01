@@ -18,7 +18,7 @@ func TestProviderUsageArchiveZeroByteSkipMigrationShape(t *testing.T) {
 	if !strings.HasPrefix(sql, "CREATE OR REPLACE FUNCTION transfer_contract_usage_archive_capture()") {
 		t.Fatal("the migration does not replace the capture under its name")
 	}
-	if strings.Count(sql, ProviderUsageArchiveCaptureFunctionBodySql) != 1 {
+	if strings.Count(sql, ProviderUsageArchiveCaptureZeroByteFunctionBodySql) != 1 {
 		t.Fatal("the migration does not install the published body")
 	}
 	for _, statement := range []string{"DROP ", "ALTER TABLE", "CREATE TRIGGER", "LOCK ", "UPDATE ", "TRUNCATE"} {

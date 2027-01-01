@@ -247,11 +247,14 @@ func TestRedisExpiryRepairProjectionWaitDoesNotBlockLaterContracts(t *testing.T)
 		}
 		requireRedisExpiryRepairTestCredit(t, ctx, f, 986, 37)
 		server.Db(ctx, func(conn server.PgConn) {
-			var metadata bool
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(settled AND settle_time IS NOT NULL) AND sum(payout_byte_count)=14
-				FROM transfer_escrow WHERE contract_id=ANY($1)`, request.ContractIds).Scan(&metadata))
-			if !metadata {
-				t.Fatal("durable worker did not repair omitted settlement metadata")
+			var earned ByteCount
+			var reservations, debits int
+			server.Raise(conn.QueryRow(ctx, `SELECT
+				(SELECT COALESCE(sum(payout_byte_count),0)::bigint FROM transfer_escrow_sweep WHERE contract_id=ANY($1)),
+				(SELECT count(*) FROM transfer_escrow WHERE contract_id=ANY($1)),
+				(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=ANY($1))`, request.ContractIds).Scan(&earned, &reservations, &debits))
+			if earned != 14 || reservations != 0 || debits != 0 {
+				t.Fatal("durable worker did not finish the omitted settlement", earned, reservations, debits)
 			}
 		})
 		// The financial commit publishes no provider projection owner: the

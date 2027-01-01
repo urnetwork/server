@@ -58,8 +58,11 @@ func contractIdDayStatements() []contractIdDayStatement {
 				contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint, contractSenderZeroFinalUnreported, true}
 		}},
 		{"close report pending", contractCloseReportPendingSql, contract},
+		{"close report evidence", contractCloseReportEvidenceSql, func(f contractIdDayFixture) []any {
+			return []any{[]server.Id{f.sourceId}, f.reportId, f.contractId}
+		}},
 		{"close report admission lock", admitContractCloseReportLockSql, func(f contractIdDayFixture) []any {
-			return []any{f.contractId, f.sourceId, f.reportId}
+			return []any{f.contractId, []server.Id{f.sourceId}, f.reportId}
 		}},
 		{"close report admission legacy increment", admitContractCloseReportLegacySql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, f.reportId, f.sourceId, ContractPartySource, ContractPartyDestination}
@@ -72,10 +75,10 @@ func contractIdDayStatements() []contractIdDayStatement {
 		{"settle escrow balance ids", settleEscrowBalanceIdsSql, contract},
 		{"settle escrow legacy balance lock", settleEscrowLegacyBalanceLockSql, contract},
 		{"claim outcome", claimContractOutcomeSql, func(f contractIdDayFixture) []any {
-			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage}
+			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, nil}
 		}},
 		{"claim retired outcome", claimRetiredContractOutcomeSql, func(f contractIdDayFixture) []any {
-			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, server.NowUtc()}
+			return []any{f.contractId, ContractOutcomeSettled, contractIdDayFixtureUsage, nil, server.NowUtc()}
 		}},
 		{"admission published", redisAdmissionPublishedSql, contract},
 		{"companion unexpired", companionContractUnexpiredSql, contract},
@@ -137,6 +140,7 @@ var contractIdDayBoundColumns = []string{
 	"e.contract_id",
 	"j.contract_id",
 	"escrow.contract_id",
+	"named.contract_id",
 }
 
 // The statement as it ran before its days: each bound is true.

@@ -48,9 +48,12 @@ func (self *closeReportRoundTripProbe) SendBatch(ctx context.Context, batch *pgx
 	return self.PgTx.SendBatch(ctx, batch)
 }
 
-// Runs one close in its own committed transaction behind a probe.
+// Runs one close in its own committed transaction behind a probe. The process
+// reads its switches again every 30 seconds, in whichever close comes first;
+// they are read before this one, so that read is never among its round trips.
 func closeReportRoundTrips(t testing.TB, ctx context.Context, close func(server.PgTx)) *closeReportRoundTripProbe {
 	t.Helper()
+	defer holdContractTxCache(ctx, contractUserCuts)()
 	var probe *closeReportRoundTripProbe
 	server.Tx(ctx, func(tx server.PgTx) {
 		probe = &closeReportRoundTripProbe{PgTx: tx}
@@ -390,8 +393,9 @@ func TestContractCloseReportSenderFinalOrderFromAccumulation(t *testing.T) {
 	})
 }
 
-// A report that leaves its contract open opens no settlement transaction. The
-// later of two finals, and a receiver report after the sender's final, still do.
+// A report that leaves its contract open opens no settlement transaction, a
+// sender's final above the receiver's checkpoint among them. The later of two
+// finals, and a receiver report after the sender's final, still do.
 func TestContractCloseReportOpenContractSkipsSettlementTransaction(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -411,6 +415,17 @@ func TestContractCloseReportOpenContractSkipsSettlementTransaction(t *testing.T)
 		receiverAfterSender.ClientId = f.destinationId
 		senderFirst := final(f.report(), f.sourceId)
 		senderFirst.ContractId = f.otherContractId
+		var networkId server.Id
+		server.Db(f.ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(f.ctx, `SELECT network_id FROM network_client WHERE client_id=$1`, f.sourceId).Scan(&networkId))
+		})
+		behindContractId, err := CreateContractNoEscrow(f.ctx, networkId, f.sourceId, networkId, f.destinationId, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		behind := func(clientId server.Id, ackedByteCount ByteCount, checkpoint bool) ContractCloseReport {
+			return ContractCloseReport{ReportId: server.NewId(), ContractId: behindContractId, ClientId: clientId, AckedByteCount: ackedByteCount, Checkpoint: checkpoint}
+		}
 		for _, step := range []struct {
 			report      ContractCloseReport
 			settlements int
@@ -420,6 +435,9 @@ func TestContractCloseReportOpenContractSkipsSettlementTransaction(t *testing.T)
 			{final(f.report(), f.sourceId), 1},
 			{senderFirst, 0},
 			{receiverAfterSender, 1},
+			{behind(f.destinationId, 5, true), 0},
+			{behind(f.sourceId, 20, false), 0},
+			{behind(f.destinationId, 15, true), 1},
 		} {
 			before := settlements[step.report.ContractId]
 			if applied, err := CloseContractWithReport(ctx, step.report); !applied || err != nil {

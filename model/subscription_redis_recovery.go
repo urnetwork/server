@@ -196,13 +196,15 @@ func recoverRedisReservationInTx(ctx context.Context, tx server.PgTx, balanceId 
 // recoverRedisReservationWithFenceInTx's read of the contract's state, every
 // contract table bound to the contract's day (contract_id_day_bound.go). The
 // escrow of the join is bound by its own column: the join's equality carries
-// the contract id to it, but not the bound.
+// the contract id to it, but not the bound. A closed contract may no longer
+// name its payer (contract_unlink.go); its escrow still names the balance.
 var redisReservationRecoveryStateSql = boundContractIdEqualities(boundContractIdEqualities(boundContractIdEqualities(`SELECT
 		EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1),
 		EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1),
 		EXISTS(SELECT 1 FROM transfer_contract c JOIN transfer_escrow e USING(contract_id)
 			JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1 AND `+contractIdDaysBoundSql("e.contract_id")+` AND e.balance_id=$2
-			AND e.redis_reserved AND c.payer_network_id=b.network_id
+			AND e.redis_reserved AND (c.payer_network_id=b.network_id
+				OR c.outcome IS NOT NULL AND c.payer_network_id='00000000-0000-0000-0000-000000000000')
 			AND (e.balance_byte_count=$3 OR (c.outcome IS NOT NULL AND EXISTS(
 				SELECT 1 FROM transfer_debit_journal j WHERE j.contract_id=$1 AND j.balance_id=$2
 				AND j.applied AND j.debit_byte_count=$3 AND j.debit_byte_count<=e.balance_byte_count)))),
@@ -224,7 +226,10 @@ func recoverRedisReservationWithFenceInTx(ctx context.Context, tx server.PgTx, b
 		return false, errRedisReservationDebitPending
 	}
 	operation := "release-owned"
-	if contract || escrow {
+	// A closed contract whose debit is done has no escrow row left
+	// (transferDebitRemoveEscrowsSql): its token outlived a release that Redis
+	// lost, and nothing owns it.
+	if charged := contract && terminal && !escrow; !charged && (contract || escrow) {
 		if !contract || !matching {
 			return false, errRedisReservationRecoveryIdentity
 		}

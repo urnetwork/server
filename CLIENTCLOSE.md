@@ -68,7 +68,7 @@ The sample was 20,000 contracts still open about 95 minutes after creation, crea
 - "The resident should also close immediately when the client is removed". Withdrawn the same day ("Hotfix connect"), after canceling residents at removal flooded redis with forward lookups.
 - "server/proxy should also close devices when the client is removed"
 - Removal means any client removal, through the API or an internal cleanup: "any client remove should trigger the removal events". A disconnect is not a removal: "A disconnected client will unfortunately have to be time outs."
-- A sender's final that arrives after the receiver's checkpoint settles the contract immediately, with the same mean the sweep uses ("Settle immediately").
+- A sender's final that arrives after the receiver's checkpoint settles the contract immediately, with the same mean the sweep uses ("Settle immediately"). Since 2026-12-31 it does so only when the receiver has counted at least as much as the sender. A receiver that has counted less is asked for its final before the contract settles.
 - A sender's zero-byte final, with no report from the receiver, settles the unused contract immediately ("Settle at once").
 - The rule extends to legacy reports that clients send ("Extend to legacy"), including the egress probe's cleanup of a contract it never used ("Ship it, probe change too").
 
@@ -81,8 +81,9 @@ Both rules run in the sender's report, under the contract lock, and settle throu
 | On the sender's final, the receiver has | Result |
 |---|---|
 | A final | Settles on two finals (unchanged). |
-| A checkpoint, within 16 MiB of the sender's count either way (`contractSenderFinalAfterCheckpoint`) | The checkpoint is completed as a zero final, so the receiver's count stands, and the contract settles. Payment is the mean of the two counts, as in the sweep. |
-| A checkpoint that differs by more than 16 MiB | Left open for the sweep (unchanged). |
+| A checkpoint of at least the sender's count, and at most 16 MiB more (`contractSenderFinalAfterCheckpoint`) | The checkpoint is completed as a zero final, so the receiver's count stands, and the contract settles. Payment is the mean of the two counts, as in the sweep. |
+| A checkpoint below the sender's count | Left open. The receiver may have a report to make, since the sender can go on using the contract after the checkpoint. It is asked for its final (section 3). Its next checkpoint settles the contract once it covers the sender's count (decision B), its final settles it as two finals, and the sweep remains the backstop. A receiver can also stay below with nothing to report, since a packet sent without an acknowledgement counts for the sender when it is written; its final then settles the contract on the two counts as they are. The contract keeps its reservation until it settles. |
+| A checkpoint more than 16 MiB above the sender's count | Left open for the sweep (unchanged). |
 | No report, and the sender used 0 bytes (`contractSenderZeroFinalUnreported`) | A zero final is recorded for the receiver, the contract settles with 0, and the reservation is freed. The sweep would also settle a sender-only contract with the sender's count, here 0. |
 | No report, and the sender used some bytes | Left open. The receiver is asked for its final (section 3), and the sweep remains the backstop. |
 
@@ -138,7 +139,7 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
   - The listener reads on each `sadd` event, once when it registers, and once more after each resubscribe. Each read pops up to `ExchangeSettings.ClientCloseBatchSize` items (512 by default; SPOP gives each item exactly one taker) and sends them as one `CloseSequences`. It continues until the set is drained. The listener reduces the configured batch if its encoded control carrier would exceed either the exchange's limit or the minimum supported client limit. The size check includes the larger legacy envelope and maximum sequence and RTT tags. A configured exchange limit below 4 KiB leaves requests pending: the shared control sender can coalesce other frames into that envelope, even when this listener sends smaller batches. Default transports retain their 16 KiB limit.
 - **Subscription readiness:** every subscribed Redis master must acknowledge all patterns before the subscription returns and recovery reads begin. Messages arriving during this wait remain buffered. A timeout, cancellation, overflow, reconnect, or subscription failure ends that generation so the caller retries and reconciles.
 - **Producers:**
-  - The report path adds `c:<contract>` to the receiver's set when a used sender's final commits and the receiver has not reported.
+  - The report path adds `c:<contract>` to the receiver's set when a used sender's final commits and the receiver has not reported, or has checkpointed less than that final.
   - A removal adds its contracts (section 4).
 - **Best effort:**
   - A lost write, event or notice leaves its contract to the sweep.
@@ -173,6 +174,8 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
 - **Settlement:**
   - `urnetwork_contract_covered_checkpoint_total`: receiver checkpoints completed on the report path, under decision B or section 1.
   - `urnetwork_contract_zero_final_settled_total`: unused contracts settled at the sender's zero final.
+  - `urnetwork_contract_receiver_behind_asked_total`: sender's finals above the receiver's checkpoint, which asked the receiver for its final.
+  - `urnetwork_contract_receiver_behind_expired_total`: contracts that the sweep or the deadline ended with the receiver still below. Beside the counter before it, this shows how many of those receivers do not answer.
   - `urnetwork_contract_closed_total` versus `urnetwork_contract_opened_total`, by service. The sweep's share, the taskworker's, should fall.
 - **No record:** `urnetwork_contract_close_no_record_total{party,report}`, each contract id a client answered with no record, by its party and what the server holds of its reports. `report="none"` is lost contract state; `checkpoint`, `final`, `closed` and `unknown` change nothing either. One log line per answer naming a lost contract: `[contract]no record client=… lost=… first_lost=…`.
 - **Close requests:**

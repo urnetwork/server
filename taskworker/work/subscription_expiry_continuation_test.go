@@ -114,13 +114,16 @@ func TestCloseExpiredAccountingContinuationKeepsDueTailPrompt(t *testing.T) {
 		fixture.requireAccounting(t, ctx)
 		server.Db(ctx, func(conn server.PgConn) {
 			var credit, payout model.ByteCount
-			var protected int
+			var protected, reservations int
 			server.Raise(conn.QueryRow(ctx, `SELECT balance_byte_count FROM transfer_balance WHERE balance_id=$1`, fixture.balanceId).Scan(&credit))
-			server.Raise(conn.QueryRow(ctx, `SELECT payout_byte_count FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2`, healthy.ContractId, fixture.balanceId).Scan(&payout))
+			// what the provider earned; the applied debit took the reservation's row away
+			server.Raise(conn.QueryRow(ctx, `SELECT
+				(SELECT COALESCE(sum(payout_byte_count),0)::bigint FROM transfer_escrow_sweep WHERE contract_id=$1),
+				(SELECT count(*) FROM transfer_escrow WHERE contract_id=$1)`, healthy.ContractId).Scan(&payout, &reservations))
 			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM transfer_contract WHERE contract_id=ANY($1)
 				AND outcome IS NULL AND dispute AND NOT usage_unverified AND expiration_time > statement_timestamp()`, protectedIds).Scan(&protected))
-			if credit != 8*fixture.grant-17 || payout != 17 || protected != len(protectedIds) {
-				t.Fatal("healthy continuation changed a protected peer or exact delivered debit", credit, payout, protected)
+			if credit != 8*fixture.grant-17 || payout != 17 || reservations != 0 || protected != len(protectedIds) {
+				t.Fatal("healthy continuation changed a protected peer or exact delivered debit", credit, payout, reservations, protected)
 			}
 		})
 	})
