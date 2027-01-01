@@ -34,4 +34,9 @@ files:
   sidecar/tunhelper/tunhelper_test.go: the same root, and names under and beside it that the helper takes or refuses
   sidecar/cli/tun_helper_darwin_test.go: a network's names under the same root, as ur hands them to the helper
   sidecar/cli/ur-tun-helper/helper_darwin_test.go: the same names, as the Mac's helper sets their resolver
-  sidecar/cli/ur-tun-helper/try/main_darwin.go: a name of no network under the same root, for a try of the helper by hand
+  sidecar/cli/ur-tun-helper/helper_linux_test.go: the same names, as the Linux helper takes them and puts them back
+  sidecar/cli/ur-tun-helper/resolved_linux_test.go: the same names, as the Linux helper hands them to systemd-resolved
+  sidecar/cli/ur-tun-helper/try/main.go: a name of no network under the same root, for a try of the helper by hand
+  sidecar/cli/ur-tun-helper/windows/helper_test.go: the same names, as the Windows helper sets their resolver
+  sidecar/cli/ur-tun-helper/windows/real_system_windows_test.go: the same name of no network, for the helper's test on a real Windows
+  sidecar/cli/ur-tun-helper/windows/try/main_windows.go: the same name and its root, for a try of the Windows helper by hand
