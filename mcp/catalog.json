@@ -10028,6 +10028,9 @@
           "data": {
             "type": "object",
             "properties": {
+              "time_zone": {
+                "type": "string"
+              },
               "messages": {
                 "type": [
                   "null",
@@ -10228,6 +10231,9 @@
           "data": {
             "type": "object",
             "properties": {
+              "time_zone": {
+                "type": "string"
+              },
               "id": {
                 "type": "string"
               },
@@ -10509,7 +10515,7 @@
       "milestone": "M7",
       "local": "served",
       "hosted": "needs_enclave",
-      "description": "Sends a plain-text message from one of this network's addresses. Mail to members alone goes at once; mail to anyone else, or from a run that read untrusted content, is outward and may answer approval_pending until a person decides.",
+      "description": "Sends a plain-text message. The first mail in a session needs approval. The person can allow later mail to members and already approved recipients. New recipients and any send after reading untrusted content need a fresh approval. A pending message stays in Drafts until sent.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -10555,11 +10561,6 @@
           "network": {
             "type": "string",
             "description": "the network to act on, by id or name; omitted, the project's or the only one"
-          },
-          "uses": {
-            "type": "integer",
-            "description": "how many calls one approval may cover: 2 or more asks a person to approve a template of this call, each later call inside it spending one use, and answers approval_pending with the template's id until it is approved; omitted or 1, this call alone",
-            "minimum": 1
           }
         },
         "required": [
