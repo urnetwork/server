@@ -107,7 +107,8 @@ func guardPaymentReconciliationConnections(t testing.TB) func() {
 // store without credentials its skip, and a store whose leg ran its watermark.
 // The x402 leg and the crypto rails' need no credentials, so they run in every
 // environment (TAO, Bitcoin and ETH since 2026-11-10); with nothing to check
-// they write no event.
+// they write no event. The x402 leg commits twice: it takes up agents' payments
+// without a receipt before it reads its queue.
 //
 // The compute sweeps follow the run on connections of their own, its lock and
 // session released before the first of them, and nothing else does.
@@ -157,7 +158,12 @@ func TestPaymentReconciliationUsesOneSessionWithSingletonPools(t *testing.T) {
 			acquisitions, transactions, retained := state.runAcquisitions, state.transactions, state.owner != nil
 			allAcquisitions := state.acquisitions
 			state.mutex.Unlock()
-			if acquisitions != 1 || transactions != len(model.PaymentReconcileStores)+1 || retained {
+			wantTransactions := len(model.PaymentReconcileStores) + 1
+			if legsRun {
+				// the x402 leg first takes up the agents' payments whose receipt was lost
+				wantTransactions += 1
+			}
+			if acquisitions != 1 || transactions != wantTransactions || retained {
 				t.Fatal(c.name, "run did not reuse and release its single session", acquisitions, transactions, retained)
 			}
 			sweeps := reconcileTestSession(t, t.Context())
