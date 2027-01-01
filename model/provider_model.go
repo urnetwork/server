@@ -904,9 +904,7 @@ func StatsProvidersOverview(
 		intervals := queryConnectionIntervals(clientSession.Ctx, conn, ids, windowStart, now)
 		dayHours := map[string]float64{}
 		for _, ivals := range intervals {
-			for _, interval := range ivals {
-				addUptimeHoursPerDay(dayHours, interval, windowStart, now)
-			}
+			addUptimeHoursPerDay(dayHours, ivals, windowStart, now)
 		}
 		providerCount := float64(len(providerIds))
 		for day, hours := range dayHours {
@@ -1070,30 +1068,60 @@ func anyActive(intervals []*connectionInterval) bool {
 	return false
 }
 
-func uptimeHours(intervals []*connectionInterval, windowStart time.Time, now time.Time) float64 {
-	var total time.Duration
+// uptimeSpan is a stretch of time in which a provider had one of the
+// connections the statistics know: the open ones (connectionInterval).
+type uptimeSpan struct {
+	start time.Time
+	end   time.Time
+}
+
+// uptimeSpans returns the stretches of [windowStart, now] in which at least one
+// of these connections of a provider was up, in time order and apart from each
+// other. The time of a connection that has closed since is in none of them.
+// A provider holds several connections at once, so their own spans overlap:
+// every uptime is counted over these, where each moment counts once.
+func uptimeSpans(intervals []*connectionInterval, windowStart time.Time, now time.Time) []uptimeSpan {
+	activeSpans := []uptimeSpan{}
 	for _, interval := range intervals {
 		if start, end, ok := interval.activeRange(windowStart, now); ok {
-			total += end.Sub(start)
+			activeSpans = append(activeSpans, uptimeSpan{start: start, end: end})
 		}
+	}
+	slices.SortFunc(activeSpans, func(a uptimeSpan, b uptimeSpan) int {
+		return a.start.Compare(b.start)
+	})
+
+	spans := []uptimeSpan{}
+	for _, activeSpan := range activeSpans {
+		if i := len(spans) - 1; 0 <= i && !activeSpan.start.After(spans[i].end) {
+			if spans[i].end.Before(activeSpan.end) {
+				spans[i].end = activeSpan.end
+			}
+		} else {
+			spans = append(spans, activeSpan)
+		}
+	}
+	return spans
+}
+
+func uptimeHours(intervals []*connectionInterval, windowStart time.Time, now time.Time) float64 {
+	var total time.Duration
+	for _, span := range uptimeSpans(intervals, windowStart, now) {
+		total += span.end.Sub(span.start)
 	}
 	return total.Hours()
 }
 
-// uptimeByHour distributes each connected span across yyyy-mm-dd-hh buckets as
+// uptimeByHour distributes a provider's uptime across yyyy-mm-dd-hh buckets as
 // minutes-up.
 func uptimeByHour(intervals []*connectionInterval, windowStart time.Time, now time.Time) map[string]float64 {
 	minutes := map[string]float64{}
-	for _, interval := range intervals {
-		start, end, ok := interval.activeRange(windowStart, now)
-		if !ok {
-			continue
-		}
-		t := start
-		for t.Before(end) {
+	for _, span := range uptimeSpans(intervals, windowStart, now) {
+		t := span.start
+		for t.Before(span.end) {
 			segEnd := t.Truncate(time.Hour).Add(time.Hour)
-			if end.Before(segEnd) {
-				segEnd = end
+			if span.end.Before(segEnd) {
+				segEnd = span.end
 			}
 			minutes[hourKey(t)] += segEnd.Sub(t).Minutes()
 			t = segEnd
@@ -1102,21 +1130,19 @@ func uptimeByHour(intervals []*connectionInterval, windowStart time.Time, now ti
 	return minutes
 }
 
-// addUptimeHoursPerDay distributes one connected span across yyyy-mm-dd buckets
-// as hours-up, accumulating into dayHours.
-func addUptimeHoursPerDay(dayHours map[string]float64, interval *connectionInterval, windowStart time.Time, now time.Time) {
-	start, end, ok := interval.activeRange(windowStart, now)
-	if !ok {
-		return
-	}
-	t := start
-	for t.Before(end) {
-		segEnd := t.Truncate(24 * time.Hour).Add(24 * time.Hour)
-		if end.Before(segEnd) {
-			segEnd = end
+// addUptimeHoursPerDay distributes a provider's uptime across yyyy-mm-dd
+// buckets as hours-up, accumulating into dayHours.
+func addUptimeHoursPerDay(dayHours map[string]float64, intervals []*connectionInterval, windowStart time.Time, now time.Time) {
+	for _, span := range uptimeSpans(intervals, windowStart, now) {
+		t := span.start
+		for t.Before(span.end) {
+			segEnd := t.Truncate(24 * time.Hour).Add(24 * time.Hour)
+			if span.end.Before(segEnd) {
+				segEnd = span.end
+			}
+			dayHours[dayKey(t)] += segEnd.Sub(t).Hours()
+			t = segEnd
 		}
-		dayHours[dayKey(t)] += segEnd.Sub(t).Hours()
-		t = segEnd
 	}
 }
 

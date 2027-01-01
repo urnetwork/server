@@ -415,10 +415,7 @@ func readClientReliabilityWindow(
 	coveredBlockNumbers := readReliabilityCoveredBlocks(ctx, query, minBlockNumber, maxBlockNumber)
 	excused := readReliabilityExcusedBlocks(ctx, query, minBlockNumber, maxBlockNumber, settings)
 	excusedBlockNumbers := excused.blockNumbers()
-	usableBlockNumbers := slices.DeleteFunc(slices.Clone(coveredBlockNumbers), func(blockNumber int64) bool {
-		_, found := slices.BinarySearch(excusedBlockNumbers, blockNumber)
-		return found
-	})
+	usableBlockNumbers := reliabilityUsableBlocks(coveredBlockNumbers, excusedBlockNumbers)
 	requiredBlockCount := settings.judgeableBlockCount(lookback)
 	return &clientReliabilityWindow{
 		lookbackIndex:      lookbackIndex,
@@ -431,6 +428,14 @@ func readClientReliabilityWindow(
 		requiredBlockCount: requiredBlockCount,
 		neededBlockCount:   reliabilityNeededBlockCount(usableBlockNumbers, minBlockNumber, requiredBlockCount),
 	}
+}
+
+// The covered blocks that are not excused. Both lists and the result ascend.
+func reliabilityUsableBlocks(coveredBlockNumbers []int64, excusedBlockNumbers []int64) []int64 {
+	return slices.DeleteFunc(slices.Clone(coveredBlockNumbers), func(blockNumber int64) bool {
+		_, found := slices.BinarySearch(excusedBlockNumbers, blockNumber)
+		return found
+	})
 }
 
 // How many blocks a window that starts at minBlockNumber must still take in,

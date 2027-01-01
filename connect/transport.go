@@ -2134,6 +2134,11 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			admission,
 			edge,
 		)
+		// after the workers are joined, which note what ended the connection
+		defer func() {
+			residentTransport.noteConnectionError(context.Cause(handleCtx))
+			residentTransport.reportConnectionEnd()
+		}()
 		var workers connectHandlerWorkers
 		writerDone := make(chan struct{})
 		defer finishH1ConnectHandlerWorkers(&workers, func() {
@@ -2179,6 +2184,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 				if err != nil {
 					h1Observation.readError(err)
+					residentTransport.noteConnectionError(err)
 					if h1RelayLineageTraceEnabled {
 						trace.end("edge_h1_read_error", false, 0, 0)
 					}
@@ -2273,6 +2279,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 
 			recordWriteError := func(err error) {
 				h1Observation.close(connectH1CloseWriteError)
+				residentTransport.noteConnectionError(err)
 				// A WebSocket deadline or partial write is terminal; the Transfer
 				// sequence retries each logical message over a replacement route.
 				if connectionId := announce.ConnectionId(); connectionId != nil {
@@ -3128,6 +3135,11 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			}
 			defer datagramReassembler.Close()
 		}
+		// after the workers are joined, which note what ended the connection
+		defer func() {
+			residentTransport.noteConnectionError(context.Cause(conn.Context()))
+			residentTransport.reportConnectionEnd()
+		}()
 		var workers connectHandlerWorkers
 		defer finishH3ConnectHandlerWorkers(&workers, func() {
 			handleCancel()
@@ -3207,6 +3219,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				for {
 					message, err := streamFraming.Read(stream)
 					if err != nil {
+						residentTransport.noteConnectionError(err)
 						return
 					}
 					if len(message) != 0 {
@@ -3235,6 +3248,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				if useH3Datagrams {
 					datagram, err := conn.ReceiveDatagram(handleCtx)
 					if err != nil {
+						residentTransport.noteConnectionError(err)
 						return
 					}
 					if delayH3 != nil {
@@ -3252,6 +3266,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 						if glog.V(2) {
 							glog.Infof("[tr]h3 err = %s\n", err)
 						}
+						residentTransport.noteConnectionError(err)
 						return
 					}
 					if 0 == len(message) {

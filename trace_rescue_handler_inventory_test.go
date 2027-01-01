@@ -81,6 +81,7 @@ var rescueHelpers = []rescueHelper{
 	{module: "server", name: "HandleError1", firstHandler: 1, results: 1},
 	{module: "server", name: "HandleError2", firstHandler: 1, results: 2},
 	{module: "server", name: "HandleRequestError1", firstHandler: 2, results: 1},
+	{module: "server", name: "HandleRequestError2", firstHandler: 2, results: 2},
 	{module: "connect", name: "HandleError", firstHandler: 1},
 	{module: "connect", name: "HandleError1", firstHandler: 1, results: 1},
 	{module: "connect", name: "HandleError2", firstHandler: 1, results: 2},

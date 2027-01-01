@@ -968,8 +968,7 @@ func (self *userVariantNative) ReopenAfterClockStep(ctx context.Context, t testi
 	self.EndSpawned(ctx, t)
 	self.Start(ctx, t)
 	self.AwaitStorage(ctx, t, self.world.mode())
-	// a check is unsure until its second reading
-	self.clockWatch.awaitReading(ctx)
+	// the store's own check is unsure until its second reading, which a dry run waits for and a sweep too
 	back()
 	return true
 }

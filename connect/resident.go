@@ -725,6 +725,13 @@ type ExchangeSettings struct {
 	// write, off any packet path. Zero or negative skips the removals, leaving
 	// each to its ttl.
 	AbandonedNominationCleanupTimeout time.Duration
+	// How long after its client closed its last connection a resident ends, and
+	// with it the client's place among the devices that its network's plan
+	// connects at once (resident_client_left.go). Fifteen seconds: three of a
+	// client's waits before it connects again, so that one that only changes its
+	// connection keeps its place. Zero or negative keeps the place for
+	// ExchangeResidentTtl, as that of a client that fell silent.
+	ClientLeftTimeout time.Duration
 
 	// Master switch for network peers, on the PEERS2 dirty-counter + poll
 	// architecture (PEERS2.md) — the v1 pubsub delivery that caused the
@@ -1003,6 +1010,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		ResidentRecheckSampleInterval:      time.Second,
 		ResidentRecheckMaxReadCount:        32,
 		AbandonedNominationCleanupTimeout:  time.Second,
+		ClientLeftTimeout:                  15 * time.Second,
 		// network peers re-enabled on the PEERS2 poll architecture (PEERS2.md) —
 		// the pubsub delivery that caused the 2026-07-15 outage is gone (no
 		// standing connections, no fanout; readers poll a per-network counter).
@@ -4543,6 +4551,9 @@ type ResidentTransport struct {
 	send    *messageQueue
 	receive *messageQueue
 
+	// the client's side closed the connection (resident_client_left.go)
+	clientClosed atomic.Bool
+
 	beforeReliableReceiveWaitForTest func()
 }
 
@@ -5536,6 +5547,11 @@ type Resident struct {
 	stateLock sync.RWMutex
 
 	transports map[*clientTransport]bool
+	// when the client's side closed the connection that ended last, zero once
+	// another is attached or ended otherwise (resident_client_left.go)
+	clientLeftTime time.Time
+	// a coalesced signal that clientLeftTime was set, for the idle watcher
+	clientLeftWake chan struct{}
 	// a coalesced signal that the transports changed, for the observed
 	// addresses listener (resident_observed_addresses.go)
 	observedAddressesKick chan struct{}
@@ -5704,6 +5720,7 @@ func newResidentDuringAdmission(
 		residentContractManager: residentContractManager,
 		residentController:      residentController,
 		transports:              map[*clientTransport]bool{},
+		clientLeftWake:          make(chan struct{}, 1),
 		observedAddressesKick:   make(chan struct{}, 1),
 		forwards:                map[server.Id]*ResidentForward{},
 		controlLimiter:          newLimiter(cancelCtx, exchange.settings.ControlMinTimeout),
@@ -6759,6 +6776,7 @@ func (self *Resident) addTransportWithEdge(
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.transports[transport] = true
+		self.clientLeftTime = time.Time{}
 	}()
 	self.kickObservedAddresses()
 
@@ -6903,6 +6921,13 @@ func (self *Resident) CancelIfIdle() bool {
 	default:
 	}
 
+	// A client that closed its last connection left, whatever is still sent to
+	// it.
+	if self.clientLeftRemaining() <= 0 {
+		self.cancel()
+		return true
+	}
+
 	// An attached local transport or forward is activity, as the at most
 	// ExchangePingTimeout pings of an exchange socket were. Refreshing here
 	// rearms the watcher a full ttl out instead of every wake; a wedged link
@@ -6937,10 +6962,11 @@ func (self *Resident) runIdleWatcher() {
 			}
 			return
 		}
-		timer.Reset(max(0, self.idleRemaining()))
+		timer.Reset(max(0, min(self.idleRemaining(), self.clientLeftRemaining())))
 		select {
 		case <-self.Done():
 			return
+		case <-self.clientLeftWake:
 		case <-timer.C:
 		}
 	}

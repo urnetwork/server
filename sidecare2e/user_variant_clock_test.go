@@ -98,7 +98,8 @@ func (self *userVariantClockWatch) stepped() (time.Duration, bool) {
 	return deletion.Offset()
 }
 
-// Waits until a daemon's check has read the clock once more, as this one has by then, or until a step shows.
+// Waits until a daemon's check has read the clock once more, as this one has by then, or until a step shows. Returns at
+// once while this one is unsure, as it is until its own second reading.
 func (self *userVariantClockWatch) awaitReading(ctx context.Context) {
 	readCtx, cancel := context.WithTimeout(ctx, 2*sidecar.DefaultStorageClockSettings().SampleInterval)
 	defer cancel()

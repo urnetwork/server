@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/connect"
 	proxylib "github.com/urnetwork/proxy"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // Lets the real hijacked handler use a pipe and synctest's virtual clock.
@@ -134,5 +135,63 @@ func testHttpConnectCreationBudget(t *testing.T, coalesced bool) {
 		if stats.ConnectTimeouts != 1 || stats.DialRefusedForbidden != 0 {
 			t.Errorf("setup timeout was classified as admission refusal: %+v", stats)
 		}
+	})
+}
+
+// Many clients give up after 30 seconds. With the settings the hosted proxies
+// run with, a request that finds no way out is answered before that: a CONNECT
+// with a 504, a SOCKS dial with its failure. The answer used to come at 30
+// seconds, so these clients never saw it.
+func TestAProxyWithoutAnExitAnswersBeforeItsClientGivesUp(t *testing.T) {
+	// what a client gives up after, less the way of the answer to it
+	const answerTimeout = 30*time.Second - 3*time.Second
+
+	configureHttpBudgetTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		manager := newHttpConnectTestManager(t)
+		proxyId := server.NewId()
+		seedHttpConnectTestLock(manager, proxyId, true)
+		release := make(chan struct{})
+		releaseBuild := sync.OnceFunc(func() { close(release) })
+		defer releaseBuild()
+		// a device that never comes to an exit
+		manager.proxyDeviceBuilder = func(server.Id) (*ProxyDevice, error) {
+			<-release
+			return nil, errors.New("synthetic construction failure")
+		}
+
+		responseDone, handlerDone := startHttpBudgetTestConnect(t, newHttpConnectTestProxy(manager), proxyId)
+		socks := (&socks5Server{ctx: manager.ctx, settings: DefaultProxySettings(), proxyDeviceManager: manager}).newSocksProxy()
+		socksDone := make(chan error, 1)
+		go func() {
+			_, err := socks.ConnectDialWithRequest(manager.ctx, &proxylib.Request{
+				AuthContext: &proxylib.AuthContext{Payload: map[string]string{"username": model.SignProxyId(proxyId)}},
+				DestAddr:    &proxylib.AddrSpec{FQDN: "target.example", Port: 443},
+			}, "tcp", "target.example:443")
+			socksDone <- err
+		}()
+
+		time.Sleep(answerTimeout)
+		synctest.Wait()
+		select {
+		case code := <-responseDone:
+			if code != http.StatusGatewayTimeout {
+				t.Errorf("the CONNECT is answered %d, want 504", code)
+			}
+		default:
+			t.Errorf("the CONNECT has no answer after %s", answerTimeout)
+		}
+		select {
+		case err := <-socksDone:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("the SOCKS dial ended with %v, want the end of its time", err)
+			}
+		default:
+			t.Errorf("the SOCKS dial has no answer after %s", answerTimeout)
+		}
+
+		releaseBuild()
+		<-handlerDone
+		synctest.Wait()
 	})
 }

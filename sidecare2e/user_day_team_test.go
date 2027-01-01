@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -197,6 +198,7 @@ func TestE2eUserDay2(t *testing.T) {
 		// sequencer and EVS workspace remain up.
 		team.Retire(room.machine)
 		removed := removeUserDayTeamMember(ctx, t, world.World, team, ana, ed, benDirectory)
+		saveUserDayTeamRemovalBase(ctx, t, team, ana, removed)
 		userTeam1DeadNetworkCredential(t, ctx, world.World, ed.Root)
 		const fridayPath, fridayBody = "reports/friday.txt", "Acme's post-removal summary."
 		fridayWrite, err := project.Write(ctx, &sidecar.EvsWriteArgs{Path: fridayPath, Content: strings.NewReader(fridayBody), Size: int64(len(fridayBody))})
@@ -588,6 +590,10 @@ type userDayTeamChange struct {
 func recordUserDayTeamCommit(ctx context.Context, t testing.TB, device *sidecart3.T3Device, record *sidecar.SidecarRecord,
 	log, project sidecar.Id, agent userDayTeamAgent, commit string) userDayTeamChange {
 	t.Helper()
+	// The entry names the position its writer followed the log to, and is judged there once its writer has left.
+	if err := device.Follower().Client().CatchUp(ctx); err != nil {
+		t.Fatalf("%s's device follows the log before it files its commit: %v", agent.name, err)
+	}
 	refs, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindChange, Source: sidecar.RecordSourceObserved, RunId: &agent.runId, AgentId: &agent.agentId,
 		Body: &protocol.ChangeBody{RepoId: project.Bytes(), Commits: []string{commit}, PathCount: 1, EditCount: 1},
@@ -781,6 +787,52 @@ func removeUserDayTeamMember(ctx context.Context, t testing.TB, world *World, te
 	return removed
 }
 
+// Saves the base that Ed's removal owes: the Team's socket key turns once a member is out (§9.4). In the product the
+// device that removes one saves it at once (Sidecar.saveRevocationHead). The harness files the MemberRevoke alone, and
+// a config writer's watch then saves that base at a random moment of the next minute, in any of the steps that follow.
+// From it on, Cleo's device keeps no state from before Wednesday's share.
+func saveUserDayTeamRemovalBase(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device, removed *bridge.AuthPin) {
+	t.Helper()
+	client := ana.Follower().Client()
+	writer := client.ConfirmedWriter()
+	if writer == nil {
+		t.Fatal("Ana's desk has no config writer for the base after Ed's removal")
+	}
+	if _, err := writer.SaveBridgeBlock(ctx); err != nil {
+		t.Fatalf("turn Acme's socket key after Ed's removal at %d: %v", removed.GetVersion(), err)
+	}
+	// it saves none where a writer's watch was first
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatalf("follow the base after Ed's removal: %v", err)
+	}
+	bases := sidecar.AclLog(client.State())
+	index := slices.IndexFunc(bases, func(base sidecar.AclLogEntry) bool { return removed.GetVersion() < base.N })
+	if index < 0 {
+		t.Fatalf("no base turned Acme's socket key after Ed's removal at %d", removed.GetVersion())
+	}
+	if err := team.Sync(ctx, bases[index].N); err != nil {
+		t.Fatalf("sync the base after Ed's removal: %v", err)
+	}
+}
+
+// Verifies an entry of the Team record on Cleo's device, asking what its own record reader asks (RECORD.md 5.5's right
+// step). Her log keeps the states from the base before its newest one on. An entry from before that is judged at the
+// state she holds, where its writer and its ingester must have their rights still, as Dee and Ana do. One whose writer
+// has left since can't be judged there, and counts here as not verified.
+func verifyUserDayTeamEntry(t testing.TB, state *sidecar.ConfigState, logId sidecar.Id, signed []byte, arrival *sidecar.RecordEntryArrival, label string) {
+	t.Helper()
+	verified, err := sidecar.VerifyRecordEntry(sidecar.NewRecordAuthView(state), logId, signed, &sidecar.RecordEntryArrival{
+		StreamSidecarId: arrival.StreamSidecarId, PushPin: arrival.PushPin, UnretainedAtHead: true, RowsPastRetention: true,
+	})
+	if err == nil && verified.RightUnchecked {
+		err = errors.New("its writer's right was not judged")
+	}
+	if err != nil {
+		t.Fatalf("Cleo cannot verify %s, pushed at %d, in her retained window %d–%d: %v",
+			label, arrival.PushPin.GetVersion(), state.RetentionPoint(), state.Pin().GetVersion(), err)
+	}
+}
+
 // Uses the Auditor's account route and her own record replica to read the same week's changes.
 func readUserDayTeamAudit(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam,
 	cleo *WorldTeamMember, device *sidecart3.T3Device, ed *WorldTeamMember, privateVaults []sidecar.Id,
@@ -808,15 +860,13 @@ func readUserDayTeamAudit(ctx context.Context, t testing.TB, world *computeLedge
 	}
 	record, _ := userDayTeamRecord(ctx, t, device)
 	reader, log := record.Reader(), deeChange.ref.LogId
-	// The Auditor must have the specific historical pins to judge the week.
+	// The Auditor verifies the week's signed changes herself, Monday's from before her window among them.
 	// Her own stream read still has to produce the signed headers and bodies.
 	state := device.Follower().VerifiedState()
-	authority := sidecar.NewRecordAuthView(state)
 	for _, change := range []userDayTeamChange{deeChange, edChange} {
-		if _, err := sidecar.VerifyRecordEntry(authority, log, change.signed, change.arrival); err != nil {
-			t.Fatalf("Cleo cannot verify %s's signed change at policy %d and push %d in her retained window %d–%d: %v",
-				change.agent.name, change.policy, change.arrival.PushPin.GetVersion(), state.RetentionPoint(), state.Pin().GetVersion(), err)
-		}
+		t.Logf("Cleo's retained window is %d–%d. %s's change was filed at %d and pushed at %d.",
+			state.RetentionPoint(), state.Pin().GetVersion(), change.agent.name, change.policy, change.arrival.PushPin.GetVersion())
+		verifyUserDayTeamEntry(t, state, log, change.signed, change.arrival, change.agent.name+"'s signed change")
 	}
 	if err := reader.Sync(ctx, log); err != nil {
 		t.Fatalf("sync the Team record as the Auditor: %v", err)

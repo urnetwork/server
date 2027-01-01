@@ -341,18 +341,38 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 			if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id || turn.ended[0].Outcome != sidecar.HarnessParkedRan {
 				t.Fatalf("the write two devices answered ended %+v", turn.ended)
 			}
-			decisions := [][]uint32{}
+			if err := flushCaseRecord(ctx, desk.record); err != nil {
+				t.Fatal(err)
+			}
+			decision, err := desk.record.Approvals().Decision(ctx, parked.ApprovalId)
+			if err != nil {
+				t.Fatalf("read the decision that counts: %v", err)
+			}
+			selected := decision.Decision.GetSelected()
+			// A device reads the answers in the order they reached it, and its own may have come first. So each one holds
+			// them all, and the desk, which asked, says in the vault which one it took.
+			var answers []string
 			for _, record := range []*sidecar.SidecarRecord{desk.record, laptop.record, world.phoneRecord} {
-				decision, err := record.Approvals().Decision(ctx, parked.ApprovalId)
+				decisions, err := record.Approvals().Decisions(ctx, parked.ApprovalId)
 				if err != nil {
-					t.Fatalf("read the decision that counts: %v", err)
+					t.Fatalf("read Sam's answers: %v", err)
 				}
-				decisions = append(decisions, decision.Decision.GetSelected())
+				held := []string{}
+				for _, decision := range decisions {
+					held = append(held, fmt.Sprintf("%x leaves on %v", decision.Signed.GetSignerId(), decision.Decision.GetSelected()))
+				}
+				slices.Sort(held)
+				if answers == nil {
+					answers = held
+				}
+				if !slices.Equal(held, answers) {
+					t.Fatalf("Sam's devices hold different answers: %v and %v", answers, held)
+				}
+				if counted := sam.counted(ctx, record, parked.ApprovalId); !slices.Equal(counted, selected) {
+					t.Fatalf("Sam's devices count different answers: the desk took the one for %v, and a device reads %v", selected, counted)
+				}
 			}
-			if !slices.Equal(decisions[0], decisions[1]) || !slices.Equal(decisions[0], decisions[2]) {
-				t.Fatalf("Sam's devices count different answers: %v", decisions)
-			}
-			return decisions[0]
+			return selected
 		}
 
 		parked, item, terminal, _ := asked("shifts", 1, "First shift", "Second shift", "Third shift")

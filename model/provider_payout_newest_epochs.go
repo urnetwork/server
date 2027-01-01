@@ -76,9 +76,11 @@ type payoutNewestEpoch struct {
 	epoch         int64
 }
 
-// Looks the newest epochs up, on a replica when one is attached.
+// Looks the newest epochs up, on a replica when one is attached. ctx carries
+// the look's own time: its end is counted and returned like any error, and not
+// reported as an unexpected one.
 func lookUpPayoutNewestEpochs(ctx context.Context) ([]payoutNewestEpoch, error) {
-	return server.HandleError2(func() ([]payoutNewestEpoch, error) {
+	return server.HandleRequestError2(ctx, func() ([]payoutNewestEpoch, error) {
 		newestEpochs := []payoutNewestEpoch{}
 		var lookErr error
 		server.ReplicaDb(ctx, func(conn server.PgConn) {

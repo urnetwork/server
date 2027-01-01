@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -376,6 +378,44 @@ func (self *userTool3) requireStates(result *sidecar.CalendarWriteResult, states
 	if !slices.Equal(got, states) {
 		self.t.Fatalf("the agent was told %v of its write, want %v", got, states)
 	}
+}
+
+// The events of an approved write that count as record's device reads them in the vault: what the desk, which asked, filed
+// there of its one use of the approval. Each event it wrote is done, and each that the answer it took left out is declined.
+func (self *userTool3) counted(ctx context.Context, record *sidecar.SidecarRecord, approvalId sidecar.Id) []uint32 {
+	self.t.Helper()
+	if err := record.Reader().Sync(ctx, self.world.vaultId); err != nil {
+		self.t.Fatalf("read the vault: %v", err)
+	}
+	entries, _ := record.Reader().EntriesOfKinds(self.world.vaultId, 0, sidecar.RecordKindApprovalUse)
+	counted, useCount := []uint32{}, 0
+	for _, entry := range entries {
+		use := &protocol.ApprovalUseBody{}
+		if err := proto.Unmarshal(entry.Body, use); err != nil {
+			self.t.Fatalf("read a use of an approval: %v", err)
+		}
+		if !bytes.Equal(use.GetApprovalId(), approvalId.Bytes()) {
+			continue
+		}
+		useCount++
+		answers := &sidecar.CalendarWriteAnswers{}
+		if err := json.Unmarshal(use.GetEffectRef(), answers); err != nil {
+			self.t.Fatalf("the use in state %d says %q of its events: %v", use.GetState(), use.GetEffectRef(), err)
+		}
+		for _, event := range answers.Events {
+			switch event.State {
+			case string(sidecar.CalendarReceiptDone):
+				counted = append(counted, event.Index)
+			case sidecar.CalendarStateDeclined:
+			default:
+				self.t.Fatalf("the use says event %d is %s", event.Index, event.State)
+			}
+		}
+	}
+	if useCount != 1 {
+		self.t.Fatalf("the vault holds %d uses of one approval", useCount)
+	}
+	return counted
 }
 
 // The one call a turn left waiting for Sam: a calendar write's.
