@@ -15,7 +15,8 @@ package controller
 //     validators gave the pool no weight;
 //   - the loss is measured against C_ref, the observed capture of the newest
 //     fully weighted epoch (a deposit landed) among the 8 before e:
-//     part 2 = C_ref - C_e; no loss, no make-up;
+//     part 2 = C_ref - C_e; no loss, no make-up. Both epochs are measured payout
+//     by payout, each by the figures recorded for it (st_makeup_shares.go);
 //   - part 1, the missed deposit, is the usage-priced deposit capped at the
 //     epoch cap, or the cap when it cannot be sized (no source statement);
 //   - the budget is one cap plus one C_ref per missed epoch, which the two parts
@@ -43,15 +44,20 @@ package controller
 // (its last six digits), which makes each epoch's transfer its own operation.
 //
 // The owner keeps (an alert and the make-up kit): a fault the server cannot see
-// (a lapsed approval, a validator release), a change of the capture rules
-// between C_ref's epoch and e (the capture-the-flag pool's first epoch), no
-// fully weighted epoch to measure against, an item over the hard cap, a tail
-// that would leave the 8-epoch window, and epochs before stMakeupFirstEpoch.
-// An item handed to the owner stays the owner's.
+// (a lapsed approval, a validator release), no fully weighted epoch to measure
+// against or one whose payouts don't show its share, an item over the hard cap,
+// a tail that would leave the 8-epoch window, and epochs before
+// stMakeupFirstEpoch.
+// An item handed to the owner stays the owner's, owed what its record says until
+// its epoch leaves the window.
+//
+// A top-up funds the operator's own pool. The capture the flag pool's share of the
+// same epoch is recorded beside it (st_makeup_flag.go).
 //
 // The audit trail is st_demand_event, one kind per step with every input and
 // transaction hash in its data, and the urnetwork_st_makeup_* series, on which
-// warp's SnMakeup* rules alert for every top-up and every item the owner keeps.
+// warp's SnMakeup* rules alert for every top-up, every item the owner keeps and
+// every record of the capture the flag pool's share.
 
 import (
 	"bytes"
@@ -124,21 +130,23 @@ const (
 	StMakeupEventToppedUp    = "makeup_topped_up"
 	StMakeupEventNeedsOwner  = "makeup_needs_owner"
 	StMakeupEventMissed      = "makeup_missed_window"
+	// an epoch's payouts, counted for an item (st_makeup_shares.go)
+	StMakeupEventCounted = "makeup_payouts_counted"
 )
 
 // topUp(uint256,uint256,uint256) of STSettlement2's top-up implementation.
 var stMakeupTopUpSelector = crypto.Keccak256([]byte("topUp(uint256,uint256,uint256)"))[:4]
 
-var stMakeupEventKinds = []string{StMakeupEventStarted, StMakeupEventTransferred, StMakeupEventToppedUp, StMakeupEventNeedsOwner, StMakeupEventMissed}
+var stMakeupEventKinds = []string{StMakeupEventStarted, StMakeupEventTransferred, StMakeupEventToppedUp, StMakeupEventNeedsOwner, StMakeupEventMissed, StMakeupEventCounted, StMakeupEventFlagPoolUnfunded}
 
 var (
 	stMakeupTopUps = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_st_makeup_topups_total",
-		Help: "Automatic make-up top-ups by outcome: topped_up, a top-up that landed (STSettlement2 topUp from the deposit key, after its transfer to vault2's coldkey); needs_owner, an owed item handed to the owner (over budget or outside the make-up policy's rules the server can check); missed_window, a top-up that could not land before its epoch's last hour and pays in the next. Every topped_up and needs_owner is alerted (warp SnMakeupToppedUp, SnMakeupNeedsOwner).",
+		Help: "Automatic make-up top-ups by outcome: topped_up, a top-up that landed (STSettlement2 topUp from the deposit key, after its transfer to vault2's coldkey); needs_owner, an owed item handed to the owner (over budget or outside the make-up policy's rules the server can check); missed_window, a top-up that could not land before its epoch's last hour and pays in the next; flag_pool_unfunded, an epoch whose capture the flag share is recorded, since a top-up funds the operator's own pool. Every topped_up, needs_owner and flag_pool_unfunded is alerted (warp SnMakeupToppedUp, SnMakeupNeedsOwner, SnMakeupFlagPoolUnfunded).",
 	}, []string{"outcome"})
 	stMakeupFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_st_makeup_failures_total",
-		Help: "Automatic make-up runs that stopped on an error, by step (facts, fund, transfer, topup, journal); each is logged at Error and the next run resumes from the durable transactions.",
+		Help: "Automatic make-up runs that stopped on an error, by step (facts, fund, transfer, topup, journal), and items that wait for a read of their epochs' shares while the run goes on for the others (shares); each is logged at Error and the next run resumes from the durable transactions.",
 	}, []string{"step"})
 	stMakeupOwedRao = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "urnetwork_st_makeup_owed_rao",
@@ -154,10 +162,10 @@ func init() {
 	prometheus.MustRegister(stMakeupTopUps, stMakeupFailures, stMakeupOwedRao, stMakeupSample)
 	// every outcome and step from zero, so the first of each in a process is an
 	// increase the alerts see
-	for _, outcome := range []string{"topped_up", "needs_owner", "missed_window"} {
+	for _, outcome := range []string{"topped_up", "needs_owner", "missed_window", "flag_pool_unfunded"} {
 		stMakeupTopUps.WithLabelValues(outcome)
 	}
-	for _, step := range []string{"facts", "fund", "transfer", "topup", "journal"} {
+	for _, step := range []string{"facts", "shares", "fund", "transfer", "topup", "journal"} {
 		stMakeupFailures.WithLabelValues(step)
 	}
 }
@@ -179,6 +187,10 @@ type stMakeupEpochFacts struct {
 	RequiredRao *big.Int
 	// the coordinator's epoch deposit cap for it
 	CapRao *big.Int
+	// the pool's share under its terms; nil while they can't be read
+	Shares *stMakeupShares
+	// the flag pool's own observed capture; nil while its close is not mirrored
+	FlagObservedRao *big.Int
 }
 
 // What the plan reads.
@@ -188,11 +200,14 @@ type stMakeupFacts struct {
 	Epochs  map[uint64]*stMakeupEpochFacts
 	// alpha topped up so far for each missed epoch
 	PaidRao map[uint64]*big.Int
-	// missed epochs already handed to the owner
-	OwnerEpochs map[uint64]bool
-	// the first epoch of the capture rules in force (the capture-the-flag
-	// pool's first epoch); 0 when none applies
-	RulesEpoch uint64
+	// missed epochs already handed to the owner, and what the record of each says
+	// is owed; none for an epoch handed over without an amount
+	OwnerEpochs  map[uint64]bool
+	OwnerOwedRao map[uint64]*big.Int
+	// the counted payouts of the epochs whose items needed them
+	Payouts map[uint64]*stMakeupPayouts
+	// the capture-the-flag pool's first epoch; 0 while it is not registered
+	FlagPoolEpoch uint64
 	// the epoch cap in force for the running epoch: one top-up's limit
 	CapNowRao *big.Int
 }
@@ -211,6 +226,16 @@ type stMakeupItem struct {
 	RefObservedRao *big.Int
 	ObservedRao    *big.Int
 	CapRao         *big.Int
+
+	// From stMakeupSharesFirstEpoch on: RefObservedRao at Epoch's share, and the
+	// payouts it was measured by
+	ComparableRao *big.Int
+	RefPayouts    *stMakeupPayouts
+	Payouts       *stMakeupPayouts
+	// the epochs whose payouts have to be counted first
+	Uncounted []uint64
+	// the item waits, or went to the owner, because terms or payouts are unread
+	Unread bool
 }
 
 // RemainingRao is what is still owed of an automatic item.
@@ -232,6 +257,11 @@ type stMakeupPlan struct {
 	// the item this epoch's top-up pays toward, and how much; nil for none
 	Pay       *stMakeupItem
 	AmountRao *big.Int
+}
+
+// withJournal adds what the journal knows by the running epoch current.
+func (self *stMakeupFacts) withJournal(current uint64, journal *stMakeupJournal) {
+	self.Current, self.PaidRao, self.OwnerEpochs, self.OwnerOwedRao, self.Payouts = current, journal.paid, journal.owner, journal.ownerOwed, journal.payouts
 }
 
 func stMakeupZero(value *big.Int) *big.Int {
@@ -269,6 +299,18 @@ func stMakeupPlanFrom(facts *stMakeupFacts) *stMakeupPlan {
 	return plan
 }
 
+// reference is the newest fully weighted epoch before e, nil for none among the
+// stMakeupLookbackEpochs before it.
+func (self *stMakeupFacts) reference(e uint64) *stMakeupEpochFacts {
+	for back := uint64(1); back <= stMakeupLookbackEpochs && back <= e; back++ {
+		g := self.Epochs[e-back]
+		if g != nil && g.Closed && g.DepositedRao != nil && g.DepositedRao.Sign() > 0 && g.ObservedRao != nil && g.ObservedRao.Sign() > 0 {
+			return g
+		}
+	}
+	return nil
+}
+
 // stMakeupJudge gives epoch e's verdict.
 func stMakeupJudge(facts *stMakeupFacts, e uint64) *stMakeupItem {
 	item := &stMakeupItem{Epoch: e, PaidRao: new(big.Int).Set(stMakeupZero(facts.PaidRao[e]))}
@@ -277,6 +319,11 @@ func stMakeupJudge(facts *stMakeupFacts, e uint64) *stMakeupItem {
 	verdict := func(verdict string, format string, args ...any) *stMakeupItem {
 		item.Verdict, item.Reason = verdict, fmt.Sprintf(format, args...)
 		return item
+	}
+	if facts.OwnerEpochs[e] {
+		// judged once, whatever this run can or can't read
+		item.OwedRao = facts.OwnerOwedRao[e]
+		return verdict(stMakeupOwner, "epoch %d was handed to the owner earlier", e)
 	}
 	f := facts.Epochs[e]
 	if f == nil || !f.Closed || f.ObservedRao == nil || f.DepositedRao == nil || f.CapRao == nil {
@@ -298,39 +345,31 @@ func stMakeupJudge(facts *stMakeupFacts, e uint64) *stMakeupItem {
 	if f.ZeroPrice {
 		return verdict(stMakeupNone, "epoch %d was zero-priced: no deposit was owed", e)
 	}
-	var ref *stMakeupEpochFacts
-	for back := uint64(1); back <= stMakeupLookbackEpochs && back <= e; back++ {
-		g := facts.Epochs[e-back]
-		if g != nil && g.Closed && g.DepositedRao != nil && g.DepositedRao.Sign() > 0 && g.ObservedRao != nil && g.ObservedRao.Sign() > 0 {
-			ref = g
-			break
-		}
-	}
+	ref := facts.reference(e)
 	if ref == nil {
 		return verdict(stMakeupOwner, "no fully weighted epoch among the %d before epoch %d to measure its loss against", stMakeupLookbackEpochs, e)
 	}
 	item.RefEpoch, item.RefObservedRao = ref.Epoch, ref.ObservedRao
-	if facts.RulesEpoch != 0 && ref.Epoch < facts.RulesEpoch && facts.RulesEpoch <= e {
-		return verdict(stMakeupOwner, "the capture rules changed at epoch %d, between the reference epoch %d and epoch %d", facts.RulesEpoch, ref.Epoch, e)
+	full, sharesVerdict, reason := facts.judgeShares(item, f, ref, lastChance)
+	if sharesVerdict != "" {
+		return verdict(sharesVerdict, "%s", reason)
 	}
-	item.Part2Rao = new(big.Int).Sub(ref.ObservedRao, f.ObservedRao)
+	item.Part2Rao = new(big.Int).Sub(full, f.ObservedRao)
 	if item.Part2Rao.Sign() <= 0 {
 		item.Part2Rao.SetInt64(0)
-		return verdict(stMakeupNone, "epoch %d captured %s rao, no less than epoch %d's %s: the pool kept its share", e, f.ObservedRao, ref.Epoch, ref.ObservedRao)
+		return verdict(stMakeupNone, "epoch %d captured %s rao, no less than epoch %d's %s: the pool kept its share", e, f.ObservedRao, ref.Epoch, full)
 	}
 	item.Part1Rao = new(big.Int).Set(f.CapRao)
 	if f.RequiredRao != nil && f.RequiredRao.Sign() >= 0 && f.RequiredRao.Cmp(f.CapRao) < 0 {
 		item.Part1Rao.Set(f.RequiredRao)
 	}
 	item.OwedRao = new(big.Int).Add(item.Part1Rao, item.Part2Rao)
-	item.BudgetRao = new(big.Int).Add(f.CapRao, ref.ObservedRao)
+	item.BudgetRao = new(big.Int).Add(f.CapRao, full)
 	switch {
 	case item.OwedRao.Cmp(item.BudgetRao) > 0:
 		return verdict(stMakeupOwner, "%s rao owed is over the budget of one cap and one C_ref, %s rao", item.OwedRao, item.BudgetRao)
 	case item.OwedRao.Cmp(big.NewInt(stMakeupHardCapRao)) > 0:
 		return verdict(stMakeupOwner, "%s rao owed is over the %d alpha automatic limit", item.OwedRao, stMakeupHardCapRao/1_000_000_000)
-	case facts.OwnerEpochs[e]:
-		return verdict(stMakeupOwner, "epoch %d was handed to the owner earlier", e)
 	case item.RemainingRao().Cmp(big.NewInt(stMakeupDustRao)) <= 0:
 		return verdict(stMakeupPaid, "epoch %d's %s rao is paid", e, item.OwedRao)
 	case lastChance:
@@ -431,6 +470,8 @@ type stMakeupRun struct {
 	now func() time.Time
 	// the plan's facts for the running epoch
 	facts func(ctx context.Context, current uint64) (*stMakeupFacts, error)
+	// an epoch's payouts, counted at the archive against its shares
+	payouts func(ctx context.Context, epoch uint64, shares *stMakeupShares) (*stMakeupPayouts, error)
 	// the make-up's journal
 	events func(ctx context.Context, fromEpoch uint64) ([]*model.StDemandEvent, error)
 	record func(ctx context.Context, epoch uint64, kind string, data map[string]any) error
@@ -487,20 +528,28 @@ func stMakeupEventRao(data map[string]any, key string) (*big.Int, bool) {
 type stMakeupJournal struct {
 	paid        map[uint64]*big.Int
 	owner       map[uint64]bool
+	ownerOwed   map[uint64]*big.Int
 	started     map[uint64]*stMakeupStarted
 	transferred map[uint64]bool
 	toppedUp    map[uint64]bool
 	missed      map[uint64]bool
+	payouts     map[uint64]*stMakeupPayouts
+	// the epochs whose flag pool share is recorded
+	flagPool map[uint64]bool
 }
 
 func stMakeupReadJournal(events []*model.StDemandEvent) (*stMakeupJournal, error) {
-	journal := &stMakeupJournal{paid: map[uint64]*big.Int{}, owner: map[uint64]bool{}, started: map[uint64]*stMakeupStarted{}, transferred: map[uint64]bool{}, toppedUp: map[uint64]bool{}, missed: map[uint64]bool{}}
+	journal := &stMakeupJournal{paid: map[uint64]*big.Int{}, owner: map[uint64]bool{}, ownerOwed: map[uint64]*big.Int{}, started: map[uint64]*stMakeupStarted{}, transferred: map[uint64]bool{}, toppedUp: map[uint64]bool{}, missed: map[uint64]bool{}, payouts: map[uint64]*stMakeupPayouts{}, flagPool: map[uint64]bool{}}
 	for _, event := range events {
 		missed, missedOk := stMakeupEventUint(event.Data, "missed_epoch")
 		switch event.Kind {
 		case StMakeupEventNeedsOwner:
 			if missedOk {
 				journal.owner[missed] = true
+				// none in the record of an epoch that could not be measured
+				if owed, ok := stMakeupEventRao(event.Data, "owed_rao"); ok {
+					journal.ownerOwed[missed] = owed
+				}
 			}
 		case StMakeupEventStarted:
 			amount, amountOk := stMakeupEventRao(event.Data, "amount_rao")
@@ -526,6 +575,14 @@ func stMakeupReadJournal(events []*model.StDemandEvent) (*stMakeupJournal, error
 			}
 		case StMakeupEventMissed:
 			journal.missed[event.Epoch] = true
+		case StMakeupEventCounted:
+			count, ok := stMakeupPayoutsFromData(event.Data)
+			if !ok {
+				return nil, fmt.Errorf("st makeup: a payout count of epoch %d's item does not parse", event.Epoch)
+			}
+			journal.payouts[count.Epoch] = count
+		case StMakeupEventFlagPoolUnfunded:
+			journal.flagPool[event.Epoch] = true
 		}
 	}
 	return journal, nil
@@ -539,12 +596,17 @@ func stMakeupRao(value *big.Int) string {
 }
 
 func stMakeupItemData(item *stMakeupItem) map[string]any {
-	return map[string]any{
+	data := map[string]any{
 		"missed_epoch": fmt.Sprint(item.Epoch), "verdict": item.Verdict, "reason": item.Reason,
 		"part1_rao": stMakeupRao(item.Part1Rao), "part2_rao": stMakeupRao(item.Part2Rao), "owed_rao": stMakeupRao(item.OwedRao),
 		"paid_rao": stMakeupRao(item.PaidRao), "budget_rao": stMakeupRao(item.BudgetRao), "ref_epoch": fmt.Sprint(item.RefEpoch),
 		"ref_observed_rao": stMakeupRao(item.RefObservedRao), "observed_rao": stMakeupRao(item.ObservedRao), "cap_rao": stMakeupRao(item.CapRao),
 	}
+	if item.RefPayouts != nil && item.Payouts != nil {
+		// measured payout by payout
+		data["comparable_rao"], data["ref_payouts"], data["payouts"] = stMakeupRao(item.ComparableRao), item.RefPayouts.data(item.Epoch), item.Payouts.data(item.Epoch)
+	}
+	return data
 }
 
 // run reads the facts, plans, hands new owner items to the owner, and takes
@@ -571,8 +633,17 @@ func (self *stMakeupRun) run(ctx context.Context) error {
 		stMakeupFailures.WithLabelValues("facts").Inc()
 		return fmt.Errorf("st makeup: facts: %w", err)
 	}
-	facts.Current, facts.PaidRao, facts.OwnerEpochs = current, journal.paid, journal.owner
+	facts.withJournal(current, journal)
 	plan := stMakeupPlanFrom(facts)
+	if self.countPayouts(ctx, facts, plan) {
+		plan = stMakeupPlanFrom(facts)
+	}
+	for _, item := range plan.Items {
+		if item.Unread {
+			stMakeupFailures.WithLabelValues("shares").Inc()
+			glog.Errorf("[st]makeup epoch %d: %s\n", item.Epoch, item.Reason)
+		}
+	}
 
 	owed := map[string]*big.Int{stMakeupAutomatic: big.NewInt(0), stMakeupOwner: big.NewInt(0)}
 	for _, item := range plan.Items {
@@ -603,6 +674,7 @@ func (self *stMakeupRun) run(ctx context.Context) error {
 		stMakeupOwedRao.WithLabelValues(verdict).Set(value)
 	}
 	stMakeupSample.Set(float64(self.now().UnixMilli()) / 1000)
+	self.recordFlagPool(ctx, facts, plan, journal)
 
 	target, live, err := self.target(ctx)
 	if err != nil {
@@ -774,6 +846,7 @@ func (self *CoreStClient) makeupRun(state *StEpochState) (*stMakeupRun, error) {
 		facts: func(ctx context.Context, current uint64) (*stMakeupFacts, error) {
 			return self.makeupFacts(ctx, state, current)
 		},
+		payouts: self.makeupPayouts,
 		events: func(ctx context.Context, fromEpoch uint64) (events []*model.StDemandEvent, err error) {
 			defer stMakeupRecover("journal read", &err)
 			return model.GetStDemandEventsOfKinds(ctx, deploymentKey, stMakeupEventKinds, fromEpoch), nil
@@ -922,8 +995,8 @@ func (self *stDemandTransfer) sendMakeupTopUp(ctx context.Context, epoch uint64,
 }
 
 // makeupFacts reads the plan's facts: each epoch's funding snapshot, deposit,
-// price, sizing and cap from 8 epochs before the first judged one, the capture
-// rules' first epoch and the running epoch's cap.
+// price, sizing, cap and share from 8 epochs before the first judged one, the
+// capture-the-flag pool's first epoch and the running epoch's cap.
 func (self *CoreStClient) makeupFacts(ctx context.Context, state *StEpochState, current uint64) (facts *stMakeupFacts, err error) {
 	defer stMakeupRecover("facts", &err)
 	cfg := self.cfg
@@ -950,7 +1023,7 @@ func (self *CoreStClient) makeupFacts(ctx context.Context, state *StEpochState, 
 	if firstEpoch, registered, err := stCtfPool(ctx, cfg, self); err != nil {
 		return nil, fmt.Errorf("the capture-the-flag pool: %w", err)
 	} else if registered {
-		facts.RulesEpoch = firstEpoch
+		facts.FlagPoolEpoch = firstEpoch
 	}
 	for epoch := from; epoch < current; epoch++ {
 		f := &stMakeupEpochFacts{Epoch: epoch}
@@ -960,6 +1033,14 @@ func (self *CoreStClient) makeupFacts(ctx context.Context, state *StEpochState, 
 			continue
 		}
 		f.Closed, f.ObservedRao = true, funding.Observed.ToBig()
+		if f.Shares, err = self.makeupShares(ctx, epoch, facts.FlagPoolEpoch); err != nil {
+			// only an item that needs them waits (judgeShares)
+			glog.Infof("[st]makeup the pool's share in epoch %d is unread: %s\n", epoch, stDemandScrubbed(err))
+			f.Shares = nil
+		}
+		if facts.FlagPoolEpoch != 0 && facts.FlagPoolEpoch <= epoch {
+			f.FlagObservedRao = stMakeupFlagObserved(ctx, cfg, epoch)
+		}
 		if f.DepositedRao, err = self.EpochDeposit(ctx, epoch, cfg.NoId); err != nil {
 			f.DepositedRao = nil
 			continue

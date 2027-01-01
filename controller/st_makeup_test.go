@@ -26,12 +26,12 @@ func stMakeupTestAlpha(alpha int64) *big.Int {
 
 // A weighted epoch: its deposit landed and it captured observed alpha.
 func stMakeupTestWeighted(epoch uint64, observed int64) *stMakeupEpochFacts {
-	return &stMakeupEpochFacts{Epoch: epoch, Closed: true, ObservedRao: stMakeupTestAlpha(observed), DepositedRao: stMakeupTestAlpha(3_000), PriceKnown: true, CapRao: stMakeupTestAlpha(3_000)}
+	return &stMakeupEpochFacts{Epoch: epoch, Closed: true, ObservedRao: stMakeupTestAlpha(observed), DepositedRao: stMakeupTestAlpha(3_000), PriceKnown: true, CapRao: stMakeupTestAlpha(3_000), Shares: stMakeupTestShares(nil, false)}
 }
 
 // A fault epoch: priced, no deposit landed, and it captured observed alpha.
 func stMakeupTestFault(epoch uint64, observed int64) *stMakeupEpochFacts {
-	return &stMakeupEpochFacts{Epoch: epoch, Closed: true, ObservedRao: stMakeupTestAlpha(observed), DepositedRao: big.NewInt(0), PriceKnown: true, RequiredRao: stMakeupTestAlpha(3_000), CapRao: stMakeupTestAlpha(3_000)}
+	return &stMakeupEpochFacts{Epoch: epoch, Closed: true, ObservedRao: stMakeupTestAlpha(observed), DepositedRao: big.NewInt(0), PriceKnown: true, RequiredRao: stMakeupTestAlpha(3_000), CapRao: stMakeupTestAlpha(3_000), Shares: stMakeupTestShares(nil, false)}
 }
 
 // A zero-priced epoch: no deposit was owed, so none landed, and it is no
@@ -52,7 +52,34 @@ func stMakeupTestFacts(current uint64, faults map[uint64]*stMakeupEpochFacts) *s
 	for epoch, f := range faults {
 		facts.Epochs[epoch] = f
 	}
+	facts.Payouts = stMakeupTestPayoutsOf(facts.Epochs)
 	return facts
+}
+
+// stMakeupTestPayoutsOf is a count of 100 payouts for every epoch: beside fleets
+// where a deposit landed, and fleets only where none did.
+func stMakeupTestPayoutsOf(epochs map[uint64]*stMakeupEpochFacts) map[uint64]*stMakeupPayouts {
+	counts := map[uint64]*stMakeupPayouts{}
+	for epoch, f := range epochs {
+		count := stMakeupPayouts{PoolFleets: 100}
+		if f.DepositedRao == nil || f.DepositedRao.Sign() == 0 {
+			count = stMakeupPayouts{FleetsOnly: 100}
+		}
+		if f.Shares != nil {
+			counts[epoch] = stMakeupTestCount(epoch, f.Shares, count)
+		}
+	}
+	return counts
+}
+
+// stMakeupTestCount is a count under an epoch's shares. Where it names no recorded
+// figure, stMakeupTestRecordedA is every payout's.
+func stMakeupTestCount(epoch uint64, shares *stMakeupShares, count stMakeupPayouts) *stMakeupPayouts {
+	count.Epoch, count.Shares = epoch, shares.String()
+	if count.PoolFleetsPpm+count.PoolOnlyPpm+count.FleetsOnlyPpm+count.NeitherPpm == 0 {
+		count.PoolFleetsPpm, count.PoolOnlyPpm, count.FleetsOnlyPpm, count.NeitherPpm = count.PoolFleets*stMakeupTestRecordedA, count.PoolOnly*stMakeupTestRecordedA, count.FleetsOnly*stMakeupTestRecordedA, count.Neither*stMakeupTestRecordedA
+	}
+	return &count
 }
 
 func stMakeupTestItem(t testing.TB, plan *stMakeupPlan, epoch uint64) *stMakeupItem {
@@ -137,8 +164,7 @@ func TestStMakeupPlanJudgesEachEpoch(t *testing.T) {
 				facts.Epochs[epoch] = stMakeupTestZeroPriced(epoch)
 			}
 		}, verdict: stMakeupOwner, reason: "no fully weighted epoch"},
-		{name: "the capture rules changed in between", fault: stMakeupTestFault(15, 750), mutate: func(facts *stMakeupFacts) { facts.RulesEpoch = 15 }, verdict: stMakeupOwner, reason: "capture rules changed"},
-		{name: "the capture rules changed before the reference", fault: stMakeupTestFault(15, 750), mutate: func(facts *stMakeupFacts) { facts.RulesEpoch = 14 }, verdict: stMakeupAutomatic, part1: 3_000},
+		{name: "the flag pool is registered in between, without an entry", fault: stMakeupTestFault(15, 750), mutate: func(facts *stMakeupFacts) { facts.FlagPoolEpoch = 15 }, verdict: stMakeupAutomatic, part1: 3_000},
 		{name: "over the 10,000 alpha limit", fault: func() *stMakeupEpochFacts {
 			f := stMakeupTestFault(15, 0)
 			f.CapRao, f.RequiredRao = stMakeupTestAlpha(9_000), stMakeupTestAlpha(9_000)
@@ -219,15 +245,18 @@ func TestStMakeupTransferAmount(t *testing.T) {
 // top-up target, vault2 stake and finalized operations the test sets, and the
 // sends recorded.
 type stMakeupTestRun struct {
-	run        *stMakeupRun
-	facts      *stMakeupFacts
-	journal    []*model.StDemandEvent
-	live       bool
-	target     uint64
-	concluded  bool
-	stranded   *big.Int
-	finalized  map[string]string
-	fundErr    error
+	run       *stMakeupRun
+	facts     *stMakeupFacts
+	journal   []*model.StDemandEvent
+	live      bool
+	target    uint64
+	concluded bool
+	stranded  *big.Int
+	finalized map[string]string
+	fundErr   error
+	// the counts of the epochs' payouts, and the epochs counted
+	payouts    map[uint64]*stMakeupPayouts
+	counted    []uint64
 	steps      []string
 	now        time.Time
 	end        time.Time
@@ -245,6 +274,7 @@ func newStMakeupTestRun(t testing.TB, current uint64) *stMakeupTestRun {
 		finalized: map[string]string{},
 		now:       time.Date(2027, 1, 20, 0, 0, 0, 0, time.UTC),
 	}
+	fake.payouts = fake.facts.Payouts
 	fake.end = fake.now.Add(5 * 24 * time.Hour)
 	fake.run = &stMakeupRun{
 		cfg: cfg,
@@ -252,6 +282,14 @@ func newStMakeupTestRun(t testing.TB, current uint64) *stMakeupTestRun {
 		facts: func(ctx context.Context, current uint64) (*stMakeupFacts, error) {
 			copied := *fake.facts
 			return &copied, nil
+		},
+		payouts: func(ctx context.Context, epoch uint64, shares *stMakeupShares) (*stMakeupPayouts, error) {
+			fake.counted = append(fake.counted, epoch)
+			count := fake.payouts[epoch]
+			if count == nil {
+				return nil, errors.New("the archive does not answer")
+			}
+			return stMakeupTestCount(epoch, shares, *count), nil
 		},
 		events: func(ctx context.Context, fromEpoch uint64) ([]*model.StDemandEvent, error) {
 			return slices.Clone(fake.journal), nil
@@ -261,7 +299,9 @@ func newStMakeupTestRun(t testing.TB, current uint64) *stMakeupTestRun {
 				return fake.recordFail
 			}
 			fake.journal = append(fake.journal, &model.StDemandEvent{EventTime: fake.now, Epoch: epoch, Kind: kind, Data: data})
-			fake.steps = append(fake.steps, fmt.Sprintf("record %s %d", kind, epoch))
+			if kind != StMakeupEventCounted {
+				fake.steps = append(fake.steps, fmt.Sprintf("record %s %d", kind, epoch))
+			}
 			return nil
 		},
 		running: func(ctx context.Context) (uint64, time.Time, error) { return current, fake.end, nil },
@@ -296,10 +336,13 @@ func newStMakeupTestRun(t testing.TB, current uint64) *stMakeupTestRun {
 	return fake
 }
 
+// The journal's records but the counts of payouts, which counted holds.
 func (self *stMakeupTestRun) kinds() []string {
 	kinds := []string{}
 	for _, event := range self.journal {
-		kinds = append(kinds, fmt.Sprintf("%s %d", event.Kind, event.Epoch))
+		if event.Kind != StMakeupEventCounted {
+			kinds = append(kinds, fmt.Sprintf("%s %d", event.Kind, event.Epoch))
+		}
 	}
 	return kinds
 }
@@ -325,7 +368,7 @@ func TestStMakeupRunTopsUpOnceAnEpoch(t *testing.T) {
 	if !slices.Equal(fake.steps, want) {
 		t.Fatalf("steps\n  %q\nwant\n  %q", fake.steps, want)
 	}
-	started := fake.journal[0].Data
+	started := fake.newest(StMakeupEventStarted)
 	for key, value := range map[string]string{"missed_epoch": "15", "target_epoch": "17", "amount_rao": "3000000000000", "transfer_rao": "3000000000017", "minimum_rao": "3000000000017",
 		"part1_rao": "3000000000000", "part2_rao": "718000000000", "owed_rao": "3718000000000", "budget_rao": "4468000000000", "ref_epoch": "14", "stranded_rao": "0"} {
 		if fmt.Sprint(started[key]) != value {
@@ -379,9 +422,10 @@ func TestStMakeupRunResumesFromTheDurableSteps(t *testing.T) {
 	if !slices.Equal(fake.steps, []string{"record makeup_transferred 17", "topup 17 3000000000017", "record makeup_topped_up 17"}) {
 		t.Fatalf("%q", fake.steps)
 	}
-	// a topUp that finalized before its record
+	// a topUp that finalized before its record: the journal ends with its start
 	again := newStMakeupTestRun(t, 17)
-	again.journal = fake.journal[:1]
+	started := slices.IndexFunc(fake.journal, func(event *model.StDemandEvent) bool { return event.Kind == StMakeupEventStarted })
+	again.journal = fake.journal[:started+1]
 	again.finalized[stMakeupTopUpOperation(again.run.topUpCalldata(17, big.NewInt(3_000_000_000_017)))] = "0xtopped"
 	if err := again.run.run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -451,7 +495,9 @@ func TestStMakeupRunGates(t *testing.T) {
 // gauged, and never paid.
 func TestStMakeupRunHandsOwnerItemsOver(t *testing.T) {
 	fake := newStMakeupTestRun(t, 17)
-	fake.facts.RulesEpoch = 15
+	f := stMakeupTestFault(15, 0)
+	f.CapRao, f.RequiredRao = stMakeupTestAlpha(9_000), stMakeupTestAlpha(9_000)
+	fake.facts.Epochs[15] = f
 	needsOwner := testutil.ToFloat64(stMakeupTopUps.WithLabelValues("needs_owner"))
 	for range 2 {
 		if err := fake.run.run(context.Background()); err != nil {
@@ -461,23 +507,22 @@ func TestStMakeupRunHandsOwnerItemsOver(t *testing.T) {
 	if !slices.Equal(fake.steps, []string{"record makeup_needs_owner 15"}) {
 		t.Fatalf("%q", fake.steps)
 	}
-	data := fake.journal[0].Data
-	if data["verdict"] != stMakeupOwner || !strings.Contains(fmt.Sprint(data["reason"]), "capture rules changed") || data["missed_epoch"] != "15" || data["ref_epoch"] != "14" {
+	// the counts of the payouts it is measured by come before it
+	data := fake.journal[slices.IndexFunc(fake.journal, func(event *model.StDemandEvent) bool { return event.Kind == StMakeupEventNeedsOwner })].Data
+	if data["verdict"] != stMakeupOwner || !strings.Contains(fmt.Sprint(data["reason"]), "automatic limit") || data["missed_epoch"] != "15" || data["ref_epoch"] != "14" {
 		t.Fatalf("%v", data)
 	}
 	if got := testutil.ToFloat64(stMakeupTopUps.WithLabelValues("needs_owner")) - needsOwner; got != 1 {
 		t.Fatalf("counted %v", got)
 	}
 	// once the owner has it, it stays the owner's even when the facts allow paying
-	fake.facts.RulesEpoch = 0
+	fake.facts.Epochs[15] = stMakeupTestFault(15, 750)
 	fake.steps = nil
 	if err := fake.run.run(context.Background()); err != nil || len(fake.steps) != 0 {
 		t.Fatalf("%v %q", err, fake.steps)
 	}
 	// an over-limit item is gauged as the owner's
 	over := newStMakeupTestRun(t, 17)
-	f := stMakeupTestFault(15, 0)
-	f.CapRao, f.RequiredRao = stMakeupTestAlpha(9_000), stMakeupTestAlpha(9_000)
 	over.facts.Epochs[15] = f
 	if err := over.run.run(context.Background()); err != nil {
 		t.Fatal(err)

@@ -155,8 +155,12 @@ func (self *testChain) answer(method string, args []any) (any, error) {
 }
 
 func (self *testChain) BatchCallContext(ctx context.Context, batch []rpc.BatchElem) error {
+	return answerBatch(batch, self.answer)
+}
+
+func answerBatch(batch []rpc.BatchElem, answer func(method string, args []any) (any, error)) error {
 	for i := range batch {
-		value, err := self.answer(batch[i].Method, batch[i].Args)
+		value, err := answer(batch[i].Method, batch[i].Args)
 		if err != nil {
 			batch[i].Error = err
 			continue

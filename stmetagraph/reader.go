@@ -401,14 +401,23 @@ func (self *runtime) read(name string, value any, args ...[]byte) (*storageRead,
 // Executes every read at one block and decodes each value with every byte
 // consumed; an absent value takes the runtime-declared default.
 func (self *session) readStorage(ctx context.Context, runtime *runtime, block common.Hash, reads ...*storageRead) error {
+	if err := self.call(ctx, true, storageCalls(block, reads)...); err != nil {
+		return err
+	}
+	return decodeStorage(runtime, reads)
+}
+
+func storageCalls(block common.Hash, reads []*storageRead) []*call {
 	calls := make([]*call, len(reads))
 	for i, read := range reads {
 		read.call = call{method: "state_getStorage", args: []any{read.key, block.Hex()}}
 		calls[i] = &read.call
 	}
-	if err := self.call(ctx, true, calls...); err != nil {
-		return err
-	}
+	return calls
+}
+
+// decodeStorage decodes the answered calls of reads into their values.
+func decodeStorage(runtime *runtime, reads []*storageRead) error {
 	for _, read := range reads {
 		var encoded *string
 		if err := json.Unmarshal(read.call.result, &encoded); err != nil {

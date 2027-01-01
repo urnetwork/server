@@ -649,8 +649,8 @@ func stMakeupChainCheck(t testing.TB, ctx context.Context, client *CoreStClient,
 	if err != nil {
 		t.Fatalf("makeupFacts(%d): %v", stMakeupChainCurrent, err)
 	}
-	if facts.Current != stMakeupChainCurrent || facts.RulesEpoch != 0 || facts.CapNowRao == nil || facts.CapNowRao.Cmp(new(big.Int).SetUint64(known.caps[stMakeupChainCurrent])) != 0 {
-		t.Fatalf("facts of epoch %d: current %d, rules epoch %d, cap %v", stMakeupChainCurrent, facts.Current, facts.RulesEpoch, facts.CapNowRao)
+	if facts.Current != stMakeupChainCurrent || facts.FlagPoolEpoch != 0 || facts.CapNowRao == nil || facts.CapNowRao.Cmp(new(big.Int).SetUint64(known.caps[stMakeupChainCurrent])) != 0 {
+		t.Fatalf("facts of epoch %d: current %d, flag pool epoch %d, cap %v", stMakeupChainCurrent, facts.Current, facts.FlagPoolEpoch, facts.CapNowRao)
 	}
 	// from 8 epochs before the first judged one, to the one before the running epoch
 	if len(facts.Epochs) != int(stMakeupChainCurrent-known.firstEpoch) {
