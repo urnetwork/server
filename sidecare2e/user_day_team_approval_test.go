@@ -180,7 +180,6 @@ func readUserDayTeamApproval(ctx context.Context, t testing.TB, reader *sidecar.
 	if _, err := reader.FetchBodies(ctx, logId, matches); err != nil {
 		t.Fatalf("read the Wednesday approval history in Cleo's Team stream: %v", err)
 	}
-	authority := sidecar.NewRecordAuthView(state)
 	entries := map[sidecar.RecordKind]*sidecar.RecordReadEntry{}
 	for _, entry := range reader.Entries(logId) {
 		if !matches(entry) {
@@ -205,9 +204,7 @@ func readUserDayTeamApproval(ctx context.Context, t testing.TB, reader *sidecar.
 		}
 		entryCopy := entry.Copies[0]
 		arrival := &sidecar.RecordEntryArrival{StreamSidecarId: entryCopy.StreamSidecarId, PushPin: entryCopy.AuthPin}
-		if _, err := sidecar.VerifyRecordEntry(authority, logId, entry.SignedBytes, arrival); err != nil {
-			t.Fatalf("verify the Wednesday %s from its historical Team push: %v", kind, err)
-		}
+		verifyUserDayTeamEntry(t, state, logId, entry.SignedBytes, arrival, "the Wednesday "+kind.String())
 		entries[kind] = entry
 	}
 	requestEntry := entries[sidecar.RecordKindApproval]
@@ -224,11 +221,19 @@ func readUserDayTeamApproval(ctx context.Context, t testing.TB, reader *sidecar.
 	if err != nil {
 		t.Fatal(err)
 	}
-	atDecision, err := state.StateAt(readDecision.Decision.GetAuthPin())
-	if err != nil {
-		t.Fatalf("follow the decision's signed configuration on Cleo's device: %v", err)
+	var signerKey []byte
+	decisionPin := readDecision.Decision.GetAuthPin()
+	atDecision, err := state.StateAt(decisionPin)
+	if err == nil {
+		signerKey = atDecision.IdentityKey(signerId)
+	} else if errors.Is(err, sidecar.ErrConfigPinNotRetained) {
+		// Before Cleo's window the signer's row gives its key, and refuses one not admitted at the pin or revoked by it.
+		signerKey, err = sidecar.EvsUnjudgedSignerKey(state, signerId, decisionPin)
 	}
-	if err := readDecision.Verify(bridge.SignedKeyAlgDouble, atDecision.IdentityKey(signerId)); err != nil {
+	if err != nil {
+		t.Fatalf("read the decision's signer at %d on Cleo's device: %v", decisionPin.GetVersion(), err)
+	}
+	if err := readDecision.Verify(bridge.SignedKeyAlgDouble, signerKey); err != nil {
 		t.Fatalf("verify Ana's second-device decision with its historical identity key: %v", err)
 	}
 
