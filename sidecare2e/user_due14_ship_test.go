@@ -213,7 +213,7 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 	}
 
 	// the signed record keeps the deadline and the first pass's time, and so whether it ran over
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatal(err)
 	}
 	kept := dueRecordedDeadlines(ctx, t, self.record, agent.Run().Id())

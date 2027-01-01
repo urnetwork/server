@@ -284,7 +284,10 @@ const life7ResidentLimit = 2 * time.Minute
 // Accounts for the comparisons that laptop, or another of the phones, had begun with one of the network's phones as it
 // fell asleep, or that a phone had begun as it fell asleep itself, whose handshake nobody answers any more. The network
 // has no other device to ask one. A phone opened again may also come into the middle of what its last run was sent: it
-// refuses that end, and the two agree anew at once.
+// refuses that end, and the two agree anew at once. What it is handed of a comparison is the opening, 0, then the
+// question, sealed for its last run, and then the first word of a new handshake. It waits for the opening if its last
+// run took that, and otherwise for the question, which it cannot open and which a sender asleep by now does not seal
+// anew.
 func expectLife7Unanswered(t testing.TB, closing *caseClose, laptop *sidecart3.T3Device, phones ...*userLifeWakePhone) {
 	t.Helper()
 	clients := []string{}
@@ -297,7 +300,7 @@ func expectLife7Unanswered(t testing.TB, closing *caseClose, laptop *sidecart3.T
 		{"another device began a session with a phone as it fell asleep", `\[tls\]` + asking + ` client c=false ` + asleep + caseHandshakeUnanswered},
 		{"a phone fell asleep in the middle of a session it had begun", `\[tls\]` + asking + ` server c=false ` + asleep + caseHandshakeUnanswered},
 		{"a phone opened again came into the middle of what it was being sent",
-			`\] \[r\]` + asleep + `<-` + asking + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
+			`\] \[r\]` + asleep + `<-` + asking + ` s\([0-9a-f-]+\) exit gap timeout expected=[01] `},
 		{"a phone opened again refuses the end of a handshake its last run began",
 			`\[tls\]` + asleep + ` (server|client) c=(true|false) ` + asking + ` completeHandshake failed: local error: tls: bad record MAC$`},
 	} {

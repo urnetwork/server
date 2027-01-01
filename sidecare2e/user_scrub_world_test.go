@@ -409,7 +409,7 @@ func (self *userScrubListClaude) reports(t testing.TB, sessionId, event string, 
 		t.Fatal(err)
 	}
 	reply := self.process.call(&userGateHarnessOrder{Op: "run", Argv: self.inProject(words...), Body: string(data)})
-	if reply.Status == 0 && event == "SessionStart" && userRecordSessionContext([]byte(reply.Body)) {
+	if reply.Status == 0 && event == "SessionStart" && userRecordSessionContext([]byte(reply.Body), fields["source"]) {
 		return
 	}
 	if reply.Status != 0 || reply.Body != "" {
@@ -547,7 +547,7 @@ func userScrubListReview(app *sdk.Sidecar) (*sidecar.ThreadReview, map[string][]
 // Sends all that the desk recorded to its store.
 func (self *userScrubListDana) publish(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatalf("publish the desk's record: %v", err)
 	}
 }
@@ -662,7 +662,7 @@ func (self *userScrubListDana) answered(ctx context.Context, t testing.TB) {
 	t.Helper()
 	for name, app := range self.apps() {
 		awaitPassiveVaultT3(t, ctx, "no question left on the "+name, func(ctx context.Context) (bool, error) {
-			if err := self.desk.record.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 				return false, err
 			}
 			review, rows, err := userScrubListReview(app)

@@ -201,7 +201,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		}
 
 		// Dana closes the chat. The text changes before she takes the saved run up again.
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 		page.ask(ctx, t, nil, sidecar.HarnessPageOpClose, map[string]any{"agent": opened.Agent})

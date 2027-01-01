@@ -162,7 +162,8 @@ func TestHostedDnsGatesUseTheVerifiedProjection(t *testing.T) {
 // api's marker for a Community network loads it as a local store, where the marker failed every load before, and so it
 // does for a Pro network without a compute plan, which keeps its own storage too (DESIGN.md §11.13.1). The marker for a
 // Pro network whose log api holds, which stays api's (owner decision 1188), is a misanswer and still fails the load; a
-// network api answers with its log loads as before (TestHostedDnsGatesUseTheVerifiedProjection).
+// network api answers with its log loads as before (TestHostedDnsGatesUseTheVerifiedProjection). A binary that links no
+// compute plans (MG-C1) takes every Pro network's for api's, and one with no mark of a held log (MG2) has none to set.
 func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
@@ -182,8 +183,10 @@ func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 				Pro:                   true,
 			})
 		}
-		if err := model.Testing_HoldNetworkLog(ctx, server.Id(proHeldId)); err != nil {
-			tb.Fatal(err)
+		if server.SidecarMg2Linked() {
+			if err := model.Testing_HoldNetworkLog(ctx, server.Id(proHeldId)); err != nil {
+				tb.Fatal(err)
+			}
 		}
 		bearer := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x29}, 32))
 		// api's marker for every network, as it answers a Community network's
@@ -239,10 +242,13 @@ func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		if err := load(communityId); err != nil {
 			t.Fatalf("the Community network: %v", err)
 		}
-		if err := load(proId); err != nil {
+		misanswer := func(err error) bool {
+			return errors.Is(err, sidecar.ErrAclGateApiReply) && !errors.Is(err, sidecar.ErrAclGateLocalStore)
+		}
+		if err := load(proId); server.SidecarMgC1Linked() && err != nil || !server.SidecarMgC1Linked() && !misanswer(err) {
 			t.Fatalf("the Pro network without a compute plan: %v", err)
 		}
-		if err := load(proHeldId); !errors.Is(err, sidecar.ErrAclGateApiReply) || errors.Is(err, sidecar.ErrAclGateLocalStore) {
+		if err := load(proHeldId); !misanswer(err) {
 			t.Fatalf("the Pro network whose log api holds: %v", err)
 		}
 	})

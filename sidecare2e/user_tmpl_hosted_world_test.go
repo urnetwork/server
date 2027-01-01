@@ -167,7 +167,7 @@ func (self *tmplHostedWorld) ended(ctx context.Context, t testing.TB, schedule s
 		}
 		return count <= ended, nil
 	})
-	if err := self.roomRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.roomRecord); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -295,7 +295,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		}
 	}()
 	awaitPassiveVaultEveryT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), tmplParkedLook, "the first run to ask "+line, func(step context.Context) (bool, error) {
-		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
+		if err := flushCaseRecord(step, self.roomRecord); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}
 		// her phone lists what waits once it read what the runs wrote, and hundreds of runs write more than its own look

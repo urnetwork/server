@@ -305,7 +305,7 @@ func (self *parStack) reportRuns(t testing.TB) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Logf("flush the laptop's record: %v", err)
 	}
 	for _, agent := range harness.Agents() {

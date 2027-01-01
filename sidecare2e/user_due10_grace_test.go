@@ -284,7 +284,7 @@ func due10RunsHeldCall(ctx context.Context, t testing.TB, desk *due6Desk, prompt
 	if more := len(desk.model.Calls()) - calls; more != 0 || run.file(t, "music.json") != "" {
 		t.Errorf("the late yes also ran %d model calls", more)
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	view, err := desk.phone.record.SessionReader().Open(ctx, desk.vaultId, run.agent.Run().Id())
@@ -365,7 +365,7 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 		// with the lights still open
 		&due6Turn{at: 50*time.Minute + 5*time.Second, sees: []string{`{"step":"lights","state":"doing"}`, due6WrapReminder}, calls: due6Calls(due6Write(t, "lights", "lights.json", `{"lights":12}`))}))
 	desk.scheduleEnded(ctx, t, scheduleId)
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	record := run.recorded(ctx, t)
@@ -396,7 +396,7 @@ func (self *due6Desk) schedule(ctx context.Context, t testing.TB, program *sidec
 		}
 		return err == nil, err
 	})
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatal(err)
 	}
 	sheet, err := self.core.ProgramSchedules()

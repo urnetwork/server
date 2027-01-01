@@ -134,7 +134,7 @@ func requireUserModelRuns(ctx context.Context, t testing.TB, running *sidecar.Si
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("land the chats in the member's vault: %v", err)
 	}
 	runs, err := running.Runs()

@@ -669,7 +669,7 @@ func (self *userParStack) checkSaid(ctx context.Context, t testing.TB, runId sid
 	said := map[string]map[string]bool{}
 	twice := map[string]bool{}
 	awaitPassiveVaultT3(t, ctx, "what Sam typed in the run's record", func(ctx context.Context) (bool, error) {
-		if err := self.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.writer); err != nil {
 			return false, err
 		}
 		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {

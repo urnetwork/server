@@ -754,7 +754,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 // Dana's phone reads the laptop's signed run, one row for each of its model calls, and shows what it returns.
 func par15Reread(t testing.TB, ctx context.Context, dana *par15Laptop, runId sidecar.Id, calls []*computetest.ScriptedCall) string {
 	t.Helper()
-	if err := dana.approvals.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.approvals.records[0]); err != nil {
 		t.Fatal(err)
 	}
 	vaultId, err := dana.approvals.records[1].SessionReader().VaultId()
@@ -923,7 +923,7 @@ func (self *par15Laptop) schedule(t testing.TB, ctx context.Context) sidecar.Id 
 		t.Fatalf("save the program: %v", err)
 	}
 	laptop, phone := self.approvals.records[0], self.approvals.records[1]
-	if err := laptop.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, laptop); err != nil {
 		t.Fatal(err)
 	}
 	sheet, err := self.core.ProgramSchedules()
@@ -942,7 +942,7 @@ func (self *par15Laptop) schedule(t testing.TB, ctx context.Context) sidecar.Id 
 	if err != nil || pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
 		t.Fatalf("ask for the schedule's approval: %v", err)
 	}
-	if err := laptop.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, laptop); err != nil {
 		t.Fatal(err)
 	}
 	requestSha256 := ""
@@ -957,7 +957,7 @@ func (self *par15Laptop) schedule(t testing.TB, ctx context.Context) sidecar.Id 
 	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the schedule on the phone: %v", err)
 	}
-	if err := phone.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phone); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.approvals.gate.Inbox().Poll(ctx); err != nil {
@@ -967,7 +967,7 @@ func (self *par15Laptop) schedule(t testing.TB, ctx context.Context) sidecar.Id 
 	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil {
 		t.Fatalf("file the approved schedule: %v", err)
 	}
-	if err := laptop.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, laptop); err != nil {
 		t.Fatal(err)
 	}
 	return *filed.ScheduleId

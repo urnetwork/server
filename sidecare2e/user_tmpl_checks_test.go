@@ -436,7 +436,7 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		if row := world.thread(ctx, t, "problem", reason); row.State != "open" || row.WaitsOn != "person" || !row.Blocks {
 			t.Fatalf("Dana's threads show the run that couldn't run as %+v", row)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		filed()
@@ -554,7 +554,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 			if err := world.laptop.app.Programs().TemplateFinding(tmplChecksRequest(t, &sidecar.ProgramTemplateCheckRequest{ProgramId: result.Program, EntryId: view.EntryId, Rule: rule, FindingId: &finding.Id})); err != nil {
 				t.Fatalf("mark a finding: %v", err)
 			}
-			if err := world.writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, world.writer); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -571,7 +571,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if said := world.laptop.confirm(t, ctx, critic.Findings[1].Place, "y", "program", "checks", "guardrails", "--not-useful="+critic.Findings[1].Id.String()); !strings.Contains(said, "Marked not useful.") {
 			t.Fatalf("the terminal's mark said %s", said)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		if _, critic := row(); critic.Health.NotUseful != 2 || critic.Health.Paused || critic.CanResume || critic.State != "findings" {
@@ -618,7 +618,7 @@ func TestE2eUserTmpl9Marks(t *testing.T) {
 		if said := world.laptop.confirm(t, ctx, "Start "+rule+" again? Its marks stay.", "y", "program", "checks", "guardrails", "--resume=gocritic"); !strings.Contains(said, rule+" runs again.") {
 			t.Fatalf("the resume said %s", said)
 		}
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		resumed()

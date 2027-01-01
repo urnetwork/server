@@ -481,7 +481,7 @@ func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, desc
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("keep the program: %v", err)
 	}
-	if err := desk.build.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.build.writer); err != nil {
 		t.Fatalf("send the program: %v", err)
 	}
 	sheet, err := core.ProgramSchedules()
@@ -501,7 +501,7 @@ func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, desc
 	if err != nil || pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
 		t.Fatalf("ask Dana to approve the schedule: %+v, %v", pending, err)
 	}
-	if err := desk.build.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.build.writer); err != nil {
 		t.Fatal(err)
 	}
 	approvals := self.phone.app.GetApprovals()
@@ -512,7 +512,7 @@ func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, desc
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, answers); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Inbox().Poll(ctx); err != nil {
@@ -522,7 +522,7 @@ func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, desc
 	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !now().Before(target) {
 		t.Fatalf("file the approved schedule before %s: %+v, %v", target, filed, err)
 	}
-	if err := desk.build.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.build.writer); err != nil {
 		t.Fatal(err)
 	}
 	return program.Id
@@ -631,7 +631,7 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 		if remaining := desk.model.Remaining(); remaining != 0 {
 			t.Fatalf("the model was not asked for %d of its turns", remaining)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		reader := world.phoneRecord.SessionReader()

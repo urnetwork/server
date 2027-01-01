@@ -581,7 +581,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 	world.menuShows(ctx, t, self.program, "that the migration needs Dana", func(row *sdk.NetworkMenuProgram) bool {
 		return row.Group == sdk.NetworkMenuProgramGroupNeedsYou && row.NeedsYouCount == 1 && row.Busy == string(sidecar.AgentStateWaiting) && !row.HasTimeLeft
 	})
-	if err := world.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, world.writer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := world.writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -630,7 +630,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 	s12SdkResult(ctx, t, "approve the checklist on the phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := world.reader.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, world.reader); err != nil {
 		t.Fatal(err)
 	}
 	if err := world.gate.Inbox().Poll(ctx); err != nil {

@@ -141,7 +141,7 @@ func (self *dueStack) recorded(ctx context.Context, t testing.TB, writer, reader
 	t.Helper()
 	runId := agent.Run().Id()
 	self.outage(ctx, t, reader, runId)
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("publish the run to Dana's vault: %v", err)
 	}
 	view, err := reader.SessionReader().Open(ctx, self.vaultId, runId)

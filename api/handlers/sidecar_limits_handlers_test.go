@@ -87,9 +87,14 @@ func TestSidecarLimitsRouteAnswersEnforcedBesideThePlan(t *testing.T) {
 		connect.AssertEqual(t, dark.Limits["tls_endpoints"], int64(1))
 		// the field is written while off too, so a daemon never reads its absence as this api's answer
 		connect.AssertEqual(t, string(darkFields["enforced"]), "false")
-		// and when the stored bytes were counted, in this call or the snapshot before it (QD-1240)
+		// and when the stored bytes were counted, in this call or the snapshot before it (QD-1240), which a binary that
+		// keeps no count leaves out
 		counted := time.Time{}
-		if err := json.Unmarshal(darkFields["stored_byte_time"], &counted); err != nil || time.Since(counted) < 0 || time.Minute < time.Since(counted) {
+		if !server.SidecarMg2Linked() {
+			if storedByteTime, sent := darkFields["stored_byte_time"]; sent {
+				t.Errorf("stored bytes that nothing counts were counted at %s", storedByteTime)
+			}
+		} else if err := json.Unmarshal(darkFields["stored_byte_time"], &counted); err != nil || time.Since(counted) < 0 || time.Minute < time.Since(counted) {
 			t.Errorf("the stored bytes were counted at %s: %v", darkFields["stored_byte_time"], err)
 		}
 

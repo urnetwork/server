@@ -804,7 +804,7 @@ func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *use
 		approvalId = id
 		return true
 	})
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish the desktop's signed approval request: %v", err)
 	}
 	return approvalId
@@ -850,7 +850,7 @@ func approveUserBot5Change(ctx context.Context, t testing.TB, phone, page *sdk.S
 	s12SdkResult(ctx, t, "sign the shared rehearsal note approval in the browser representative", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(page.GetApprovals(), pageItem, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := pageRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, pageRecord); err != nil {
 		t.Fatal(err)
 	}
 	decision, err := writer.Approvals().Decision(ctx, approvalId)
@@ -1079,7 +1079,7 @@ func approveUserBot5Request(ctx context.Context, t testing.TB, phone *sdk.Sideca
 	s12SdkResult(ctx, t, "approve what Ben asks of the desktop's agents", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(phone.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish Dana's decision: %v", err)
 	}
 	return request, shown.Text
@@ -1249,14 +1249,14 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := benRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, benRecord); err != nil {
 			t.Fatalf("send Ben's request: %v", err)
 		}
 		disturbed()
 		if err := desktopRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
 			t.Fatalf("take Ben's request into the Team's record: %v", err)
 		}
-		if err := desktopRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desktopRecord); err != nil {
 			t.Fatal(err)
 		}
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Dana answers")

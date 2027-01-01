@@ -370,7 +370,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	shares, err := core.ProgramShares()
@@ -394,7 +394,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if active, err := shares.Shares(ctx, program.Id); err != nil || len(active) != 0 {
 		t.Fatalf("%d active shares before the approval, %v", len(active), err)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := self.desk.writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -411,7 +411,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
 		t.Fatalf("the approved share: %+v", shared)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	self.origin, self.page = "https://"+link.Host, link.Path

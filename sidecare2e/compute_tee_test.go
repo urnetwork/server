@@ -288,7 +288,7 @@ func TestComputeTeeFixtureResultRecordedByHarnessAndGateway(t *testing.T) {
 				t.Fatalf("model dispatch: %+v", call)
 			}
 		}
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 		if err := reader.Sync(ctx, vaultId); err != nil {

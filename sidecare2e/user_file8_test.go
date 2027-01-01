@@ -207,7 +207,7 @@ func checkUserFile8Outside(ctx context.Context, t testing.TB, reach *userFileRea
 	if turn := desk.prompt(ctx, teller, prompt); turn.call(t, "notes").failed {
 		t.Fatalf("the agent did not read the notes: %q", turn.call(t, "notes").text)
 	}
-	if err := desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.record); err != nil {
 		t.Fatal(err)
 	}
 	session := reach.openMcp(ctx, t)

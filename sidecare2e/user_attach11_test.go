@@ -236,7 +236,7 @@ func (self *userAttach11) save(ctx context.Context, program *sidecar.Program) {
 
 func (self *userAttach11) push(ctx context.Context) {
 	self.t.Helper()
-	if err := self.shares.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.shares.desk.writer); err != nil {
 		self.t.Fatalf("push the saved program: %v", err)
 	}
 }

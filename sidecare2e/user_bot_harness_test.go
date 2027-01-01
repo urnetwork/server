@@ -345,7 +345,7 @@ func (self userBotHarnessScenario) hook(ctx context.Context, t testing.TB, harne
 	cmd := harness.cli.command(ctx, argv[0], argv[1:]...)
 	cmd.Dir, cmd.Stdin = harness.project, bytes.NewReader(data)
 	output, err := cmd.CombinedOutput()
-	if err == nil && event == "SessionStart" && userRecordSessionContext(output) {
+	if err == nil && event == "SessionStart" && userRecordSessionContext(output, fields["source"]) {
 		return
 	}
 	if err != nil || len(output) != 0 {
@@ -403,7 +403,7 @@ type userBotHarnessEvidence struct {
 func readUserBotHarnessEvidence(ctx context.Context, t testing.TB, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader,
 	vaultId, writerId, runId sidecar.Id) *userBotHarnessEvidence {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("flush the laptop's external session evidence: %v", err)
 	}
 	if err := reader.Sync(ctx, vaultId); err != nil {

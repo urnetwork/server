@@ -398,7 +398,7 @@ func (self *safeDesk) approvalSettings(t testing.TB) *sidecar.SafetyApprovalOver
 // What waits for Dana on her phone.
 func (self *safeDesk) pending(ctx context.Context, t testing.TB) []*sidecar.RecordPendingApproval {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
@@ -673,7 +673,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 		}); refusal == "" {
 			t.Error("Dana's phone declined what the check had already approved")
 		}
-		if err := desk.phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.phoneRecord); err != nil {
 			t.Fatal(err)
 		}
 		desk.checkAutomatic(t, desk.ledger(ctx, t), desk.history(ctx, t), approved)
@@ -708,7 +708,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			s12SdkResult(ctx, t, "decide on the phone while the model's late call runs", func(callback sdk.SidecarResultCallback) {
 				userDecideShown(approvals, shown, verdict, callback)
 			})
-			if err := desk.phoneRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, desk.phoneRecord); err != nil {
 				t.Fatal(err)
 			}
 			// the model's late clean answer changes nothing
@@ -1368,7 +1368,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		}
 		prepareUserBotFileRecord(ctx, t, appCore)
 		asked := askSafeAlias(ctx, t, ana, "acme-orders")
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		ledger, err := ana.Sidecar().ApprovalLedger()

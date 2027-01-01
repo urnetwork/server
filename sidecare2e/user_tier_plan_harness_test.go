@@ -175,7 +175,7 @@ func (self *userTierPlanHarness) session(ctx context.Context, t testing.TB, sess
 	}
 	harness.hook(ctx, t, sessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatalf("keep the session on Sam's NAS: %v", err)
 	}
 	if err := self.reader.Sync(ctx, self.vaultId); err != nil {

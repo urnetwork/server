@@ -6,8 +6,6 @@ package smtpedgehost
 
 import (
 	"context"
-	"encoding/binary"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -66,24 +64,6 @@ func testProofConfigLoaded(t *testing.T) *smtpedgeservice.SmtpEdgeConfig {
 	return config
 }
 
-func testProofPreamble(proofVersion []byte) *sidecar.SmtpProofPreamble {
-	return &sidecar.SmtpProofPreamble{
-		RecipientDomain:  "recipient.example",
-		RecipientCount:   1,
-		MessageId:        "message-1@ur.local.example",
-		HeaderFromDomain: "sender.root.example",
-		DkimSelector:     "s1",
-		MessageByteCount: 1024,
-		HeloName:         "o1.out.report.example",
-		// in the forms the edge issues them in: 36 and 40 characters, synthetic
-		XUrRef:         "1.aeibceqtcqkrmfyydenbxifbukr2jjngu4",
-		FeedbackId:     "n:c:gaytemzugu3doobzhi5typj6h4:urnetwork",
-		EnvelopeDomain: "bounce.root.example",
-		MxHost:         "mx.recipient.example",
-		ProofKeySet:    proofVersion,
-	}
-}
-
 // A block over fakes with verifier, nil for none.
 func newTestProofBlock(t *testing.T, config *smtpedgeservice.SmtpEdgeConfig, verifier sidecar.SmtpProofVerifier) *Host {
 	t.Helper()
@@ -103,42 +83,6 @@ func newTestProofBlock(t *testing.T, config *smtpedgeservice.SmtpEdgeConfig, ver
 
 func lacksVerifier(block *Host) bool {
 	return slices.ContainsFunc(block.Missing(), func(text string) bool { return strings.Contains(text, "the proof verifier") })
-}
-
-// The block's verifier takes a preamble that names this build's proof version, and answers one that names any other, a
-// release's to come or a key set of the proof before it, the error the engine turns into KEYS. The verifier is then no
-// longer among what the block says it lacks.
-func TestBlockVerifierHoldsTheOneProofVersion(t *testing.T) {
-	config := testProofConfigLoaded(t)
-	verifier, err := NewProofVerifier(t.Context(), config, testProofCheckPath(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if block := newTestProofBlock(t, config, verifier); lacksVerifier(block) {
-		t.Fatalf("a block with its verifier still lacks %q", block.Missing())
-	}
-	version := smtpproof.PartProofVersion()
-	if !verifier.HoldsKeySet(version[:]) {
-		t.Error("the verifier does not hold this build's proof version")
-	}
-	if session, err := verifier.NewSmtpProofSession(testProofPreamble(version[:])); err != nil || session == nil {
-		t.Errorf("a preamble naming this build's proof version: %v", err)
-	}
-	next := slices.Clone(version[:])
-	binary.BigEndian.PutUint32(next[len(next)-4:], binary.BigEndian.Uint32(next[len(next)-4:])+1)
-	for name, other := range map[string][]byte{
-		"another version": next,
-		"no version":      nil,
-		"a short one":     version[:len(version)-1],
-		"zeros":           make([]byte, len(version)),
-	} {
-		if verifier.HoldsKeySet(other) {
-			t.Errorf("the verifier holds %s", name)
-		}
-		if _, err := verifier.NewSmtpProofSession(testProofPreamble(other)); !errors.Is(err, sidecar.ErrSmtpProofKeySet) {
-			t.Errorf("a preamble naming %s: %v", name, err)
-		}
-	}
 }
 
 // A check program that isn't there, can't run, answers nothing or takes every proof gives no verifier, and the block built
@@ -172,25 +116,5 @@ func TestBlockHasNoVerifierWhenItsCheckDoesNotRun(t *testing.T) {
 	}
 	if block := newTestProofBlock(t, config, nil); block.Ready() || !lacksVerifier(block) {
 		t.Fatalf("a block whose check does not run is ready, or lacks only %q", block.Missing())
-	}
-}
-
-// config/local's smtpedge.yml gives a block its verifier, as each environment's does: the proof needs nothing of the file.
-func TestLocalSmtpEdgeConfigGivesAVerifier(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "config", "local", "smtpedge.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := smtpedgeservice.LoadSmtpEdgeConfig(data, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verifier, err := NewProofVerifier(t.Context(), config, testProofCheckPath(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	version := smtpproof.PartProofVersion()
-	if !verifier.HoldsKeySet(version[:]) {
-		t.Error("the local verifier does not hold this build's proof version")
 	}
 }

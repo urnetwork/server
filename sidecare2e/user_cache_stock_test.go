@@ -112,7 +112,7 @@ func plantUserCache(closing *caseClose, capture *sidecartest.PrivacyCapture, nee
 // which rebuilds there, exact and verified, to the request writer's device signed. Returns the text of each request.
 func requireUserCacheRecord(t testing.TB, ctx context.Context, vaultId sidecar.Id, writer *sidecar.SidecarRecord, witness *sidecar.SidecarRecord, count int) []string {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("publish the record: %v", err)
 	}
 	if err := witness.Reader().Sync(ctx, vaultId); err != nil {

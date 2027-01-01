@@ -652,12 +652,13 @@ var statsDeriveLightBoundFalsifiedGauge = newStatsGaugeVec(
 // The country check of the last derivation (taskworker/work
 // derive_location_country_check.go). The verdicts moved and dropped include
 // their confirmed ones, which alone act (model/provider_country_verdict.go);
+// unproven are those another country is named for by detours alone;
 // unexplained are the providers whose pings fit no country at all, and
 // unmeasured those with a ping but too few proven extenders near the country
 // they are listed in.
 var statsDeriveCountryCheckProvidersGauge = newStatsGaugeVec(
 	"derive_country_check_providers",
-	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unexplained (their pings fit no country), unmeasured; only the confirmed ones act, urnetwork_client_score_country_verdicts",
+	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unproven (only the differences between their round trips name another country), unexplained (their pings fit no country), unmeasured; only the confirmed ones act, urnetwork_client_score_country_verdicts",
 	"verdict",
 )
 var statsDeriveCountryCheckDisagreementsGauge = newStatsGaugeVec(
@@ -1572,6 +1573,7 @@ func statsRefreshDerivedLocations(ctx context.Context) {
 			{labelValues: []string{"dropped"}, value: float64(run.CountryCheckDropped)},
 			{labelValues: []string{"moved_confirmed"}, value: float64(run.CountryCheckMovedConfirmed)},
 			{labelValues: []string{"dropped_confirmed"}, value: float64(run.CountryCheckDroppedConfirmed)},
+			{labelValues: []string{"unproven"}, value: float64(run.CountryCheckUnproven)},
 			{labelValues: []string{"unexplained"}, value: float64(run.CountryCheckUnexplained)},
 			{labelValues: []string{"unmeasured"}, value: float64(run.CountryCheckTested - run.CountryCheckMeasured)},
 		})

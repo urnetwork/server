@@ -548,7 +548,7 @@ func (self *indexerWhole) yes(ctx context.Context, approvalId sidecar.Id, reques
 		if err != nil {
 			return err
 		}
-		return record.Flush(ctx)
+		return flushCaseRecord(ctx, record)
 	}
 	if err := flush(self.laptop); err != nil {
 		return fmt.Errorf("the laptop's request: %w", err)

@@ -566,7 +566,7 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	if writes, notices := self.Calendar.Writes(), self.Calendar.Notices(); len(writes) != 0 || len(notices) != 0 {
 		t.Fatalf("%d writes and %d mails left before Sam decided", len(writes), len(notices))
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("publish the laptop's request: %v", err)
 	}
 	station.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call add"}, Text: []string{"It is on your calendar."}})

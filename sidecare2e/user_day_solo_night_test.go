@@ -99,7 +99,7 @@ func (self *userDay1Night) scheduleDigest(ctx context.Context, t testing.TB) (*s
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save the digest program: %v", err)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	sheet, err := core.ProgramSchedules()
@@ -123,7 +123,7 @@ func (self *userDay1Night) scheduleDigest(ctx context.Context, t testing.TB) (*s
 	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !time.Now().Before(due) {
 		t.Fatalf("the digest's schedule was not filed before %s: %+v, %v", due, filed, err)
 	}
-	if err := self.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	return program, *filed.ScheduleId, due
@@ -176,7 +176,7 @@ func (self *userDay1Night) awaitRunning(ctx context.Context, t testing.TB, runId
 	t.Helper()
 	want := []string{"device:" + self.desktop.Sidecar().Identity().SidecarId.String()}
 	awaitPassiveVaultT3(t, ctx, "the night run on the phone's run list", func(ctx context.Context) (bool, error) {
-		if err := self.desk.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.desk.writer); err != nil {
 			return false, err
 		}
 		sizes := userBot4Decode[sidecar.SessionSizes](t, func() (string, error) { return self.view.Runs("{}") })

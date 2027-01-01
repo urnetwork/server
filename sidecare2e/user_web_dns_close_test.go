@@ -154,7 +154,7 @@ type web6Vault struct {
 
 // Reads every entry of the vault, in the order they were pushed: each is an approval's, and says which tool's.
 func (self *web6Vault) entries(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		return nil, err
 	}
 	reader := self.record.Reader()

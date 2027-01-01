@@ -241,7 +241,7 @@ func runUserScrub15Program(ctx context.Context, t testing.TB, core *sidecar.Side
 	case <-ctx.Done():
 		t.Fatalf("the program's run did not settle: %v", ctx.Err())
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	return started.Run
@@ -288,7 +288,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		runId := runUserScrub15Program(ctx, t, core, harness, writer, program.Id)
@@ -385,7 +385,7 @@ func shareUserScrub15(ctx context.Context, t testing.TB, shares *programShareWor
 	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
 		t.Fatalf("the share did not wait for Dana: %+v", pending)
 	}
-	if err := shares.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := shares.desk.writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -396,7 +396,7 @@ func shareUserScrub15(ctx context.Context, t testing.TB, shares *programShareWor
 	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared {
 		t.Fatalf("the approved share: %+v", shared)
 	}
-	if err := shares.desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, shares.desk.writer); err != nil {
 		t.Fatal(err)
 	}
 }

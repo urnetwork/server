@@ -847,7 +847,7 @@ func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, nam
 // Dana's phone reads the run: the strength it started at, its meters, and the page's result as untrusted.
 func checkUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, run *userBot8Run, strength sidecar.HarnessStrength) {
 	t.Helper()
-	if err := dana.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, dana.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{device: "phone", screen: "the record of " + run.agent.Name(), closing: dana.closing, reader: dana.phoneRecord.SessionReader(), vaultId: dana.vaultId,

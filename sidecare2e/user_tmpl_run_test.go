@@ -84,7 +84,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 				defer cancel()
 				words, _ := hosted.reported(sidecar.Id{})
 				t.Logf("%s's schedules reported:\n%s\nand it reads\n%s", name, words, guest.DescribeEnclaveProgramsForTest(ctx))
-				t.Logf("the desk's record is sent with %v, and it reads\n%s", desk.record.Flush(ctx), desk.core.DescribeEnclaveProgramsForTest(ctx))
+				t.Logf("the desk's record is sent with %v, and it reads\n%s", flushCaseRecord(ctx, desk.record), desk.core.DescribeEnclaveProgramsForTest(ctx))
 			}
 		}()
 
@@ -140,7 +140,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		})
 		if record, err := guest.Record(); err != nil {
 			t.Fatal(err)
-		} else if err := record.Flush(ctx); err != nil {
+		} else if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatalf("send how %s's first run ended: %v", name, err)
 		}
 		host.merge(delivered[0])

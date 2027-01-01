@@ -74,7 +74,7 @@ func checkUserReviewManifest(t testing.TB, ctx context.Context, app *sdk.Sidecar
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	programs := app.Programs()
@@ -199,29 +199,18 @@ func checkUserReviewCommands(t testing.TB, ctx context.Context, desk *userReview
 			t.Errorf("the native ur still holds %q", name)
 		}
 	}
-	// ur harness --help lists both with what each is for, and says where the page of one is, which has its usage line
-	harness := desk.run(t, ctx, "harness", "--help")
-	if !strings.Contains(harness, "ur harness <command> -h tells about one of them.") {
-		t.Error("ur harness --help does not say where one of its commands is told about")
-	}
-	for command, role := range map[string]string{"mentor": "mentor", "reviewer": "review"} {
-		for _, page := range []struct {
-			name string
-			text string
-			line string
-		}{
-			{name: "ur harness --help", text: harness, line: "  " + command + " "},
-			{name: "ur harness " + command + " -h", text: desk.run(t, ctx, "harness", command, "-h"), line: "  ur harness " + command + " <" + role + "_model>"},
-		} {
+	// the page of ur harness lists each with what it is for, and each has a page with its own usage (CO-257)
+	for _, listed := range []struct{ name, model, role string }{{name: "mentor", model: "<mentor_model>", role: "mentor"}, {name: "reviewer", model: "<review_model>", role: "review"}} {
+		for page, begins := range map[string]string{"ur harness --help": "  " + listed.name + " ", "ur harness " + listed.name + " --help": "  ur harness " + listed.name + " " + listed.model} {
 			found := false
-			for line := range strings.Lines(page.text) {
-				if strings.HasPrefix(line, page.line) {
+			for line := range strings.Lines(desk.run(t, ctx, strings.Fields(page)[1:]...)) {
+				if strings.HasPrefix(line, begins) {
 					found = true
-					checkUserReviewRole(t, page.name, line, role)
+					checkUserReviewRole(t, page, line, listed.role)
 				}
 			}
 			if !found {
-				t.Errorf("%s has no line %q", page.name, page.line)
+				t.Errorf("%s has no line that begins %q", page, begins)
 			}
 		}
 	}

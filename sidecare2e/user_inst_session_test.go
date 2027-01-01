@@ -57,7 +57,8 @@ type inst1Script struct {
 	Prompt    string         `json:"prompt,omitempty"`
 	Tool      string         `json:"tool,omitempty"`
 	Args      map[string]any `json:"args,omitempty"`
-	// The person leaves the session open after the turn, until its standard input ends.
+	// The person leaves the session open after the turn, until its standard input ends. It tells its report as the turn
+	// ends, beside the one at its own end.
 	Stay bool `json:"stay,omitempty"`
 	// Codex alone: the person opens /hooks, trusts what is there now and leaves.
 	Trust bool `json:"trust,omitempty"`
@@ -175,6 +176,9 @@ func (self *inst1Harness) run(ctx context.Context) error {
 		}
 	}
 	if self.script.Stay {
+		if err := json.NewEncoder(os.Stdout).Encode(self.report); err != nil {
+			return errors.Join(err, relay.Close())
+		}
 		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
 			return errors.Join(err, relay.Close())
 		}

@@ -185,7 +185,7 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		checkUserTool1Card(t, userTool1Card(t, scheduled.call(t, "hourly-again")))
 		// Nothing written past zero is lost: her store is writable again, and takes what the laptop held back.
 		awaitStore(false)
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatalf("send what waited for the top-up: %v", err)
 		}
 		if settled := search.finalize(ctx, 0); settled.issued != 2 || settled.settled != 2 {

@@ -342,7 +342,7 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 // charge, and words among what the run says.
 func (self *userHstr8Desk) checkRecord(ctx context.Context, t testing.TB, agentId, model string, words ...string) {
 	t.Helper()
-	if err := self.build1.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.build1.record); err != nil {
 		t.Fatal(err)
 	}
 	runId := self.build1.agent(t, agentId).Run().Id()

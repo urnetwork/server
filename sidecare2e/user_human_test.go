@@ -725,7 +725,7 @@ case "$otp" in
 esac
 `
 
-// The same session where its agent uses Claude Code's own shell: the installed skill told it to use ur bash, and a
+// The same session where its agent uses Claude Code's own shell: the installed skill told it to use ur bash --enclave, and a
 // stand-in anywhere else is only text. Nothing fills it, npm refuses it, no dialog opens in the terminal or on Sam's
 // phone, and the record keeps the command as the agent wrote it.
 func TestE2eUserHuman6OwnShell(t *testing.T) {
@@ -804,7 +804,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatal("a stand-in outside ur asked for Sam's presence")
 		}
 
-		if err := sam.reader.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, sam.reader); err != nil {
 			t.Fatalf("publish the session's record: %v", err)
 		}
 		reader := sam.record.Reader()

@@ -368,6 +368,19 @@ func (self *rec6World) tainted(run *inst1Run) (bool, error) {
 	return false, nil
 }
 
+// Whether the session started with the folder's open threads as context, after the release's own text on ur, which every
+// session of Claude Code and Codex starts with and which taints nothing (DESIGN-COMPUTE §60.7a).
+func (self *rec6Window) startedWithThreads() bool {
+	return slices.ContainsFunc(self.opened.Printed, func(printed string) bool {
+		answer := struct {
+			Output struct {
+				Context string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}{}
+		return json.Unmarshal([]byte(printed), &answer) == nil && strings.TrimPrefix(answer.Output.Context, sidecar.SkillStandingText()) != ""
+	})
+}
+
 // The one run of an ended session once the phone reads it whole: its harness, its prompts and each call once. A session
 // that found its configuration changed is tainted by it and says so. One that started with the folder's open threads as
 // context is tainted by that text, with no gap (DESIGN-COMPUTE §36.14). Any other is not.
@@ -383,7 +396,7 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 	if changed {
 		gaps = append(gaps, inst1GapConfigChanged)
 	}
-	taints := changed || len(window.opened.Printed) != 0
+	taints := changed || window.startedWithThreads()
 	slices.Sort(gaps)
 	calls := slices.Sorted(slices.Values(window.calls))
 	var found *inst1Run

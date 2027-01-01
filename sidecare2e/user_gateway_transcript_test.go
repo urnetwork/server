@@ -273,7 +273,7 @@ func checkUserGate2Records(ctx context.Context, t testing.TB, vaultId sidecar.Id
 			byRequestId[request.ResponseId] = turn
 		}
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("flush Dana's Claude gateway record to EVS: %v", err)
 	}
 	if err := reader.Sync(ctx, vaultId); err != nil {

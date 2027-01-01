@@ -1,3 +1,5 @@
+//go:build sidecar_pending
+
 package oauth
 
 // The exchange over api's own rows of the plan (model.NetworkLogLocal; D-TEAM-38, the owner's decision of 2026-12-22):

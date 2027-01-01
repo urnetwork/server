@@ -133,7 +133,7 @@ func (self *userPick14Team) entries(t testing.TB, ctx context.Context, member *s
 	if err := self.record.Ingester().Ingest(ctx, self.logId); err != nil {
 		t.Fatalf("take the member's entries: %v", err)
 	}
-	if err := self.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.record); err != nil {
 		t.Fatalf("land the member's entries: %v", err)
 	}
 	reader := self.record.Reader()
@@ -467,7 +467,7 @@ func TestE2eUserPick14(t *testing.T) {
 		}
 		var entries []*sidecar.RecordReadEntry
 		userRecoveryWait(ctx, t, "what Dana's three runs cost in the Team's record", func() (bool, error) {
-			if err := record.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, record); err != nil {
 				return false, err
 			}
 			entries = team.entries(t, ctx, desktop.device.T3Device)

@@ -303,7 +303,7 @@ func publishUserDay1App(ctx context.Context, t testing.TB, stack *dnsCertsStack,
 	if first != nil || !errors.As(err, &pending) {
 		t.Fatalf("ask the phone before publishing from the desktop: %v", err)
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -486,7 +486,7 @@ func createUserDay1SenderAlias(ctx context.Context, t testing.TB, client *sideca
 		t.Fatalf("sender alias approval %s was not pending with zero uses before the phone decided: %+v (%v)", id, initial, err)
 	}
 	t.Logf("DAY-1 sender alias approval %s filed and waiting for the phone", id)
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("flush the sender alias request: %v", err)
 	}
 	if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -504,7 +504,7 @@ func createUserDay1SenderAlias(ctx context.Context, t testing.TB, client *sideca
 	s12SdkResult(ctx, t, "confirm Dana's new address", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatalf("flush the phone's signed sender alias decision: %v", err)
 	}
 	if _, err := phoneRecord.ApprovalNotices().Pass(ctx); err != nil {

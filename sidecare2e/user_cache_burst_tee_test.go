@@ -115,7 +115,7 @@ func (self *userCache9Program) scheduleOn(ctx context.Context, t testing.TB, des
 	if pending.ApprovalId == nil {
 		t.Fatal("the schedule waits on no approval")
 	}
-	if err := desk.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, desk.writer); err != nil {
 		t.Fatal(err)
 	}
 	phone := desk.phone.Sidecar()
@@ -143,7 +143,7 @@ func (self *userCache9Program) scheduleOn(ctx context.Context, t testing.TB, des
 	}
 	answers, err := phone.Record()
 	if err == nil {
-		err = answers.Flush(ctx)
+		err = flushCaseRecord(ctx, answers)
 	}
 	if err == nil {
 		err = gate.Inbox().Poll(ctx)
@@ -371,7 +371,7 @@ func TestE2eUserCache9(t *testing.T) {
 			suite.awaitScheduled(ctx, t, dana.running)
 		}, link, seventhLink)
 
-		if err := dana.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, dana.writer); err != nil {
 			t.Fatal(err)
 		}
 		suite.showRun(ctx, t, closing, dana.running, roots[userCache9Parent].Run().Id())

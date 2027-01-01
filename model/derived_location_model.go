@@ -592,7 +592,8 @@ type DeriveLocationsRun struct {
 	// enough proven extenders near it, and of these the ones that agree and the
 	// ones whose pings no country explains; of the ones that disagree, those their
 	// pings place in another country (moved) and those they only rule the
-	// listed one out for (dropped), and of both the confirmed; the extenders
+	// listed one out for (dropped), and of both the confirmed; those whose other
+	// country is unproven, which are in neither; the extenders
 	// tried and proven; whether verdicts are held because many came at once;
 	// and the disagreements by listed and measured country. Absent from a
 	// record written before the check, which reads them as none.
@@ -604,6 +605,7 @@ type DeriveLocationsRun struct {
 	CountryCheckDropped          int                  `json:"country_check_dropped"`
 	CountryCheckMovedConfirmed   int                  `json:"country_check_moved_confirmed"`
 	CountryCheckDroppedConfirmed int                  `json:"country_check_dropped_confirmed"`
+	CountryCheckUnproven         int                  `json:"country_check_unproven"`
 	CountryCheckExtenders        int                  `json:"country_check_extenders"`
 	CountryCheckProvenExtenders  int                  `json:"country_check_proven_extenders"`
 	CountryCheckHeld             bool                 `json:"country_check_held"`
@@ -710,6 +712,9 @@ type DeriveCountryVerdict struct {
 	Listed   string    `json:"listed"`
 	// "" when the pings only rule the listed country out
 	Measured string `json:"measured,omitempty"`
+	// the detours alone name the measured country, so the verdict is never
+	// confirmed
+	Unproven bool `json:"unproven,omitempty"`
 	// the first run in a row that found the same, and the runs since, it
 	// included
 	FirstTime time.Time `json:"first_time"`

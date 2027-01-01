@@ -66,7 +66,7 @@ func TestE2eUserFile7(t *testing.T) {
 			", and a build left it in " + app.url(linked) + " too."
 		desk.script(userFileSays(&computetest.ScriptedMatch{UserText: "before the heron launch"}, "I will rotate it."))
 		desk.prompt(ctx, agent, prompt)
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		history := func(words string) []*sidecar.FileFindMatch {
@@ -156,7 +156,7 @@ func TestE2eUserFile7(t *testing.T) {
 		if turn := desk.prompt(ctx, agent, owl); turn.call(t, "owl").failed {
 			t.Fatalf("the agent did not read the settings: %s", turn.call(t, "owl").text)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		awaitPassiveVaultT3(t, ctx, "the owl settings by what Dana said", func(context.Context) (bool, error) { return len(history("read owl settings")) == 1, nil })

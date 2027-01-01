@@ -233,12 +233,36 @@ func (self *thr6Session) report(ctx context.Context, event string, fields map[st
 	return answer.Stdout
 }
 
-// Starts the session, or opens an earlier one again. Its model gets the text on ur from the hook, as every session does
-// (DESIGN-COMPUTE 60.7a), and then its folder's threads, which this answers, "" for none.
+// Starts the session, or opens an earlier one again, and answers the open threads its model gets from the hook, "" for
+// none. A session that starts gets the text on ur before them (DESIGN-COMPUTE §60.7a), which one opened again still has.
 func (self *thr6Session) begin(ctx context.Context, source string) string {
+	self.t.Helper()
+	given := self.context(ctx, source)
+	if most := sidecar.DefaultSidecarSettings().Ingest.HookContextByteCount; most < len(given) {
+		self.t.Fatalf("%s's session %s is given %d bytes, and a harness adds %d at most", self.adapter, self.id, len(given), most)
+	}
+	standing := sidecar.SkillStandingText()
+	if source == "resume" {
+		if strings.Contains(given, standing) {
+			self.t.Fatalf("%s's session %s is given the text on ur again:\n%s", self.adapter, self.id, given)
+		}
+		return given
+	}
+	threads, ok := strings.CutPrefix(given, standing)
+	if !ok || threads != "" && !strings.HasPrefix(threads, "\n\n") {
+		self.t.Fatalf("%s's session %s starts without the text on ur, or with more joined to it:\n%s", self.adapter, self.id, given)
+	}
+	return strings.TrimPrefix(threads, "\n\n")
+}
+
+// The whole context that the hook puts before the model as a session starts from source, "" for none.
+func (self *thr6Session) context(ctx context.Context, source string) string {
 	self.t.Helper()
 	const event = "SessionStart"
 	printed := self.report(ctx, event, map[string]any{"source": source, "model": "recorded-model"})
+	if printed == "" {
+		return ""
+	}
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
@@ -248,11 +272,7 @@ func (self *thr6Session) begin(ctx context.Context, source string) string {
 	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event || answer.Output.Context == "" {
 		self.t.Fatalf("%s's %s hook printed %q: %v", self.adapter, event, printed, err)
 	}
-	threads, standing := strings.CutPrefix(answer.Output.Context, sidecar.SkillStandingText())
-	if !standing {
-		self.t.Fatalf("%s's session starts without the text on ur:\n%s", self.adapter, answer.Output.Context)
-	}
-	return strings.TrimPrefix(threads, "\n\n")
+	return answer.Output.Context
 }
 
 // Reports an event that puts nothing before the model.
@@ -310,7 +330,7 @@ func (self *thr6Work) want(ctx context.Context, t testing.TB, when string, quest
 		return review.Questions == questions && review.Work == work && review.Problems == 0
 	}
 	review := awaitThrLeft(ctx, t, self.desk.app, thr8Badge(questions, work)+" "+when, holds)
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	awaitThrLeft(ctx, t, self.phone.app, thr8Badge(questions, work)+" on the phone "+when, holds)
@@ -326,7 +346,7 @@ func (self *thr6Work) lastWeek(ctx context.Context, t testing.TB) {
 	t.Helper()
 	session := self.claude.open(ctx, "sam-last-week")
 	if given := session.begin(ctx, "startup"); given != "" {
-		t.Fatalf("a session in a repository with nothing open starts with\n%s", given)
+		t.Fatalf("a session in a repository with nothing open is told of\n%s", given)
 	}
 	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": "Try three things for the till."})
 	names, filings := []string{thr6Rounding, thr6Receipts, thr6Coupons}, []map[string]any{}
@@ -479,7 +499,7 @@ func (self *thr6Work) idle(ctx context.Context, t testing.TB) {
 	session := self.codex.open(ctx, "sam-site")
 	self.atSite = session
 	if given := session.begin(ctx, "startup"); given != "" {
-		t.Fatalf("a session in a repository with nothing open starts with\n%s", given)
+		t.Fatalf("a session in a repository with nothing open is told of\n%s", given)
 	}
 	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": "Write the release notes."})
 	self.branch(ctx, self.site, thr6Notes, "", map[string]string{"notes.txt": "the till rounds down\n"})
@@ -508,7 +528,7 @@ func (self *thr6Work) idle(ctx context.Context, t testing.TB) {
 
 // Whether the phone reads text in the transcript the record kept of a run.
 func (self *thr6Work) kept(ctx context.Context, runId sidecar.Id, text string) (bool, error) {
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		return false, err
 	}
 	reader := self.phoneRecord.Reader()

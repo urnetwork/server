@@ -762,7 +762,7 @@ func checkCache11Record(t testing.TB, ctx context.Context, world *cacheStackWorl
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, records[0]); err != nil {
 		t.Fatalf("flush Dana's record: %v", err)
 	}
 	reader := records[1].Reader()

@@ -650,6 +650,7 @@ func deriveLocations(
 			check.provenExtenders,
 			check.extenders,
 		)
+		glog.Infof("[derive]country check, lasting: %s\n", summarizeCountryVerdicts(check, verdicts, jobSettings.CountryCheck))
 
 		agreedClientIds := map[server.Id]bool{}
 		for _, nodeId := range check.agreedNodeIds {
@@ -744,6 +745,10 @@ func deriveLocations(
 		CountryCheckDisagreements:   countCountryVerdicts(countryVerdicts, jobSettings.CountryCheck.MaxLabelPairs),
 	}
 	for _, verdict := range countryVerdicts {
+		if verdict.Unproven {
+			run.CountryCheckUnproven += 1
+			continue
+		}
 		count, confirmedCount := &run.CountryCheckMoved, &run.CountryCheckMovedConfirmed
 		if verdict.Measured == "" {
 			count, confirmedCount = &run.CountryCheckDropped, &run.CountryCheckDroppedConfirmed

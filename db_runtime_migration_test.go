@@ -222,36 +222,39 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // Then which tables hold contracts and what a backup takes out of its copy,
 // 1092 and 1093 (backup_contract_table_schema.go, backup_copy_schema.go): a new
 // view and a new function that no binary reads, so they take no allowance.
-// Then three of Sidecar's own, 1094 to 1096: the re-engagement results' outbound
+// Then the key columns without planner statistics, 1094
+// (key_column_statistics_schema.go): a setting of two small tables that no statement
+// depends on. It takes no allowance: it is applied with the head it ships in.
+// Then three of Sidecar's own, 1095 to 1097: the re-engagement results' outbound
 // measures and the two new Team answers (reengagement_results_schema.go), and the
 // consent to the Team's launch notice. The api and the taskworker that ship with them read and
 // write each, and a head without one fails those statements, so none takes an
-// allowance. Then what the sign-in providers' identity tokens were used for, 1097
+// allowance. Then what the sign-in providers' identity tokens were used for, 1098
 // (sign_in_token_use_schema.go): a new empty table that the api that ships with
 // it writes on every sign-in with a provider, and the taskworker clears; a head
 // without it refuses those sign-ins, so it takes no allowance.
 // Behind them stand Sidecar's groups, once they are linked or
 // registered (local/sidecar-migrations), and none of those takes one either.
 // Binaries require the full head. The list before the groups is pinned: whoever adds
-// migration 1098 to it updates this test, and decides there whether binaries with it
+// migration 1099 to it updates this test, and decides there whether binaries with it
 // run against a head without it. So does whoever merges a new one of main's, which
 // goes before Sidecar's four.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if version := BackupCopySchemaMigrationVersion(); version != 1093 {
-		t.Fatalf("main's last migration, what a backup takes out of its copy, stands at %d, want 1093", version)
+	if version := KeyColumnStatisticsMigrationVersion(); version != 1094 {
+		t.Fatalf("main's last migration, the key columns without planner statistics, stands at %d, want 1094", version)
 	}
-	if version := TeamLaunchNoticeMigrationVersion(); version != 1096 {
-		t.Fatalf("the last of Sidecar's own before its groups, the launch notice's consent, stands at %d, want 1096", version)
+	if version := TeamLaunchNoticeMigrationVersion(); version != 1097 {
+		t.Fatalf("the last of Sidecar's own before its groups, the launch notice's consent, stands at %d, want 1097", version)
 	}
-	if version := SignInTokenUseSchemaMigrationVersion(); version != 1097 {
-		t.Fatalf("the last migration before Sidecar's groups, what the sign-in tokens were used for, stands at %d, want 1097", version)
+	if version := SignInTokenUseSchemaMigrationVersion(); version != 1098 {
+		t.Fatalf("the last migration before Sidecar's groups, what the sign-in tokens were used for, stands at %d, want 1098", version)
 	}
 	count, required := MigrationCount(), MinimumRuntimeMigrationVersion()
-	if !SidecarMg0Linked() && count != 1097 {
-		t.Fatalf("%d migrations without Sidecar's groups, want 1097", count)
+	if !SidecarMg0Linked() && count != 1098 {
+		t.Fatalf("%d migrations without Sidecar's groups, want 1098", count)
 	}
-	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1097+pending {
-		t.Fatalf("%d migrations, want 1097 before %d pending", count, pending)
+	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1098+pending {
+		t.Fatalf("%d migrations, want 1098 before %d pending", count, pending)
 	}
 	if required != count {
 		t.Fatalf("%d migrations require head %d, want the full head", count, required)

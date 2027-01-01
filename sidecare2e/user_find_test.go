@@ -798,7 +798,7 @@ func awaitUserFindVaultPage(ctx context.Context, t testing.TB, search *sdk.Sidec
 // its next try. They are filed now.
 func settleUserFindRecord(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error { return record.Flush(ctx) }); err != nil {
+	if err := s5Wait(ctx, func() error { return flushCaseRecord(ctx, record) }); err != nil {
 		t.Fatalf("file the entries the device kept: %v", err)
 	}
 }
@@ -974,16 +974,17 @@ func awaitUserFindPage(ctx context.Context, t testing.TB, pages <-chan userFindP
 // Reads each full page and checks that the app can reach its terminal state.
 func readUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
 	t.Helper()
-	hits, ended := listUserFindResults(ctx, t, search, query)
-	if ended != nil {
-		t.Fatalf("search did not complete: %+v", ended)
+	hits, last, whole := listUserFindResults(ctx, t, search, query)
+	if !whole {
+		t.Fatalf("search did not complete: %+v", last)
 	}
 	return hits
 }
 
-// Reads each full page of one search. Where the search stops short of its end, ended says how it stopped.
+// Reads each full page of one search. last is what the search said beside its last page, and whole is false where that
+// is how it stopped short of its end.
 func listUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) (
-	hits []*sdk.SidecarSearchHit, ended *sdk.SidecarSearchProgress) {
+	hits []*sdk.SidecarSearchHit, last *sdk.SidecarSearchProgress, whole bool) {
 	t.Helper()
 	pageSize := int(query.PageSize)
 	if pageSize == 0 {
@@ -994,7 +995,7 @@ func listUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarS
 	for {
 		page := awaitUserFindPage(ctx, t, pages, pageSize)
 		if page.progress.Code != "" || page.progress.Waiting != "" {
-			return nil, page.progress
+			return nil, page.progress, false
 		}
 		for index := 0; index < page.hits.Len(); index++ {
 			hit := page.hits.Get(index)
@@ -1004,7 +1005,7 @@ func listUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarS
 			hits = append(hits, hit)
 		}
 		if page.done {
-			return hits, nil
+			return hits, page.progress, true
 		}
 		handle.More(query.PageSize)
 	}

@@ -359,7 +359,7 @@ type userMail4Desk struct {
 // Waits until ur approve lists the request on Dana's desk.
 func (self *userMail4Desk) lists(ctx context.Context, t testing.TB, approvalId sidecar.Id) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	userRecoveryWait(ctx, t, "the request on Dana's desk", func() (bool, error) {
@@ -388,7 +388,7 @@ func (self *userMail4Desk) answers(ctx context.Context, t testing.TB, approvalId
 		}
 	}
 	self.closing.Screens().Showed("Dana's desk", "the draft "+draft.Subject, shown)
-	if err := self.approver.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.approver); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := self.writer.Approvals().Decision(ctx, approvalId); err != nil {

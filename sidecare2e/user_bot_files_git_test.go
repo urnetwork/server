@@ -143,14 +143,15 @@ func userBot1HostSteps(prefix string, host *userBot1Host) []userBotFileStep {
 		// ls and grep answer a path they refuse as they answer one that is not there
 		step("list", "ls", "Path not found: "+filepath.Dir(host.path), map[string]any{"path": filepath.Dir(host.path)}),
 		step("search", "grep", "Path not found: "+filepath.Dir(host.path), map[string]any{"pattern": "synthetic", "path": filepath.Dir(host.path)}),
+		// git answers a flag it doesn't take, where the other refusals are errors. It stands between them because ten turns
+		// in a row with nothing new have the run ask Dana whether to go on (DESIGN-COMPUTE §42.11)
+		{id: prefix + "-git-above", name: sidecar.HarnessToolGit, result: "-C names a directory inside",
+			args: map[string]any{"args": []string{"-C", filepath.Dir(traversal), "status"}}},
 		step("find", "find", "a .. component", map[string]any{"pattern": "*.txt", "path": ".."}),
-		// what the workspace does hold. After ten turns in a row that bring nothing new the agent would ask Dana whether to go
-		// on (DESIGN-COMPUTE §42.11)
-		{id: prefix + "-own", name: "ls", args: map[string]any{"path": userBot1CloneDir}, result: userBotFilePath},
 		step("write", "write", "an absolute path", map[string]any{"path": host.path, "content": "replaced"}),
 		step("metadata", "write", "a .git component", map[string]any{"path": userBot1CloneDir + "/.git/hooks/post-commit", "content": "#!/bin/sh"}),
-		// git works in the clones of the workspace, and the refusal names the one there is (DESIGN-COMPUTE §31.5)
-		step("git-outside", sidecar.HarnessToolGit, filepath.Dir(host.path)+" isn't in it: git -C "+userBot1CloneDir,
+		// git names the clone it works in (CO-249, CO-252)
+		step("git-outside", sidecar.HarnessToolGit, "git works in the clones of your workspace, and "+filepath.Dir(host.path)+" isn't in it: git -C "+userBot1CloneDir,
 			map[string]any{"args": []string{"-C", filepath.Dir(host.path), "status"}}),
 		// the checkout keeps an outward link as its text, so this reads the repo's own bytes and not the host's
 		{id: prefix + "-link", name: "read", args: map[string]any{"path": userBot1CloneDir + "/" + userBot1LinkPath}, result: host.path},

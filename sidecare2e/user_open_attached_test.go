@@ -235,7 +235,7 @@ func (self *open8Claude) run(ctx context.Context, t testing.TB) sidecar.Id {
 func (self *userParStack) awaitAttachedEdit(ctx context.Context, t testing.TB, runId sidecar.Id, path, text string) {
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, "the session's edit of "+path+" in the record", func(ctx context.Context) (bool, error) {
-		if err := self.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.writer); err != nil {
 			return false, err
 		}
 		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {

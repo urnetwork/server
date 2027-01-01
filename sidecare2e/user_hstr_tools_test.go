@@ -46,8 +46,8 @@ var (
 )
 
 // What a strong agent is given in either profile, with no provider to search the web, and what each profile adds: the
-// enclave its shell, and the laptop git, its own searches of files, ur's shell over her network's files, Dana's enclaves and
-// what only her device may do.
+// enclave its shell, and the laptop ur_bash, whose scripts start no program (DESIGN-COMPUTE §61.7), git, its own searches
+// of files, Dana's enclaves and what only her device may do.
 var (
 	hstr16StrongSet = []string{"agent_broadcast", "agent_close", "agent_find", "agent_inbox", "agent_launch", "agent_list", "agent_prompt", "agent_register",
 		"agent_send", "agent_stop", "agent_summary", "agent_wait", "ask_person", "calendar_add", "calendar_delete", "calendar_list", "calendar_update",

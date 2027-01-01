@@ -171,6 +171,7 @@ func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) e
 func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 	const childAnswer = `Child answer {"name":"tour-timekeeper","message":"Asked."}`
 	const first, second = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3faa01", "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3faa02"
+	const third = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3faa03"
 	message := func(thread string) string {
 		return "A message in your inbox.\nthread " + thread + ", message 1, from tour-timekeeper (member_run), to tour-planner"
 	}
@@ -215,11 +216,11 @@ func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 	hears(sidecar.InferRoleUser, "", childAnswer)
 	expect("", "Nothing new.")
 	// the turn that the person's own message starts has a plan of its own
-	hears(sidecar.InferRoleUser, "", userBot3PersonWrote+", from a device of theirs.\n\nthread aa03, message 1, from me (person), to tour-planner")
+	hears(sidecar.InferRoleUser, "", userBot3PersonWrote+", from a device of theirs.\n\nthread "+third+", message 1, from me (person), to tour-planner")
 	expect("talk-plan-3", "Agree the release date")
 	hears(sidecar.InferRoleTool, "talk-plan-3", "Work plan updated.")
-	expect("talk-3", "aa03")
-	hears(sidecar.InferRoleTool, "talk-3", "Sent, message 2 of thread aa03")
+	expect("talk-3", third)
+	hears(sidecar.InferRoleTool, "talk-3", "Sent, message 2 of thread "+third)
 	expect("", "Asked.")
 	if talker.sentCount() != 3 || talker.Remaining() != 0 {
 		t.Fatalf("the talker sent %d and left %d turns", talker.sentCount(), talker.Remaining())
@@ -680,7 +681,7 @@ func TestE2eUserBot3Team(t *testing.T) {
 		if untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name}); err != nil || len(untaken) != 0 {
 			t.Fatalf("Ben's agent holds %d messages before Dana approved one: %v", len(untaken), err)
 		}
-		if err := userBot4Record(t, desktop.Sidecar()).Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, userBot4Record(t, desktop.Sidecar())); err != nil {
 			t.Fatal(err)
 		}
 		item := awaitUserRecordApprovalItem(ctx, t, phone.app.GetApprovals(), parked.ApprovalId)
@@ -690,7 +691,7 @@ func TestE2eUserBot3Team(t *testing.T) {
 		s12SdkResult(ctx, t, "approve the parser's answer to Ben on the phone", func(callback sdk.SidecarResultCallback) {
 			userDecideShown(phone.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 		})
-		if err := phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 			t.Fatal(err)
 		}
 		if err := gate.Inbox().Poll(ctx); err != nil {

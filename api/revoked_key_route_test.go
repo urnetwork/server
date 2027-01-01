@@ -52,6 +52,7 @@ func revokedKeyRefusals(t testing.TB) float64 {
 // it refuses. Three routes answer before they read a token, and are held to
 // that answer: x402 is off for them, and an approval must name a registered
 // client (TestOauthConsentValidatesTheRequestBeforeSignIn sends one that does).
+// So is every route whose tables this binary does not link (unlinkedRoutes).
 func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
 	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -81,6 +82,7 @@ func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
 	// compute credits ask who calls once x402 is on
 	const computeCredits = "POST /compute/credits/x402"
 	validSeen := map[string]bool{}
+	unlinkedSeen := map[string]bool{}
 
 	answersBeforeTheToken := map[string]int{
 		"POST /x402/purchase":      http.StatusNotFound,
@@ -122,6 +124,11 @@ func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
 				controller.SetX402Config(nil)
 			}
 			cancel()
+			if unlinkedRoutes[key] {
+				unlinkedSeen[key] = true
+				requireUnlinkedAnswer(t, key, w)
+				continue
+			}
 			if want, ok := answersBeforeTheToken[key]; ok {
 				if w.Code != want {
 					t.Errorf("%s: %s: status = %d body = %q, want %d", key, what, w.Code, w.Body.String(), want)
@@ -139,7 +146,10 @@ func TestEveryCredentialRouteRefusesARevokedKeysToken(t *testing.T) {
 	if len(validSeen) != len(validRequests)+1 {
 		t.Fatalf("the routes that read their request first are %v, want %v and %s", validSeen, validRequests, computeCredits)
 	}
-	if routeCount <= len(answersBeforeTheToken) {
+	if len(unlinkedSeen) != len(unlinkedRoutes) {
+		t.Fatalf("unlinkedRoutes names %v, and the routes for a signed-in caller are %v of them", unlinkedRoutes, unlinkedSeen)
+	}
+	if routeCount <= len(answersBeforeTheToken)+len(unlinkedRoutes) {
 		t.Fatalf("%d routes require a credential", routeCount)
 	}
 }

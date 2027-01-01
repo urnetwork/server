@@ -12629,6 +12629,13 @@ var migrations = append([]any{
 	// Apply before the backup that reads it.
 	newSqlMigration(backupCopySchemaSql),
 
+	// No planner statistics for the key columns of verify_egress_epoch_key and
+	// extender_release_epoch_key (key_column_statistics_schema.go): a statistics
+	// target of zero and no statistics row. Catalog changes under a two-second
+	// lock bound, beside the tables' reads and writes. The running release does
+	// not depend on it; apply it before, or with, the next deploy.
+	newSqlMigration(keyColumnStatisticsSql),
+
 	// The outbound campaigns' measures on the re-engagement results
 	// (reengagement_results_schema.go; QD-1482, QD-1493): thirteen integer
 	// columns with constant defaults under a two-second lock bound, so no

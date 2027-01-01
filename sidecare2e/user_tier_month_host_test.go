@@ -153,7 +153,7 @@ func (self *tierMonthHost) Decide(ctx context.Context, canonical []byte) (*bridg
 	if err := self.sponsor.requester.Sidecar().Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		return nil, fmt.Errorf("the request did not wait for the phone: %w", err)
 	}
-	if err := self.sponsor.records[0].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.sponsor.records[0]); err != nil {
 		return nil, err
 	}
 	items, err := self.approvals.Pending(ctx)
@@ -169,7 +169,7 @@ func (self *tierMonthHost) Decide(ctx context.Context, canonical []byte) (*bridg
 	}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the phone: %w", err)
 	}
-	if err := self.sponsor.records[1].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.sponsor.records[1]); err != nil {
 		return nil, err
 	}
 	if err := self.sponsor.gate.Inbox().Poll(ctx); err != nil {

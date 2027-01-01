@@ -390,6 +390,13 @@ func (self *sitePageSettings) wasm(inputs string) string {
 // The key origin's four files for the world's host table, as a release stages them.
 func stageSitePage(ctx context.Context, t testing.TB, inputs string, wasm string, output string) {
 	t.Helper()
+	build, err := os.ReadFile(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSitePageBuild(build); err != nil {
+		t.Fatalf("%s: %v", wasm, err)
+	}
 	recipe, err := filepath.Abs(filepath.Join("testdata", "page", "stage.mjs"))
 	if err != nil {
 		t.Fatal(err)

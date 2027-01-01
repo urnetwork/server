@@ -324,7 +324,7 @@ func (self *userCalendarApprovals) approve(ctx context.Context, t testing.TB, ac
 	if err := self.requester.Sidecar().Authorize(ctx, action, nil); !errors.As(err, &pending) {
 		t.Fatalf("the calendar write did not ask for approval: %v", err)
 	}
-	if err := self.requestRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.requestRecord); err != nil {
 		t.Fatal(err)
 	}
 	state, err := self.ledger.State(pending.ApprovalId)
@@ -375,7 +375,7 @@ func (self *userCalendarApprovals) approve(ctx context.Context, t testing.TB, ac
 	if _, err := self.approveRecord.Approvals().FileDecision(ctx, pendingItems[index].LogId, encoded, nil); err != nil {
 		t.Fatalf("publish the signed calendar selection: %v", err)
 	}
-	if err := self.approveRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.approveRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {

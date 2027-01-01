@@ -518,7 +518,7 @@ func TestE2eUserHuman10Enclave(t *testing.T) {
 		submit("ur bash", 1)
 		terminal := <-typedAtTerminal
 		if terminal.err != nil {
-			t.Fatalf("ur bash ended with %v\n%s", terminal.err, terminal.output)
+			t.Fatalf("ur bash --enclave ended with %v\n%s", terminal.err, terminal.output)
 		}
 		requireMarked("ur bash", terminal.output, 1)
 

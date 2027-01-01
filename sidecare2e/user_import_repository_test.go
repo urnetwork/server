@@ -385,7 +385,7 @@ func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.
 	awaitThrLeft(ctx, t, self.phone.app, "the phone to list "+branch+" as "+what, func(review *sidecar.ThreadReview) bool {
 		found = nil
 		// the desk's record goes out only as the case sends it, as in awaitCard; one it adds to meanwhile, at the next look
-		self.desk.record.Flush(ctx)
+		flushCaseRecord(ctx, self.desk.record)
 		for _, group := range review.Groups {
 			for _, row := range group.Rows {
 				if row.Branch == branch && row.What == what {

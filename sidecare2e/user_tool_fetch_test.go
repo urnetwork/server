@@ -262,7 +262,7 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 		}
 
 		// Her phone reads the same pages from the signed session.
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatalf("publish the session: %v", err)
 		}
 		runId := agent.Run().Id()

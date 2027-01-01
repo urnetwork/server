@@ -428,7 +428,7 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 			t.Fatalf("the install came to %+v with %d branches kept", installed, len(world.link.installs))
 		}
 		world.commit(ctx, t, repository, "Merge the kept install", world.link.installs[0].Files)
-		if err := world.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, world.writer); err != nil {
 			t.Fatal(err)
 		}
 		world.agent(repository, "guardrails", func(_ int, _ sidecar.ProgramTemplateFixRequest, tree map[string]string) string {

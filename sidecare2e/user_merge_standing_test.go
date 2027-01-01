@@ -172,7 +172,7 @@ func (self *merge15Desk) checkDisclosed(ctx context.Context, t testing.TB, diges
 // Every entry of kind in Dana's vault, as her phone verified it, with its body.
 func (self *merge15Desk) entries(ctx context.Context, t testing.TB, kind sidecar.RecordKind) []*sidecar.RecordReadEntry {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	reader := self.answers.Reader()
@@ -487,7 +487,7 @@ func (self *merge15Desk) requireWaits(ctx context.Context, t testing.TB, digest 
 		t.Fatalf("wait for %s's run to start: %v; %s", digest.name, ctx.Err(), self.standing())
 	}
 	change()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	digest.started.Release()
@@ -553,7 +553,7 @@ func TestE2eUserMerge15(t *testing.T) {
 				if err := approver.Cancel(ctx, digest.approval, sidecar.SidecarActConfirmed); err != nil {
 					t.Fatalf("Dana takes her approval back on her phone: %v", err)
 				}
-				if err := desk.answers.Flush(ctx); err != nil {
+				if err := flushCaseRecord(ctx, desk.answers); err != nil {
 					t.Fatal(err)
 				}
 			}},

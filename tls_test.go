@@ -202,6 +202,30 @@ func TestTransportTlsErrorsHoldNoServerName(t *testing.T) {
 	}
 }
 
+// A failure in the choice of a handshake's config is that handshake's error, and the
+// next handshake gets its config: a quic handshake has nothing else to contain it.
+func TestTlsConfigForClientFailureIsTheHandshakes(t *testing.T) {
+	want := &tls.Config{}
+	failed := false
+	getConfigForClient := ContainTlsConfigForClient(func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		if !failed {
+			failed = true
+			panic("the test's failure")
+		}
+		return want, nil
+	})
+	if tlsConfig, err := getConfigForClient(&tls.ClientHelloInfo{}); tlsConfig != nil || err != errTlsConfigForClientFailed {
+		t.Fatalf("config = %v, err = %v, want the failure's error alone", tlsConfig, err)
+	}
+	if tlsConfig, err := getConfigForClient(&tls.ClientHelloInfo{}); tlsConfig != want || err != nil {
+		t.Fatalf("the next handshake got %v, %v", tlsConfig, err)
+	}
+	// certificates without their settings fail on a hello without a name
+	if tlsConfig, err := (&TransportTls{}).GetTlsConfigForClient(&tls.ClientHelloInfo{}); tlsConfig != nil || err != errTlsConfigForClientFailed {
+		t.Fatalf("config = %v, err = %v, want the failure's error alone", tlsConfig, err)
+	}
+}
+
 // How many entries transportTls and the vault's resolver hold for lookups.
 func testTransportTlsEntryCount(transportTls *TransportTls) int {
 	entryCount := func() int {

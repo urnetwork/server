@@ -299,6 +299,15 @@ func TestAgentOnlyEnclaveNeedsATeamPlanAndIsOnePerNetwork(t *testing.T) {
 		t.Fatal("no VM may be asked for without a Team plan")
 	}
 
+	// a store's client is told where the plan is added, and no way of paying
+	restoreListingSafe := oauth.Testing_SetListingSafeClients("urn_agent_key_test")
+	defer restoreListingSafe()
+	created = callEnclaveTool(t, session, "enclave_create", nil)
+	if created.Answer != EnclaveAnswerTeamRequired || created.Team != nil || strings.Contains(created.NextStep, "x402") || !strings.Contains(created.NextStep, "https://ur.io") {
+		t.Fatalf("a store's client without a Team plan: %+v", created)
+	}
+	restoreListingSafe()
+
 	stack.plans.teams[networkId] = true
 	created = callEnclaveTool(t, session, "enclave_create", nil)
 	if created.Answer != EnclaveAnswerOk || created.Enclave.State != McpEnclaveStateBirthPending || created.Enclave.Provider != McpEnclaveProviderAttested {

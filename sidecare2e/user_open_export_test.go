@@ -137,7 +137,7 @@ type open10Record struct {
 // Has Dana's phone read the vault with what both her devices filed, and answers its entries.
 func (self *open10Record) entries(ctx context.Context) ([]*sidecar.RecordReadEntry, error) {
 	stack := self.stack
-	if err := errors.Join(stack.writer.Flush(ctx), stack.phoneRecord.Flush(ctx)); err != nil {
+	if err := errors.Join(flushCaseRecord(ctx, stack.writer), flushCaseRecord(ctx, stack.phoneRecord)); err != nil {
 		return nil, err
 	}
 	reader := stack.phoneRecord.Reader()

@@ -263,7 +263,7 @@ func runUserLife7HostedWake(t *testing.T, qualification *userLife7Qualification,
 		if err := owner.Authorize(ctx, action, nil); !errors.As(err, &pending) {
 			t.Fatalf("the laptop did not file a pending approval: %v", err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		noticeDone := make(chan error, 1)

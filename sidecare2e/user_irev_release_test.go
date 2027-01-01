@@ -284,7 +284,7 @@ func (self *userReviewDesk) approve(ctx context.Context, t testing.TB, laptop *u
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	self.decided(ctx, t, request, laptop.core, sdk.SidecarDecisionApprove)
@@ -311,7 +311,7 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	pause := uint32(60)
@@ -361,7 +361,7 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 	if filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || filed.ScheduleEntryId == nil || !self.calendar.Now().Before(target) {
 		t.Fatalf("late or unsigned activation: %s", raw)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	awaitPassiveVaultT3(t, ctx, "signed program and active personal schedule", func(ctx context.Context) (bool, error) {
@@ -452,7 +452,7 @@ func (self *userReviewDesk) listed(ctx context.Context, t testing.TB, name strin
 // record has reached it.
 func (self *userReviewDesk) followed(ctx context.Context, t testing.TB, name string, delivery *userReviewDelivery, outcome string) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	shown := ""

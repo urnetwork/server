@@ -856,7 +856,7 @@ func TestE2eUserIrev10(t *testing.T) {
 			desktop := mail.mailbox.Reader.Sidecar().Identity()
 			switched := qualification.disturb(t, mail.world, userLostPushOf(desktop.ClientId, mail.vault, nil))
 			desk.terminal.switches(t, ctx, irevDesktop, "Turn off independent review for unattended runs?", "none", "--default")
-			if err := desk.writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, desk.writer); err != nil {
 				t.Fatal(err)
 			}
 			switched()

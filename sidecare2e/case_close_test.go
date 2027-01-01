@@ -920,7 +920,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			_, redisKeyCount, rowCount := storesReport.Counts()
 			reading.Looked("Redis keys", redisKeyCount)
 			reading.Looked("table rows", rowCount)
-			if tables := storesReport.TablesNotRead(); 0 < len(tables) {
+			if tables := storesReport.TablesNotReadNotes(); 0 < len(tables) {
 				reading.Findf("the scan found no table for %s", strings.Join(tables, ", "))
 			}
 			return reading, nil

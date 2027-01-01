@@ -69,9 +69,13 @@ func communityTestProBalance(networkId server.Id) *model.TransferBalance {
 	}
 }
 
-// api holds networkId's log from now on, as after an adoption.
+// api holds the log of networkId, a Pro network, from now on, as after an adoption. A binary that links no heads (MG2)
+// takes every Pro network's log for api's by its plan alone, and keeps no row of it.
 func communityTestHosted(tb testing.TB, ctx context.Context, networkId server.Id) {
 	tb.Helper()
+	if !server.SidecarMg2Linked() {
+		return
+	}
 	chain := sha256.Sum256([]byte("a hosted head"))
 	if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, chain[:], false); err != nil {
 		tb.Fatal(err)

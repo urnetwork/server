@@ -431,7 +431,7 @@ func (self *churnLoadCase) checkMailboxes(phase string) {
 				if held <= 1 {
 					continue
 				}
-				if reason := self.mailLedger.mayRepeat(expected, network.Domain); reason != "" {
+				if reason := self.mailLedger.mayRepeat(expected); reason != "" {
 					t.Logf("%s: %s holds %s %d times: %s", phase, mailbox.Name, expected.Token, held, reason)
 					continue
 				}
@@ -469,7 +469,7 @@ func (self *churnLoadCase) awaitMailboxes(ctx context.Context, network *mailNetw
 			for _, expected := range self.mailLedger.all() {
 				for _, mailbox := range network.Mailboxes {
 					what := expected.Token + " in " + mailbox.Name
-					if slices.Contains(expected.Mailboxes, mailbox.Name) && len(counts.received[expected.Token][mailbox.Name]) == 0 && !reported[what] {
+					if slices.Contains(expected.Mailboxes, mailbox.Name) && len(counts.received[expected.Token][mailbox.Name]) == 0 && !reported[what] && expected.MayLack(network.Domain) == "" {
 						missing = append(missing, what)
 					}
 				}

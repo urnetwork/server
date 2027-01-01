@@ -40,7 +40,7 @@ func startUserDay4Agents(ctx context.Context, t testing.TB, repoId sidecar.Id, l
 		record, directory := userDayTeamRecord(ctx, t, device)
 		agent := &userDay4Agent{person: person, record: record, directory: directory}
 		agent.agent = newUserDayTeamAgent(ctx, t, device, directory, repoId, name)
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatalf("%s's agent publishes its run: %v", person.member.Name, err)
 		}
 		return agent
@@ -68,7 +68,7 @@ func (self *userDay4Agents) claimWhileDown(ctx context.Context, t testing.TB, te
 func (self *userDay4Agents) handOver(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
 	leaving, staying := self.leaving, self.staying
-	if err := staying.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, staying.record); err != nil {
 		t.Fatalf("%s's agent publishes the claim it made during the outage: %v", staying.person.member.Name, err)
 	}
 	// what the directory's own schedule does at its next sync: a claim the card could not take is written then

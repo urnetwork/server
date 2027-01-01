@@ -733,7 +733,7 @@ func queueUserHelpMcp(t testing.TB, ctx context.Context, session *mcpclient.Clie
 	if err != nil || queued.Outcome != sidecar.SupportOutcomeApprovalPending || queued.ClientRef == "" {
 		t.Fatalf("MCP did not ask Sam before sending the draft: %+v, %v", queued, err)
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	return help1ClientRef(t, queued.ClientRef), approvalId

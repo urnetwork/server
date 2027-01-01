@@ -77,7 +77,7 @@ func approveUserDayTeamShare(ctx context.Context, t testing.TB, sharing *ItBridg
 		!slices.Equal(action.GetGrantAllow(), []string{"dial"}) || request.Request.GetUses() != 1 {
 		t.Fatal("Ana's stored request did not name the original one-use partner dial grant")
 	}
-	if err := requesterRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, requesterRecord); err != nil {
 		t.Fatalf("publish Ana's pending demo request: %v", err)
 	}
 	if _, err := confirmer.Follower().Client().WaitFor(ctx, requester.Follower().Client().Pin().GetVersion()); err != nil {

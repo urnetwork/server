@@ -31,12 +31,11 @@
 // The checks, at the end, are strict:
 //   - every message reaches each mailbox it names exactly once, whatever aliases of that mailbox it names, and no
 //     mailbox holds another's: a mailbox's received entries are exactly the messages that name it, and its sent copies
-//     exactly its own member's sends (§15.10's step 2). One exception, which the design makes (§14.4's outcomes, §15.5's
-//     retry, §22.7: mail claims no exactly-once SMTP), and only where the case saw its cause: a message may reach a
-//     domain twice where a cut ended an attempt at it after the message's last byte and before the answer, so the
-//     retry may deliver what the first took (an internet delivery's DeliverMail error at the DATA's end with no reply;
-//     a prover host's attempt with no result after its last part), or where the prover host's restart left the
-//     domain unended in or/, which the new composition sends again (SmtpSendResult.ResentDomains); each is logged
+//     exactly its own member's sends (§15.10's step 2). Two exceptions, which the design makes, each only where the
+//     case saw its cause, and logged. An internet sender's message may come twice where a cut ended a delivery after
+//     the message's last byte and before the answer, since that sender tries again (§15.5; DeliverMail's error at the
+//     DATA's end with no reply). A network's own send never comes twice (owner decision 1214): where a cut ended its
+//     attempt there, its outcome is unconfirmed for good, nothing sends it again, and it came once or not at all
 //   - every body reads back as sent and from its sender, and verifies: a network's internet mail passes DKIM under its
 //     network's key at each receiver and at the internet MX, and the internet sender's reads its kind's verdicts (SPF,
 //     DKIM, DMARC, the forward-confirmed PTR) with §15.9's spam filing, deposited and answered 250 whatever they are
@@ -64,6 +63,11 @@
 //     left them standing (question personal-group-deposit-group-deposits-classed-receipts, QD-1181).
 //     ingest-receipts-owner-bound (sidecar 6fdaa49c, 05687327) classes such a depositor as a read receipt's only in an
 //     owner-bound repo, and the case passed in full on it (2026-11-22), its group mailboxes included
+//   - on candidate 1207 (2026-12-31), the second network's reader listed a message with no subject that no sender sent:
+//     the first network's prover host was stopped in the middle of a send, and go-smtp, which took the connection's end
+//     for the end of the BDAT chunk, handed the receiver's session what had come of the message as the whole one. The
+//     receiver deposited it, and then the whole message too, which the new prover host sent. go-smtp's fork ends such a
+//     transfer as a reset does (sidecar's third_party/go-smtp/URNETWORK.md, the fourth change)
 //
 // The churn case met one more loss in a group mailbox, under racing ingest pushes, which mail-group-ingest-loss fixed
 // (churn_load_test.go's header). On every fix, e2e-headers-final's run passed the case and
@@ -332,8 +336,7 @@ func (self *mailNetwork) MailboxByRepo(repoId sidecar.Id) *mailMailbox {
 
 // Whether an attempt of one of the prover host's compositions at sendId's domain ended with neither an error-free end
 // nor an answer to its message, after it submitted its last part, which its message's bytes follow: the MX may have
-// taken the message then, so the sender's retry, which an attempt with no result schedules, may deliver it there again
-// (§15.5's 250 follows the deposit; §14.4 and §22.7 claim no exactly-once SMTP). Read once every send has ended.
+// taken the message then, and nothing sends it again (owner decision 1214).
 func (self *mailNetwork) CutAfterMessage(sendId sidecar.Id, domain string) bool {
 	provers := func() []*WorldMailSender {
 		self.proverLock.Lock()
@@ -349,7 +352,7 @@ func (self *mailNetwork) CutAfterMessage(sendId sidecar.Id, domain string) bool 
 				continue
 			}
 			lastSubmitted := slices.ContainsFunc(send.Parts, func(part *sidecar.SmtpProofPart) bool { return part.Last })
-			if send.Err != nil && send.Result == nil && lastSubmitted {
+			if send.Err != nil && (send.Result == nil || send.Result.Unconfirmed) && lastSubmitted {
 				return true
 			}
 		}
@@ -437,6 +440,10 @@ func mailOutcomeName(kind sidecar.SmtpOutcomeKind) string {
 		return "tls_refused"
 	case sidecar.SmtpOutcomeFailed:
 		return "failed"
+	case sidecar.SmtpOutcomeCancelled:
+		return "cancelled"
+	case sidecar.SmtpOutcomeUnconfirmed:
+		return "unconfirmed"
 	}
 	return fmt.Sprintf("outcome %d", uint32(kind))
 }
@@ -453,8 +460,7 @@ func (self *mailNetwork) WakeProver() {
 }
 
 // Restarts the prover host's composition on its stores (World.RestartMailSender), and answers the effect keys and
-// domains its stop left unended in the member's or/, whose sends the new composition may send again
-// (SmtpSendResult.ResentDomains).
+// domains its stop left unended in the member's or/, which the new composition goes on with.
 func (self *mailNetwork) RestartProver(ctx context.Context, world *World, settings *mailConcurrencySettings) (map[string][]string, error) {
 	self.proverLock.Lock()
 	defer self.proverLock.Unlock()
@@ -500,7 +506,8 @@ func mailUnendedOutcomes(ctx context.Context, client *sidecar.MailClient) (map[s
 // Whether kind ends a domain's send (smtp_outbox.go's smtpOutcomesEnded).
 func mailOutcomeEnded(kind sidecar.SmtpOutcomeKind) bool {
 	switch kind {
-	case sidecar.SmtpOutcomeSent, sidecar.SmtpOutcomeRefused, sidecar.SmtpOutcomeTooLarge, sidecar.SmtpOutcomeTlsRefused, sidecar.SmtpOutcomeFailed:
+	case sidecar.SmtpOutcomeSent, sidecar.SmtpOutcomeRefused, sidecar.SmtpOutcomeTooLarge, sidecar.SmtpOutcomeTlsRefused, sidecar.SmtpOutcomeFailed,
+		sidecar.SmtpOutcomeCancelled, sidecar.SmtpOutcomeUnconfirmed:
 		return true
 	}
 	return false
@@ -797,15 +804,13 @@ type mailLedger struct {
 	stateLock sync.Mutex
 	byToken   map[string]*mailExpected
 	tokens    []string
-	// the domains a prover host's restart left unended, by effect key, which may take their send twice
-	resendable map[string][]string
 	// the internet sender's deliveries, by token, one of whose attempts was cut after its message's last byte, before
 	// the DATA's end was answered, so the receiver may have deposited it then
 	cut map[string]bool
 }
 
 func newMailLedger() *mailLedger {
-	return &mailLedger{byToken: map[string]*mailExpected{}, resendable: map[string][]string{}, cut: map[string]bool{}}
+	return &mailLedger{byToken: map[string]*mailExpected{}, cut: map[string]bool{}}
 }
 
 func (self *mailLedger) add(expected *mailExpected) error {
@@ -836,15 +841,6 @@ func (self *mailLedger) all() []*mailExpected {
 	return expected
 }
 
-// Keeps what a prover host's restart left unended as resendable.
-func (self *mailLedger) addResendable(unended map[string][]string) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	for effectKey, domains := range unended {
-		self.resendable[effectKey] = append(self.resendable[effectKey], domains...)
-	}
-}
-
 // Notes that one of token's deliveries was cut after its message's last byte, before the DATA's end was answered.
 func (self *mailLedger) addCut(token string) {
 	self.stateLock.Lock()
@@ -852,34 +848,24 @@ func (self *mailLedger) addCut(token string) {
 	self.cut[token] = true
 }
 
-// Why expected may have reached domain twice (the file's header's exception), "" where it may not: the internet
-// sender's delivery a cut ended after its message's last byte, which the sender retried; a network's send whose domain
-// a prover host's restart left unended in or/, which the new composition sends again (SmtpSendResult.ResentDomains); or
-// one an attempt of its prover host's was cut at after its message, which the sender retries.
-func (self *mailLedger) mayRepeat(expected *mailExpected, domain string) string {
-	if expected.FromInternet {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.cut[expected.Token] {
-			return "a cut ended one of its deliveries after the message's last byte, before the DATA's end was answered, and the sender retried it (§15.5)"
-		}
-		return ""
-	}
-	if expected.Sent == nil || len(expected.Sent.EffectKey) == 0 {
-		return ""
-	}
-	resendable := func() bool {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		return slices.Contains(self.resendable[string(expected.Sent.EffectKey)], domain)
-	}()
-	switch {
-	case resendable:
-		return "its prover host's restart cut its send before the result, and the new composition sent it again (§14.4, §22.7)"
-	case expected.Network.CutAfterMessage(expected.Sent.SendId, domain):
-		return "a cut ended its prover host's attempt after its message, before the MX's answer, and the sender retried it (§14.4, §22.7)"
+// Why expected may have come twice (the file's header's first exception), "" where it may not: the internet sender's
+// delivery that a cut ended after its message's last byte, which that sender retried.
+func (self *mailLedger) mayRepeat(expected *mailExpected) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if expected.FromInternet && self.cut[expected.Token] {
+		return "a cut ended one of its deliveries after the message's last byte, before the DATA's end was answered, and the sender retried it (§15.5)"
 	}
 	return ""
+}
+
+// Why expected, a network's send, may never have reached domain (the file's header's second exception), "" where it
+// must have: its attempt there was cut after its message, so its outcome is unconfirmed and nothing sends it again.
+func (self *mailExpected) MayLack(domain string) string {
+	if self.FromInternet || self.Network == nil || self.Sent == nil || !self.Network.CutAfterMessage(self.Sent.SendId, domain) {
+		return ""
+	}
+	return "a cut ended its prover host's attempt after its message, before the MX's answer, which leaves it unconfirmed (§14.5)"
 }
 
 // Whether err, a DeliverMail's, ended its session after the message's last byte was written and before an answer to
@@ -1219,6 +1205,38 @@ func mailCountMailbox(network *mailNetwork, entries []*sidecar.MailViewEntry, le
 	return counts
 }
 
+// What tells one entry of a mailbox from another when a check fails on it, whatever its subject: how it came there and
+// into which mailbox, what the message says of itself, and when it was received, to the log's own milliseconds. A
+// message of 0 bytes, or one with no From, never came whole from a sender of the cases.
+func mailDescribeEntry(network *mailNetwork, entry *sidecar.MailViewEntry) string {
+	row := entry.Entry
+	where := "repo " + entry.RepoId.String()
+	if mailbox := network.MailboxByRepo(entry.RepoId); mailbox != nil {
+		where = mailbox.Name
+	}
+	came := "a same-network deposit"
+	switch {
+	case mailSentCopy(entry, nil):
+		came = "a sent copy"
+	case row.GetMerged():
+		came = "a merged message"
+	case row.GetAuthResults() != nil:
+		came = fmt.Sprintf("a receiver's deposit (%v)", row.GetAuthResults())
+	}
+	return fmt.Sprintf("%s in %s: id %x, to %q, from %q, subject %q, message id %q, %d bytes, received %s, starting %q, %v, spam %t, waiting %t",
+		came, where, row.GetId(), row.GetAddress(), row.GetFrom(), row.GetSubject(), row.GetMessageId(), row.GetSize(),
+		time.UnixMilli(int64(row.GetTime())).UTC().Format("2006-01-02 15:04:05.000"), row.GetSnippet(), row.GetTlsLabel(), entry.Spam, entry.Waiting)
+}
+
+// mailDescribeEntry for each of entries, one a line.
+func mailDescribeEntries(network *mailNetwork, entries []*sidecar.MailViewEntry) string {
+	lines := []string{}
+	for _, entry := range entries {
+		lines = append(lines, "\n  "+mailDescribeEntry(network, entry))
+	}
+	return strings.Join(lines, "")
+}
+
 // Waits until network's reader lists every message ledger names each of its mailboxes for, received there, and its
 // sent copies, then answers its entries: the reader's ingest runs at each deposit's hint, with no hook a test reads, so
 // the list is read every RetryInterval within timeout, the network's prover host woken each time. Past timeout, the
@@ -1242,7 +1260,7 @@ func awaitMailMailbox(ctx context.Context, network *mailNetwork, ledger *mailLed
 			counts := mailCountMailbox(network, entries, ledger)
 			for _, expected := range ledger.all() {
 				for _, mailbox := range network.Mailboxes {
-					if slices.Contains(expected.Mailboxes, mailbox.Name) && len(counts.received[expected.Token][mailbox.Name]) == 0 {
+					if slices.Contains(expected.Mailboxes, mailbox.Name) && len(counts.received[expected.Token][mailbox.Name]) == 0 && expected.MayLack(network.Domain) == "" {
 						missing = append(missing, expected.Token+" in "+mailbox.Name)
 					}
 				}
@@ -1279,7 +1297,7 @@ func awaitMailInternetMx(ctx context.Context, world *World, ledger *mailLedger, 
 				taken[message.Token] += 1
 			}
 			for _, expected := range ledger.all() {
-				if expected.Internet && taken[expected.Token] == 0 {
+				if expected.Internet && taken[expected.Token] == 0 && expected.MayLack(world.dnssec.sender.Domain()) == "" {
 					missing = append(missing, expected.Token)
 				}
 			}
@@ -1320,7 +1338,8 @@ func mailMxMessages(world *World) ([]*mailMxMessage, error) {
 }
 
 // Waits until every send of ledger's that queued internet mail holds a sent outcome for each of its domains in its
-// member's or/, as SendResult reads it, and answers each by token.
+// member's or/, as SendResult reads it, or an unconfirmed one where its attempt was cut (mailExpected.MayLack), and
+// answers each by token.
 func awaitMailOutcomes(ctx context.Context, world *World, ledger *mailLedger, settings *mailConcurrencySettings) (map[string]*sidecar.SmtpSendResult, error) {
 	results := map[string]*sidecar.SmtpSendResult{}
 	for _, expected := range ledger.all() {
@@ -1332,7 +1351,7 @@ func awaitMailOutcomes(ctx context.Context, world *World, ledger *mailLedger, se
 				return false
 			}
 			for _, outcome := range result.Domains {
-				if outcome.Outcome != sidecar.SmtpOutcomeSent {
+				if outcome.Outcome != sidecar.SmtpOutcomeSent && (outcome.Outcome != sidecar.SmtpOutcomeUnconfirmed || expected.MayLack(outcome.Domain) == "") {
 					return false
 				}
 			}
@@ -1688,7 +1707,6 @@ func TestE2eMailConcurrency(t *testing.T) {
 				if err != nil {
 					return fmt.Errorf("%s's prover host's restart: %w", networks[0].Name, err)
 				}
-				ledger.addResendable(unended)
 				t.Logf("%s's prover host restarted with %d sends unended in its member's or/, the prover hosts having started %d SMTP attempts", networks[0].Name, len(unended), attempts())
 				return nil
 			},
@@ -1889,17 +1907,17 @@ func mailCheckDepositRefusal(ctx context.Context, t testing.TB, world *World, se
 }
 
 // Holds network's mailboxes to ledger (the file's header): each message received exactly once in each mailbox it
-// names, the one exception aside, and in no other, nothing in a repo that is none of the network's mailboxes, every
+// names, the header's exceptions aside, and in no other, nothing in a repo that is none of the network's mailboxes, every
 // sent copy its own member's send's and each such send's kept once, and every received copy read back and verified;
 // adds the bytes of each message the network took through mxedge to its count, once however many of its mailboxes took
 // it, and of each a network sent it through smtpedge to the sender's.
 func mailCheckMailbox(ctx context.Context, t testing.TB, world *World, network *mailNetwork, ledger *mailLedger, entries []*sidecar.MailViewEntry, mxByteCounts map[string]int64, smtpByteCounts map[string]int64) {
 	counts := mailCountMailbox(network, entries, ledger)
 	for _, entry := range counts.foreign {
-		t.Errorf("%s's reader lists %q, which no sender of the case sent", network.Name, entry.Entry.GetSubject())
+		t.Errorf("%s's reader lists a message no sender of the case sent, %s", network.Name, mailDescribeEntry(network, entry))
 	}
 	for _, entry := range counts.stray {
-		t.Errorf("%s's reader lists %q in repo %s, none of the network's mailboxes", network.Name, entry.Entry.GetSubject(), entry.RepoId)
+		t.Errorf("%s's reader lists a message in none of the network's mailboxes, %s", network.Name, mailDescribeEntry(network, entry))
 	}
 	for _, expected := range ledger.all() {
 		var taken *sidecar.MailViewEntry
@@ -1908,23 +1926,28 @@ func mailCheckMailbox(ctx context.Context, t testing.TB, world *World, network *
 			names := slices.Contains(expected.Mailboxes, mailbox.Name)
 			switch {
 			case !names && 0 < len(received):
-				t.Errorf("%s received %d copies of %s, which names only %v: another mailbox's mail", mailbox.Name, len(received), expected.Token, expected.Mailboxes)
-			case names && len(received) == 2 && expected.Network != network && ledger.mayRepeat(expected, network.Domain) != "":
-				t.Logf("%s received %s twice: %s", mailbox.Name, expected.Token, ledger.mayRepeat(expected, network.Domain))
+				t.Errorf("%s received %d copies of %s, which names only %v: another mailbox's mail%s", mailbox.Name, len(received), expected.Token, expected.Mailboxes, mailDescribeEntries(network, received))
+			case names && len(received) == 2 && ledger.mayRepeat(expected) != "":
+				t.Logf("%s received %s twice: %s", mailbox.Name, expected.Token, ledger.mayRepeat(expected))
+			case names && len(received) == 0 && expected.MayLack(network.Domain) != "":
+				t.Logf("%s never received %s: %s", mailbox.Name, expected.Token, expected.MayLack(network.Domain))
 			case names && len(received) != 1:
-				t.Errorf("%s received %d copies of %s, not 1", mailbox.Name, len(received), expected.Token)
+				t.Errorf("%s received %d copies of %s, not 1%s", mailbox.Name, len(received), expected.Token, mailDescribeEntries(network, received))
 			}
 			if !names || len(received) == 0 {
 				continue
 			}
 			taken = received[0]
-			read, err := mailReadEntry(ctx, network.ReaderMail, received[0])
-			if err != nil {
-				t.Errorf("%s's read of %s in %s: %v", network.Reader.Name, expected.Token, mailbox.Name, err)
-				continue
-			}
-			if err := mailCheckRead(world, network, expected, read); err != nil {
-				t.Errorf("%s: %v", mailbox.Name, err)
+			// each copy, where a message may come twice: neither may be cut short
+			for _, entry := range received {
+				read, err := mailReadEntry(ctx, network.ReaderMail, entry)
+				if err != nil {
+					t.Errorf("%s's read of %s in %s: %v", network.Reader.Name, expected.Token, mailbox.Name, err)
+					continue
+				}
+				if err := mailCheckRead(world, network, expected, read); err != nil {
+					t.Errorf("%s: %v; %s", mailbox.Name, err, mailDescribeEntry(network, entry))
+				}
 			}
 		}
 		sentCopies := counts.sent[expected.Token]
@@ -1950,8 +1973,8 @@ func mailCheckMailbox(ctx context.Context, t testing.TB, world *World, network *
 	}
 }
 
-// Holds the internet MX to ledger: each send naming the internet sender's domain taken exactly once, the one
-// exception aside, from its network's bounce address under the network's DKIM key, and nothing else; adds each
+// Holds the internet MX to ledger: each send naming the internet sender's domain taken exactly once, an unconfirmed
+// one aside, from its network's bounce address under the network's DKIM key, and nothing else; adds each
 // message's bytes to its sender's smtpedge count.
 func mailCheckInternetMx(ctx context.Context, t testing.TB, world *World, ledger *mailLedger, inbox string, messages []*mailMxMessage, smtpByteCounts map[string]int64) {
 	taken := map[string][]*mailMxMessage{}
@@ -1969,8 +1992,9 @@ func mailCheckInternetMx(ctx context.Context, t testing.TB, world *World, ledger
 		}
 		messages := taken[expected.Token]
 		switch {
-		case len(messages) == 2 && ledger.mayRepeat(expected, world.dnssec.sender.Domain()) != "":
-			t.Logf("the internet MX took %s twice: %s", expected.Token, ledger.mayRepeat(expected, world.dnssec.sender.Domain()))
+		case len(messages) == 0 && expected.MayLack(world.dnssec.sender.Domain()) != "":
+			t.Logf("the internet MX never took %s: %s", expected.Token, expected.MayLack(world.dnssec.sender.Domain()))
+			continue
 		case len(messages) != 1:
 			t.Errorf("the internet MX took %s %d times, not once", expected.Token, len(messages))
 			continue
@@ -1990,7 +2014,7 @@ func mailCheckInternetMx(ctx context.Context, t testing.TB, world *World, ledger
 }
 
 // Holds network's member's outbox to ledger: one or/ record a send that queued internet mail, its effect key the one
-// the send was answered, each of its domains sent, and no record for any other key; and each o/ entry still kept a
+// the send was answered, each of its domains sent or unconfirmed after a cut, and no record for any other key; and each o/ entry still kept a
 // send's, signed by the device that sent it, naming that send and exactly its internet recipients.
 func mailCheckOutbox(ctx context.Context, t testing.TB, network *mailNetwork, ledger *mailLedger, outcomes map[string]*sidecar.SmtpSendResult) {
 	mailbox, err := network.SenderMails[0].SmtpMailbox()
@@ -2025,7 +2049,7 @@ func mailCheckOutbox(ctx context.Context, t testing.TB, network *mailNetwork, le
 		domains := []string{}
 		for _, outcome := range recorded {
 			domains = append(domains, outcome.Domain)
-			if outcome.Outcome != sidecar.SmtpOutcomeSent {
+			if outcome.Outcome != sidecar.SmtpOutcomeSent && (outcome.Outcome != sidecar.SmtpOutcomeUnconfirmed || expected.MayLack(outcome.Domain) == "") {
 				t.Errorf("%s's or/ holds %s's domain %s %s, not sent", network.Name, expected.Token, outcome.Domain, mailOutcomeName(outcome.Outcome))
 			}
 		}

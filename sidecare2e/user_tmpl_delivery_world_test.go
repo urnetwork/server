@@ -333,7 +333,7 @@ func (self *tmplDeliveryWorld) waiting(ctx context.Context, t testing.TB, line s
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the phone to ask "+line, func(step context.Context) (bool, error) {
-		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
+		if err := flushCaseRecord(step, self.roomRecord); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}
 		pending := self.phone.app.GetApprovals().GetPending()
@@ -362,7 +362,7 @@ func (self *tmplDeliveryWorld) answer(ctx context.Context, t testing.TB, shown *
 	s12SdkResult(ctx, t, "answer the program's pull request", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(self.phone.app.GetApprovals(), shown, decision, callback)
 	})
-	if err := self.answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.answers); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.roomGate.Inbox().Poll(ctx); err != nil {
@@ -396,7 +396,7 @@ func (self *tmplDeliveryWorld) result(ctx context.Context, t testing.TB, install
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the laptop to show run %d", run), func(step context.Context) (bool, error) {
-		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
+		if err := flushCaseRecord(step, self.roomRecord); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}
 		if last := self.checks(t, installed.Program).Last; last != nil {
@@ -521,7 +521,7 @@ func (self *tmplDeliveryWorld) decideFinding(ctx context.Context, t testing.TB, 
 	if err := self.laptop.app.Threads().Finish(choice, sheet.Digest); err != nil {
 		t.Fatalf("answer %q: %v", row.Title, err)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 }

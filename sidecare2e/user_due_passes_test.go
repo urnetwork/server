@@ -226,7 +226,7 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 			t.Fatalf("silence became an action %s: %v", when, err)
 		}
 	}
-	if err := home.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, home.writer); err != nil {
 		t.Fatal(err)
 	}
 	approvals := home.phone.app.GetApprovals()
@@ -261,7 +261,7 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 	s12SdkResult(ctx, t, "approve too late from the phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, approval, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := home.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, home.phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	if stored, err := home.writer.Approvals().Decision(ctx, parked.ApprovalId); err != nil || stored == nil {

@@ -138,7 +138,7 @@ func runUserCache14(t *testing.T) {
 		// each version is Dana's once her vault holds it
 		push := func() {
 			t.Helper()
-			if err := records[0].Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, records[0]); err != nil {
 				t.Fatalf("push the digest's version: %v", err)
 			}
 		}

@@ -99,6 +99,8 @@ type userFind1Journey struct {
 	mail map[string]string
 	// searches of the phone's that ended because what they searched changed
 	expiredCount int
+	// what the phone's last search said that it left out: each repo and why
+	leftOut []string
 }
 
 // A hit of the phone's search box, by what Dana reads there: a file's path, or a message's subject.
@@ -112,12 +114,17 @@ type userFindShown struct {
 func (self *userFind1Journey) search(ctx context.Context, t testing.TB, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
 	t.Helper()
 	for {
-		hits, ended := listUserFindResults(ctx, t, self.phone.app.GetSearch(), query)
-		if ended == nil {
+		hits, last, whole := listUserFindResults(ctx, t, self.phone.app.GetSearch(), query)
+		if whole {
+			self.leftOut = nil
+			for index := 0; last.Excluded != nil && index < last.Excluded.Len(); index++ {
+				row := last.Excluded.Get(index)
+				self.leftOut = append(self.leftOut, row.RepoId.String()+" "+row.Reason)
+			}
 			return hits
 		}
-		if ended.Code != sdk.SidecarSearchCodeExpired {
-			t.Fatalf("search did not complete: %+v", ended)
+		if last.Code != sdk.SidecarSearchCodeExpired {
+			t.Fatalf("search did not complete: %+v", last)
 		}
 		self.expiredCount += 1
 	}
@@ -193,7 +200,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 	}
 	if err := waitUserFind(ctx, t, func() error {
 		if listed, want := names(self.shown(ctx, t, "harbo", 50)), self.scan("harbo"); !slices.Equal(listed, want) {
-			return fmt.Errorf("it shows %q, wanted %q", listed, want)
+			return fmt.Errorf("it shows %q, wanted %q; it said that it left out %q", listed, want, self.leftOut)
 		}
 		return nil
 	}); err != nil {
@@ -208,7 +215,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 			}
 		}
 		if listed, want := names(exact), self.scan(query); !slices.Equal(listed, want) {
-			t.Fatalf("the phone's search for %q shows %q, the scan %q", query, listed, want)
+			t.Fatalf("the phone's search for %q shows %q, the scan %q; it said that it left out %q", query, listed, want, self.leftOut)
 		}
 	}
 	typo := self.shown(ctx, t, "habror", 50)

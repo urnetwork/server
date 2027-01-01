@@ -519,7 +519,7 @@ func (self *userWeb1World) checkReceipts(ctx context.Context, t testing.TB) {
 		logId = self.team.RecordId()
 		self.Laptop.Stop()
 		first, _ := userDayTeamRecord(ctx, t, self.Owner)
-		ingest = func() error { return errors.Join(first.Ingester().Ingest(ctx, logId), first.Flush(ctx)) }
+		ingest = func() error { return errors.Join(first.Ingester().Ingest(ctx, logId), flushCaseRecord(ctx, first)) }
 	}
 	if err := s5Wait(ctx, func() error {
 		if err := ingest(); err != nil {

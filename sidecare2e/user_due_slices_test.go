@@ -236,7 +236,7 @@ func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	lines, _ := userProgramPi(ctx, t, writer, agent.Run().Id())

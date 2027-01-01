@@ -395,7 +395,7 @@ var hstr17FromTool = regexp.MustCompile(`\(from tool [a-z_]+\)`)
 var hstr17Ordinal = regexp.MustCompile(`<own>-[0-9]+"`)
 
 // A session's own name for a hit, a kept result or the message a note is from, and the version a write took, which counts the repo's writes.
-var hstr17Counted = regexp.MustCompile(`"(?:node|blob|vault)_(?:byte_)?count":[0-9]+|"hit_id":"[^"]*"|result_read with id "[0-9a-f]+"|"source":"[0-9a-f]{8}"|"version":[0-9]+,"push_id"`)
+var hstr17Counted = regexp.MustCompile(`"(?:node|blob)_count":[0-9]+|"size":[0-9]+,"blob_size":[0-9]+(?:,"vault_size":[0-9]+)?|"hit_id":"[^"]*"|result_read with id "[0-9a-f]+"|"source":"[0-9a-f]{8}"|"version":[0-9]+,"push_id"`)
 
 // How long ago an agent said how it is, which goes on between two listings. An answer's details leave out no seconds.
 var (
@@ -496,7 +496,7 @@ func (self *hstr17World) recorded(ctx context.Context, t testing.TB, way *hstr17
 		t.Fatal(err)
 	}
 	awaitPassiveVaultT3(t, ctx, way.agent.Name()+"'s run in the vault", func(ctx context.Context) (bool, error) {
-		if err := self.room.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.room.record); err != nil {
 			return false, err
 		}
 		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{AgentLabel: way.agent.Name()})

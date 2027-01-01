@@ -74,6 +74,11 @@ func controllerUseLocalBlobStore(t testing.TB) string {
 	if err := os.WriteFile(filepath.Join(vaultRoot, "idempotency.yml"), []byte("idempotency_pepper: provider-work-public-test-idempotency-pepper\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// So for the pepper of passwords, which a network made in the test needs: read here for the first time in the process
+	// with no file for it, it fails every later test that makes one.
+	if err := os.WriteFile(filepath.Join(vaultRoot, "password.yml"), []byte("password:\n  pepper: provider-work-public-test-password-pepper\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("WARP_VAULT_HOME", vaultRoot)
 	t.Setenv("WARP_SITE_HOME", siteRoot)
 	// A lingering in-process override must fail the fixture rather than select

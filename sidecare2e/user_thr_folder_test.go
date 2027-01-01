@@ -95,7 +95,7 @@ func (self *thrFolderHost) connect(ctx context.Context, t testing.TB, stack *due
 		t.Fatalf("acknowledge what a connected service of Dana's own reads: %v", err)
 	}
 	userRecoveryWait(ctx, t, "the laptop's reading of the acknowledged disclosure", func() (bool, error) {
-		if err := stack.phoneRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, stack.phoneRecord); err != nil {
 			return false, err
 		}
 		list, err := laptop.ComputeDisclosures(ctx, "en")
@@ -216,7 +216,7 @@ func (self *thrWorkRepo) branchAt(t testing.TB, at time.Time, branch string, fil
 	return tip
 }
 
-// What a bare ur at the laptop's terminal calls beside the Harness, and the model it picks for chats.
+// What ur harness at the laptop's terminal calls beside the Harness, and the model it picks for chats.
 func (self *dueDesk) thrFolderServe(ctx context.Context, t testing.TB, model string) {
 	t.Helper()
 	methods := slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userReviewApprovalMethods(self.laptop.Sidecar()),

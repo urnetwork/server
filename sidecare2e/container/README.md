@@ -75,7 +75,7 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 | `page` | `UR_E2E_PAGE` | the page of sidecar.ur.io with its Worker, as a release builds it and with the cases' own authorities and model (`testdata/page/testbuild/build.sh`) | `mmm`, `sdk`, `sidecar` |
 | `inst20`, `site1` | `UR_INST20_SITE`, `UR_SITE1_SITE` | ur.io's guides and CLI page, and for SITE-1 the landing page and the page Sign in with Apple comes back to, too (`testdata/inst20/stage.sh`) | `mmm`, `sdk` |
 | `web1` | `UR_WEB1_CHROMIUM_STAGE` | ur.io's sign-in page alone, for the world's issuer (`testdata/web1-browser/stage.sh`) | `mmm`, `sdk` |
-| `site7` | `UR_SITE7_SITE` | ur.io with its CLI page as it is today, and once everything that it waits for is here (`testdata/site7/stage.sh`) | `mmm`, `sdk` |
+| `site7` | `UR_SITE7_SITE` | ur.io's CLI page and docs, as they are today and with the CLI's guides published, before and after the CLI's number is measured (`testdata/site7/stage.sh`) | `mmm`, `sdk` |
 | `fl10` | `UR_FL10_SITE` | ur.io's Bot and security pages (`testdata/fl10/stage.sh`) | `mmm`, `sdk`, `sidecar` |
 | `device-page` | `UR_E2E_DEVICE_PAGE_WALK` | ur.io's page that lets a device sign in, with the site's own walk of it (`testdata/device-page/stage.sh`) | `mmm`, `sdk` |
 | `frontend` | `UR_SITE1_FRONTEND_ROOT` | the site checkout with every built page and text, and the `localizations` checkout beside it (`testdata/frontend/stage.sh`) | `mmm`, `sdk`, `sidecar`, `localizations` |

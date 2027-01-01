@@ -210,7 +210,7 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		})
 		// what waited while the vault was out of reach goes out first, so that her answers go at once
 		userRecoveryWaitWithin(ctx, t, 90*time.Second, "the phone's own writes", func() (bool, error) {
-			err := phone.record.Flush(ctx)
+			err := flushCaseRecord(ctx, phone.record)
 			return err == nil, err
 		})
 		thread := phone.phone.app.OpenSessionThreadViewController(api, "", runId.String())

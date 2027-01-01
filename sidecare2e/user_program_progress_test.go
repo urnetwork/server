@@ -244,7 +244,7 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		if model.Remaining() != 0 || len(model.Calls()) != 4 {
 			t.Fatalf("the entry agent, its review child, that one's reviewer and the entry agent told of the answer did not make one call each:\n%s", dueModelTrail(model))
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		_, entryLog := userProgramPi(ctx, t, writer, entry.Run().Id())

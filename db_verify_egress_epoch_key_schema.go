@@ -15,6 +15,8 @@ package server
 // primary empties it. The processes that hold a window's key store it again
 // within seconds, and a key another process drew for the window meanwhile
 // gives way to it (model verifyEgressKeyHolder.check).
+//
+// The key column keeps no planner statistics (key_column_statistics_schema.go).
 const verifyEgressEpochKeyTableSql = `
     CREATE UNLOGGED TABLE IF NOT EXISTS verify_egress_epoch_key (
         key_window  varchar(32) NOT NULL PRIMARY KEY,

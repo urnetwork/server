@@ -554,7 +554,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("list the repo Ben may ask for: %v", err)
 		}
-		if err := laptopRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, laptopRecord); err != nil {
 			t.Fatal(err)
 		}
 		rotation := rotateUserRecoveryCode(ctx, t, laptop.Sidecar(), team.Owner.MemberId, false)
@@ -778,7 +778,7 @@ func life7AskForRepo(ctx context.Context, t testing.TB, world *World, ben *sidec
 	if err != nil || filed == nil {
 		t.Fatalf("Ben asks to read the repo: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	return filed.RequestId

@@ -229,7 +229,7 @@ func TestE2eUserHuman5(t *testing.T) {
 		}
 		userRestoreWriteFile(t, gates, "psql.go", "")
 		if answer := <-asked; answer.err != nil || strings.TrimSpace(answer.output) != "1 row" {
-			t.Fatalf("ur bash ended with %v\n%s", answer.err, answer.output)
+			t.Fatalf("ur bash --enclave ended with %v\n%s", answer.err, answer.output)
 		}
 
 		const token = "synthetic-harbor-token-91"
@@ -362,7 +362,7 @@ for otp in "$@"; do :; done
 echo "+ demo-package@1.0.0 with $otp"
 `
 
-// HUMAN-6: Sam's recorded Claude Code session publishes from build1 through ur bash in its own shell. The dialog opens on the
+// HUMAN-6: Sam's recorded Claude Code session publishes from build1 through ur bash --enclave in its own shell. The dialog opens on the
 // device the session runs on and names the session's agent, the code goes to build1 alone, and the shell's output, the
 // transcript and the record hold the stand-in and a marker. A cancelled one publishes nothing.
 func TestE2eUserHuman6(t *testing.T) {

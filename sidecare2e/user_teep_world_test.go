@@ -416,7 +416,7 @@ func (self *userTeeWorld) requireTeepNothingSent(what string, calls int, request
 func (self *userTeePerson) requireTeepRefusalsRecorded(ctx context.Context, runIds ...sidecar.Id) {
 	t := self.world.t
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.reader.Sync(ctx, self.vaultId); err != nil {

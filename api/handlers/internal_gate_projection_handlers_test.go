@@ -73,7 +73,7 @@ func newInternalGateTestBearer(t *testing.T) (string, string) {
 
 // Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
 // decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network
-// has a Pro balance.
+// has a Pro balance, and newInternalGateTestWorld has the process look for its entry 0 where the world's log is.
 func holdInternalGateTestLog(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
 	if !server.SidecarMg2Linked() {
@@ -123,6 +123,14 @@ func newInternalGateTestWorld(t *testing.T, memberAdmitCount int, pageCount int)
 	tip, err := sequencer.Tip(ctx, networkId)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !server.SidecarMg2Linked() {
+		// with no mark, entry 0 says that api holds a Pro network's log, and this process has installed no sequencer to
+		// read it with
+		t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
+			tip, err := sequencer.Tip(ctx, networkId)
+			return tip != nil, err
+		}))
 	}
 	_, baseRows, _, _ := world.BaseOne()
 	self := &internalGateTestWorld{

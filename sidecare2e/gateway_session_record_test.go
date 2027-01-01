@@ -138,7 +138,7 @@ func checkGatewaySessionHistory(t testing.TB, ctx context.Context, world *World,
 			t.Fatal("a gateway model request used a different binding from its recorded context")
 		}
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		world.FailProgress(t, "flush gateway session history to EVS", err, nil)
 	}
 	if err := reader.Sync(ctx, vaultId); err != nil {

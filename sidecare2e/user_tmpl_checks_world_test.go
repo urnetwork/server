@@ -595,7 +595,7 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 // The approval as Dana's phone shows it, a schedule that names the repository and the program.
 func (self *tmplChecksWorld) card(ctx context.Context, t testing.TB, approvalId sidecar.Id, repository, name string) *sdk.SidecarApprovalItem {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), approvalId)
@@ -617,7 +617,7 @@ func (self *tmplChecksWorld) allow(ctx context.Context, t testing.TB, shown *sdk
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(self.phone.app.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
-	if err := self.answers.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.answers); err != nil {
 		t.Fatal(err)
 	}
 	approvalId, err := sidecar.ParseId(shown.ApprovalId.String())
@@ -654,7 +654,7 @@ func (self *tmplChecksWorld) update(ctx context.Context, t testing.TB, template,
 	if result.Pending != "" || !result.Parked {
 		t.Fatalf("the approved update of %s came to %+v", template, result)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	return result
@@ -697,7 +697,7 @@ func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request s
 		t.Fatal(err)
 	}
 	self.merge(ctx, t, repository, pull.Number, tmplChecksDana)
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	return result

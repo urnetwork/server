@@ -295,7 +295,7 @@ func (self *userFlSupportRun) send(t testing.TB, ctx context.Context, text strin
 		if err := json.Unmarshal([]byte(answer), result); err != nil {
 			t.Fatalf("support_send answered %q in the Harness", answer)
 		}
-		// the 32 digits that FakeSupport, the outbox and the record name the message by
+		// the tool writes the client_ref with dashes, and support holds the message under its 32 digits
 		result.ClientRef = help1ClientRef(t, result.ClientRef)
 	default:
 		t.Fatal("the Harness finished without support_send's answer")
@@ -675,7 +675,7 @@ func (self *userFlSupporter) ask(t testing.TB, ctx context.Context, text string,
 		t.Fatalf("the floor did not ask for %q: %+v", text, pending)
 	}
 	ask.ref, ask.id = pending.ClientRef, *pending.ApprovalId
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if self.asked[ask.id] {
@@ -721,7 +721,7 @@ func (self *userFlSupporter) decide(t testing.TB, ctx context.Context, ask *user
 // message it let go; a message nobody let go left no entry there.
 func (self *userFlSupporter) requireRecorded(t testing.TB, ctx context.Context, went, stayed []*userFlSupportAsk) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	reader := self.phoneRecord.Reader()

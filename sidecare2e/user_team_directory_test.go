@@ -156,7 +156,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("publish the private repo marker: %v", err)
 		}
-		if err := anaRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, anaRecord); err != nil {
 			t.Fatal(err)
 		}
 		if err := anaDirectory.Sync(ctx); err != nil {
@@ -768,7 +768,7 @@ func openUserTeam6Worker(ctx context.Context, t testing.TB, world *World, team *
 	if err != nil || shown == nil || !shown.On || shown.Moderated || shown.AnnouncementId == (sidecar.Id{}) || shown.Version != 1 {
 		t.Fatalf("Ana's worker setting did not produce its first announcement: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatalf("flush Ana's records after enabling her worker: %v", err)
 	}
 	item := readUserTeam6Worker(ctx, t, team.DirectoryId(), ana, ben, viewer, shown)
@@ -1633,7 +1633,7 @@ func claimUserTeam6OptedOut(ctx context.Context, t testing.TB, ana *sidecart3.T3
 	if !errors.Is(err, sidecar.ErrDirectoryRunsClaimsOff) || claim != nil {
 		t.Fatalf("a claim after the opt-out: %+v, %v", claim, err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	if err := reader.Sync(ctx); err != nil {
@@ -1655,7 +1655,7 @@ func revokeUserTeam6Repo(ctx context.Context, t testing.TB, record *sidecar.Side
 	if err != nil || published == nil || published.Item == nil {
 		t.Fatalf("publish the fixture repo name as a revocation control: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	awaitVersion := func(phase string, version uint64, display sidecar.DirectoryItemDisplay, title string) {
@@ -1679,7 +1679,7 @@ func revokeUserTeam6Repo(ctx context.Context, t testing.TB, record *sidecar.Side
 	if err != nil || revoked == nil || revoked.MarkerVersion <= published.Item.GetVersion() {
 		t.Fatalf("revoke the published fixture name: %v", err)
 	}
-	if err := record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	awaitVersion("the signed private marker after revoking the repo name", revoked.MarkerVersion, sidecar.DirectoryItemPrivate, "")

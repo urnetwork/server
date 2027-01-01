@@ -184,7 +184,7 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 		if err != nil || ref == nil || ref.LogId != vault || ref.Spooled {
 			t.Fatalf("file the observation in the member's signed record: %+v, %v", ref, err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		read, err := reader.Approvals().Verdict(ctx, pending.ApprovalId)
@@ -226,7 +226,7 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 			sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatalf("the person approves the fetch on the phone: %v", err)
 		}
-		if err := reader.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, reader); err != nil {
 			t.Fatal(err)
 		}
 		if err := gate.Inbox().Poll(ctx); err != nil {
@@ -260,7 +260,7 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 			!bytes.Equal(outcome.EffectRef, want[:]) {
 			t.Fatal("the local reserve and completed outcome did not bind the approved fetch")
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		if err := reader.Reader().Sync(ctx, vault); err != nil {

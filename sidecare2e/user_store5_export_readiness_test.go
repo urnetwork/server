@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// The ordinary CLI gives the daemon's message without the number of its
-// protocol and exits 1. The message ends with why no
+// The ordinary CLI gives the daemon's own message, without its protocol's
+// number (CO-257), and exits 1. The message ends with why no
 // generation is held: a device just let in has opened none, or none has been
 // delivered to it yet.
 const userStore5ExportKeyPending = "ur evs: gkm unavailable: no generation of the repo is held: gkm key missing: no generation of the repo is opened"
@@ -117,7 +117,7 @@ func TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability(t *testing.T) {
 	}
 }
 
-// A wrong status or message ends this readiness check without a second
+// A wrong status or message, or a number of the daemon's protocol, ends this readiness check without a second
 // read. Suffixes can carry transport failures and are not the observed result.
 func TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors(t *testing.T) {
 	for _, option := range []struct {
@@ -127,7 +127,7 @@ func TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors(t *testing.T) 
 		{userStore5ExportKeyPending + ": another failure", 1},
 		{"ur evs: gkm unavailable: no generation of the repo is held: gkm unavailable: the connection was reset", 1},
 		{"ur evs: authorization denied", 1},
-		{strings.Replace(userStore5ExportKeyPending, "gkm unavailable", "evs unavailable", 1), 1},
+		{strings.Replace(userStore5ExportKeyPending, "ur evs: ", "ur evs: daemon rpc -32002: ", 1), 1},
 		{userStore5ExportKeyPending, 2},
 	} {
 		original := userStore5TestCliExit{option.status}

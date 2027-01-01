@@ -105,7 +105,7 @@ func (self *userImportRoomWorld) share(ctx context.Context, t testing.TB, shares
 	if shared := decodeUserImport[sidecar.ProgramShareResult](t, "the approved share", raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link {
 		t.Fatalf("the approved share: %s", raw)
 	}
-	if err := self.desk.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 		t.Fatal(err)
 	}
 	shares.origin, shares.page = "https://"+host, "/"+path

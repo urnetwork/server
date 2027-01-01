@@ -138,7 +138,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		if unchanged, err := os.ReadFile(filepath.Join(workspace, "note-400.txt")); err != nil || string(unchanged) != "API fixture note 400 calls ReadOrbit.\n" {
 			t.Fatalf("the targeted edit changed an unrelated note: %v", err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		runId := agent.Run().Id()
@@ -489,7 +489,7 @@ func checkUserBot7PageTaint(ctx context.Context, t testing.TB, closing *caseClos
 	if err != nil || stored == nil || !stored.Tainted || !slices.Contains(stored.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Fatalf("the fixture page did not leave durable run taint: %v", err)
 	}
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatal(err)
 	}
 	writerId := core.Identity().SidecarId

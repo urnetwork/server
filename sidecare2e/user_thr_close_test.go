@@ -89,7 +89,7 @@ func (self *due6Desk) endThr(ctx context.Context, t testing.TB, deviceParts map[
 // what the person wrote was on a device's screen and in no service, and evs billed the network for what crossed it.
 func (self *dueDesk) closesThr(ctx context.Context, t testing.TB, closing *caseClose, written map[string]string) {
 	t.Helper()
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatalf("send the vault what the laptop wrote last: %v", err)
 	}
 	rows := func(review *sidecar.ThreadReview) []string {

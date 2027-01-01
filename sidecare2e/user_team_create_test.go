@@ -251,7 +251,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			t.Fatalf("Ana announces the shared repo: %v", err)
 		}
 		if announcement.Entry != nil {
-			if err := anaRecord.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, anaRecord); err != nil {
 				t.Fatalf("publish Ana's directory announcement: %v", err)
 			}
 		}

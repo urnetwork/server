@@ -1,0 +1,269 @@
+{
+  "switches": {
+    "valueProjected": true,
+    "installSetup": true,
+    "zeroWaits": false,
+    "noWorkLeftBehind": false,
+    "secretsStaySecret": false,
+    "outsideMail": false,
+    "guidesPublished": true,
+    "harnessPrompt": false,
+    "attachedWork": false,
+    "mcpScript": false,
+    "evsPaths": false,
+    "dnsCommand": false,
+    "goApps": true,
+    "mcpEnclave": false,
+    "installAgy": false
+  },
+  "definitions": [
+    {
+      "claim": "value",
+      "id": "value",
+      "version": 2,
+      "measure": "how much finished work you get for what you spend and how long it takes",
+      "denominator": "the same tasks finished by the baseline",
+      "baseline": "Opus 5.5 working alone in sidecar",
+      "counting": "a task counts once its result passes the bench's own check, and a failed run's cost and time count too"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "files-gemma-4-26b-luna-projected-2026-12-08",
+      "claim": "value",
+      "status": "approved",
+      "approval": "the owner, 2026-12-24",
+      "definitionId": "mentor-pair-value",
+      "definitionVersion": 1,
+      "basis": "projected",
+      "taskType": "files",
+      "work": "file work",
+      "figure": 36,
+      "pair": "Gemma 4 26B on your own 48 GiB desktop, reviewed by GPT-6 Luna on a ChatGPT plan",
+      "baseline": "Opus 5.5 working alone in the same Harness",
+      "pricesDate": "December 8, 2026",
+      "source": "DESIGN-COMPUTE §40.4, the table of 2026-12-08, Files and data; its parts from §40.16's footnote",
+      "footnote": "Projected, not yet measured: how much finished work you get for what you spend and how long it takes, for work with files and data, compared with Opus 5.5 working alone in the same Harness. The pair is Gemma 4 26B on your own 48 GiB desktop, reviewed by GPT-6 Luna on a ChatGPT plan, at prices of December 8, 2026. It's mostly price: the worker is local and free, and a finished task costs about 1/158 as much. The pair finishes fewer tasks, 72% against 91%, and takes about 4 times as long. On your ChatGPT plan there's no charge per task within its limits."
+    },
+    {
+      "id": "value-projected-cb50d77b2628",
+      "claim": "value",
+      "status": "approved",
+      "approval": "SITE-7's fixture",
+      "definitionId": "value",
+      "definitionVersion": 2,
+      "basis": "projected",
+      "taskType": "files",
+      "work": "file work",
+      "figure": 36.501589677695904,
+      "combination": "local-gemma-4-26b-a4b-off+mentor:chatgpt-gpt-6-luna-high",
+      "pair": "Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor",
+      "baseline": "Opus 5.5 working alone in sidecar",
+      "pricesDate": "Dec 8",
+      "source": "projections.json of release pick-fixture, SHA-256 8c502dfda2cb8ad80692c0cb56988c6cb11281778f6fba406e21804535fd9aa0",
+      "footnote": "Projected, not yet measured: how much finished work you get for what you spend and how long it takes, against Opus 5.5 working alone in sidecar, for Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor, at prices of Dec 8. Mostly price: the worker local and free, about 1/158 the cost per finished task; finishes fewer, 72% against 91%, and takes about 4 times as long. On your ChatGPT plan, no charge per task within its limits."
+    },
+    {
+      "id": "value-measured-28c216f22a08",
+      "claim": "value",
+      "status": "approved",
+      "approval": "SITE-7's fixture",
+      "definitionId": "value",
+      "definitionVersion": 2,
+      "basis": "measured",
+      "taskType": "files",
+      "work": "file work",
+      "figure": 17.769392769392773,
+      "combination": "local-gemma-4-26b-a4b-off+mentor:chatgpt-gpt-6-luna-high",
+      "pair": "Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor",
+      "baseline": "Opus 5.5 working alone in sidecar",
+      "pricesDate": "Dec 8",
+      "source": "results.json of bench tags-2026-12, SHA-256 6761b8e78e332306348c717cc0828a848302547e34d6721e2296e6e43af7c4e8",
+      "tasks": 8,
+      "rounds": 3,
+      "footnote": "Measured Dec 20 on 8 private tasks, 3 rounds each, every result checked: how much finished work you get for what you spend and how long it takes, against Opus 5.5 working alone in sidecar, for Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor, at prices of Dec 8. Mostly price: the worker local and free, about 1/72 the cost per finished task; finishes fewer, 75% against 92%, and takes about 4 times as long. On your ChatGPT plan, no charge per task within its limits."
+    }
+  ],
+  "withdrawals": [
+    {
+      "evidenceId": "files-gemma-4-26b-luna-projected-2026-12-08",
+      "reason": "replaced by value-projected-cb50d77b2628"
+    },
+    {
+      "evidenceId": "value-projected-cb50d77b2628",
+      "reason": "replaced by value-measured-28c216f22a08"
+    }
+  ],
+  "page": [
+    {
+      "id": "harness-uses-bash",
+      "evidence": "harness_shell.go: the tool ur_bash, a script over /evs in every Harness on a device"
+    },
+    {
+      "id": "bash-asks-harness",
+      "evidence": "`ur harness \"<prompt>\"` runs one prompt and ends",
+      "switch": "harnessPrompt"
+    },
+    {
+      "id": "mcp-hands-over",
+      "evidence": "mcp/tools_harness_run.go, harness \"ur\"; TestHarnessRunHandsATaskToSidecarsHarness"
+    },
+    {
+      "id": "harness-gives-work",
+      "evidence": "harness_attached_tools.go: harness_run sends a task to an open session of another agent. harness_attached_paths.json: a path opens on a \"pass\" alone",
+      "switch": "attachedWork"
+    },
+    {
+      "id": "mcp-runs-script",
+      "evidence": "a tool over MCP that runs a script of ur bash",
+      "switch": "mcpScript"
+    },
+    {
+      "id": "bash-has-tools",
+      "evidence": "DESIGN-COMPUTE 61.4: every ur <command> works in a script, with or without ur in front"
+    },
+    {
+      "id": "harness-guides",
+      "evidence": "DESIGN-COMPUTE 7 and 6.5: the Harness, local models among those it runs; cli/cmd_harness.go opens it"
+    },
+    {
+      "id": "harness-one-request",
+      "evidence": "`ur harness \"<prompt>\"`, its answer alone on standard output",
+      "switch": "harnessPrompt"
+    },
+    {
+      "id": "bash-shell",
+      "evidence": "DESIGN-COMPUTE 61.4, and 10,393 cases against the real commands (bash/compat); R-SHL-4 and cli/cmd_bash_here.go: it starts no program, and a word that names a file of the computer outside /tmp is refused"
+    },
+    {
+      "id": "mcp-local",
+      "evidence": "cli/cmd_mcp.go: ur mcp over standard input and output"
+    },
+    {
+      "id": "mcp-enclave",
+      "evidence": "cli/cmd_mcp_enclave.go: ur mcp --enclave=<net>. No words about checking its privacy (CO-176, D-AG-43)",
+      "switch": "mcpEnclave"
+    },
+    {
+      "id": "files-folder",
+      "evidence": "DESIGN-COMPUTE 61.2: every repository at /evs/<name>, the same paths in an enclave"
+    },
+    {
+      "id": "files-mail",
+      "evidence": "DESIGN-COMPUTE 61.2, CO-242 and CO-243: /evs/mail/<user>/<yyyymmdd-subject>/<message>.eml, read-only"
+    },
+    {
+      "id": "files-locked",
+      "evidence": "DESIGN-COMPUTE 61.2, Q-SHL-1: a repository of keys is listed, and anything in it answers Permission denied"
+    },
+    {
+      "id": "files-saved",
+      "evidence": "DESIGN-COMPUTE 61.3; DESIGN.md I-2: content reaches servers as ciphertext"
+    },
+    {
+      "id": "files-newer",
+      "evidence": "DESIGN-COMPUTE 61.3: each write names the version that was read"
+    },
+    {
+      "id": "files-git",
+      "evidence": "DESIGN-COMPUTE 61.2: a change in a git repository is a working copy's until commit and push"
+    },
+    {
+      "id": "tools-binary",
+      "evidence": "cli/Makefile, CGO_ENABLED=0: one static file. Only ur tun needs a right of the system (cli/tun_device.go). install.sh does use sudo to copy, so the page says runs, and nothing about installing"
+    },
+    {
+      "id": "tools-encrypted",
+      "evidence": "DESIGN.md I-2, and 13.5 for the TLS edge. Our servers alone: Brave reads a search, a site its page"
+    },
+    {
+      "id": "search-index",
+      "evidence": "rg_evs_index.go; DESIGN-COMPUTE 32.4: the index decides only what is skipped, never what is printed. No number and no word about speed: no run at scale is recorded"
+    },
+    {
+      "id": "search-paths",
+      "evidence": "/evs and /evs/<name>/<path> in every tool (CO-253)",
+      "switch": "evsPaths"
+    },
+    {
+      "id": "search-find",
+      "evidence": "file_find_history.go, file_links.go; TestFileFindByWhatItWasCalled. Finding by mail isn't claimed: its tests have not run"
+    },
+    {
+      "id": "git-jj",
+      "evidence": "git_clone_test.go, TestSparseCloneFetchesPrefixOnly; DESIGN-COMPUTE 52.2 and 52.11, one store for each repository and device; cli/cmd_jj.go"
+    },
+    {
+      "id": "mail-device",
+      "evidence": "cli/cmd_mail_read.go; DESIGN.md 11.14: the index is searched on the device"
+    },
+    {
+      "id": "go-apps",
+      "evidence": "cli/cmd_go.go; DESIGN-COMPUTE 58.3 and 58.6. On since 2026-12-29: the owner, “the go apps work from all devices” and “go apps are already done on sidecar branch”. INTEGRATION.md's WASM-1 to WASM-18 gate the first release, and the page says that none is out yet, so the page doesn't wait for them",
+      "switch": "goApps"
+    },
+    {
+      "id": "tls-edge",
+      "evidence": "cli/bridge_public_tls_cmd.go, --audience; DESIGN.md R-TRUST-4: the key stays in the listening sidecar"
+    },
+    {
+      "id": "web-search",
+      "evidence": "DESIGN-COMPUTE 21.6, the disclosures search:brave and search:parallel. Results are not kept in the history, so the page doesn't say that they are"
+    },
+    {
+      "id": "web-pages",
+      "evidence": "DESIGN-COMPUTE 22.1 and R-FETCH-3; cli/cmd_fetch.go"
+    },
+    {
+      "id": "tunnel",
+      "evidence": "cli/cmd_tun.go, cli/tun_device.go"
+    },
+    {
+      "id": "dns-names",
+      "evidence": "cli/bridge_dns.go; DESIGN.md 12.9, private names: no query for one leaves the device"
+    },
+    {
+      "id": "dns-records",
+      "evidence": "`ur dns` lists the zone's records, and sets or removes one with the person's yes",
+      "switch": "dnsCommand"
+    },
+    {
+      "id": "port-forwarding",
+      "evidence": "cli/cmd_bridge.go, parseUrBridgeForward and parseUrBridgeExpose"
+    },
+    {
+      "id": "egress",
+      "evidence": "cli/cmd_tun.go, cli/cmd_bridge.go; the machine offers itself with ur bridge expose 0.0.0.0/0"
+    },
+    {
+      "id": "models-local",
+      "evidence": "infer_manifest.json, by src/config/cli-models.json; DESIGN-COMPUTE 30.8: local models send nothing"
+    },
+    {
+      "id": "models-pick",
+      "evidence": "cli/cmd_harness.go, --model; cli/cmd_models.go, --local; the Harness's pill Model"
+    },
+    {
+      "id": "agents-install",
+      "evidence": "settings_mcp.go, InstallHarnesses; mcp/harness_install_codex.go, _claude.go and _grok.go: tools, skills and hooks; cli/cmd_install_batch.go: one preview, one approval"
+    },
+    {
+      "id": "agents-antigravity",
+      "evidence": "mcp/harness_install_agy.go is written, and agy is not in InstallHarnesses",
+      "switch": "installAgy"
+    },
+    {
+      "id": "agents-exchanges",
+      "evidence": "mcp/catalog.json: evs_rg, harness_run, evs_write, tls_publish. Drawn plainly, no copy of how each program looks; harness_run's result comes by harness_run_wait, drawn as one step"
+    },
+    {
+      "id": "agents-other",
+      "evidence": "cli/cmd_mcp.go: any harness that starts an MCP server over standard input and output"
+    },
+    {
+      "id": "docs-pages",
+      "evidence": "src/config/cli-help.json and its pages at /docs/cli",
+      "switch": "guidesPublished"
+    }
+  ]
+}

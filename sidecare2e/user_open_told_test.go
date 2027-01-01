@@ -49,7 +49,7 @@ func (self *userParStack) personChanges(ctx context.Context, t testing.TB, path 
 // The person's own changes of every path in her vault, the oldest first, as her phone reads them.
 func (self *userParStack) everyPersonChange(ctx context.Context, t testing.TB) ([]*open8Change, error) {
 	t.Helper()
-	if err := errors.Join(self.writer.Flush(ctx), self.phoneRecord.Flush(ctx)); err != nil {
+	if err := errors.Join(flushCaseRecord(ctx, self.writer), flushCaseRecord(ctx, self.phoneRecord)); err != nil {
 		return nil, err
 	}
 	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
@@ -119,7 +119,7 @@ func (self *userParStack) sessionEdits(ctx context.Context, t testing.TB, runId 
 	t.Helper()
 	var edits []string
 	awaitPassiveVaultT3(t, ctx, "the file edits in the run's session", func(ctx context.Context) (bool, error) {
-		if err := self.writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.writer); err != nil {
 			return false, err
 		}
 		view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, runId)

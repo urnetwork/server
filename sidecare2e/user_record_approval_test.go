@@ -357,7 +357,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 			t.Fatal("the same pending draft got another approval")
 		}
 		checkUserRecordOutboxCount(ctx, t, mailbox, 0)
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		noticeDone := make(chan error, 1)
@@ -426,7 +426,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 			t.Fatal("changing the shown draft reused Dana's first approval")
 		}
 		checkUserRecordOutboxCount(ctx, t, mailbox, 0)
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		shown = awaitUserRecordApprovalItem(ctx, t, approvals, deniedId)
@@ -485,7 +485,7 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		userRecordApprovalStatus(ctx, t, retrySession, approved, "spent", 1, draft)
 		t.Log("the approved draft kept one signed outbox entry across the relay restart")
 		harness.hook(ctx, t, sessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		if crashAfterEffect {
@@ -576,7 +576,7 @@ func userRecordApprovalAlias(ctx context.Context, t testing.TB, client *sidecar.
 	created, err := client.CreateAlias(ctx, args)
 	var pending *sidecar.ApprovalPendingError
 	if errors.As(err, &pending) {
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
@@ -591,7 +591,7 @@ func userRecordApprovalAlias(ctx context.Context, t testing.TB, client *sidecar.
 		s12SdkResult(ctx, t, "confirm Dana's new address", func(callback sdk.SidecarResultCallback) {
 			userDecideShown(approvals, shown, sdk.SidecarDecisionApprove, callback)
 		})
-		if err := record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := record.ApprovalNotices().Pass(ctx); err != nil {
@@ -999,7 +999,7 @@ func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.S
 	s12SdkResult(ctx, t, "sign the displayed draft decision on the phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, shown, verdict, callback)
 	})
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	checkUserRecordAnswer(ctx, t, writer, gate, id, verdict, phoneId, request)

@@ -200,7 +200,7 @@ func deliverUserFlMail(t testing.TB, ctx context.Context, world *World, mailbox 
 // model gave.
 func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, writer, reader int, teeCalls int, sessions ...*userFlSession) {
 	t.Helper()
-	if err := self.records[writer].Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.records[writer]); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
 	record, laptopId := self.records[reader].Reader(), self.devices[writer].Sidecar().Identity().SidecarId

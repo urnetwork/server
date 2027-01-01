@@ -511,7 +511,7 @@ func TestE2eUserHstr2(t *testing.T) {
 			// the terminal reads the run from Dana's record
 			record, err := laptop.device.Sidecar().Record()
 			if err == nil {
-				err = record.Flush(ctx)
+				err = flushCaseRecord(ctx, record)
 			}
 			if err != nil {
 				t.Fatalf("send the laptop's record: %v", err)
@@ -1128,7 +1128,7 @@ func (self *userHstrDana) checkEfforts(ctx context.Context, t testing.TB, run *u
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "both calls of "+run.name+" in the person's record", func(ctx context.Context) (bool, error) {
-		if err := self.desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, self.desk.record); err != nil {
 			return false, err
 		}
 		view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, run.agent.Run().Id())

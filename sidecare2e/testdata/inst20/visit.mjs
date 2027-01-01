@@ -12,8 +12,8 @@ const [mode, address, playwright, executablePath] = process.argv.slice(2);
 const asked = JSON.parse(readFileSync(0, "utf8"));
 const [hostname, port] = address.split(":");
 
-// What a part of a page shows: its text, its commands and its links. A block of code holds a command on each line, and the
-// block or the code in it is marked as no text to translate.
+// What a part of a page shows: its text, its commands and its links. A block of code holds a command on each line, and
+// it or the box around it says that it is not to be translated.
 const words = (text) => text.replace(/\s+/g, " ").trim();
 const named = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " " };
 const decoded = (html) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, "")
@@ -21,7 +21,7 @@ const decoded = (html) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g,
     (name[0] === "#" ? String.fromCodePoint(name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1))) : all)));
 const shown = (html) => ({
   text: decoded(html),
-  commands: Array.from(html.matchAll(/(?:<pre\b[^>]*translate="no"[^>]*>\s*<code\b[^>]*>|<code\b[^>]*translate="no"[^>]*>)([\s\S]*?)<\/code>/g), ([, code]) => code.split("\n").map(decoded).filter(Boolean)).flat(),
+  commands: Array.from(html.matchAll(/<(?:code\b[^>]*translate="no"|pre\b[^>]*translate="no"[^>]*>\s*<code\b)[^>]*>([\s\S]*?)<\/code>/g), ([, code]) => code.split("\n").map(decoded).filter(Boolean)).flat(),
   links: Array.from(html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g), ([, href, text]) => ({ href: decoded(href), text: decoded(text) })),
 });
 

@@ -663,6 +663,8 @@ func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan str
 	toolCount, usageCount := 0, 0
 	answered := false
 	var latest []string
+	// the question the run waits on, which nothing here answers
+	question := ""
 	for {
 		select {
 		case line := <-events:
@@ -716,6 +718,10 @@ func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan str
 						turn.answer = message.Text()
 					}
 				}
+			case sidecar.HarnessEventUiRequest:
+				question = line
+			case sidecar.HarnessEventUiResponse:
+				question = ""
 			case sidecar.HarnessEventAgentSettled:
 				if !answered || toolCount != len(steps) || usageCount != len(steps)+1 {
 					t.Fatalf("the turn showed answer=%t, %d tools and %d usage events", answered, toolCount, usageCount)
@@ -723,8 +729,8 @@ func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan str
 				return turn
 			}
 		case <-ctx.Done():
-			t.Fatalf("the Harness turn stopped after %d of %d tools, %d usage events and answer=%t: %v; its latest events: %.6000s",
-				toolCount, len(steps), usageCount, answered, ctx.Err(), strings.Join(latest, "\n"))
+			t.Fatalf("the Harness turn stopped after %d of %d tools, %d usage events and answer=%t: %v; its open question: %.2000q; its latest events: %.6000s",
+				toolCount, len(steps), usageCount, answered, ctx.Err(), question, strings.Join(latest, "\n"))
 		}
 	}
 }

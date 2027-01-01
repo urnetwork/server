@@ -850,7 +850,7 @@ func (self *userParStack) write(t testing.TB, callId, path, content string, vers
 // laptop read the decision.
 func (self *userParStack) decide(ctx context.Context, t testing.TB, approvalId sidecar.Id, decision string) {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	approvals := self.phone.app.GetApprovals()
@@ -858,7 +858,7 @@ func (self *userParStack) decide(ctx context.Context, t testing.TB, approvalId s
 	s12SdkResult(ctx, t, "decide the pending call on the phone", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(approvals, item, decision, callback)
 	})
-	if err := self.phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {

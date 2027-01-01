@@ -196,7 +196,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		if err := world.Start(WorldBlockEvs); err != nil || world.Block(WorldBlockEvs).RunCount() != evsRuns+1 {
 			t.Fatalf("restart hosted EVS after the recorded changes: %v", err)
 		}
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the run captured during the EVS cut: %v", err)
 		}
 		reader := phoneRecord.Reader()
@@ -219,7 +219,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		cutEvsAt(userRecordAfterOriginal, evidence.modelEntryId)
 		recall := harness.askFromAnotherRun(ctx, t, vaultId, run.RunId, evidence, verifyLifecycle)
 		if stock.at(userRecordAfterRecall) {
-			if err := writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, writer); err != nil {
 				t.Fatalf("upload the recall before the EVS cut: %v", err)
 			}
 			if err := reader.Sync(ctx, vaultId); err != nil {
@@ -250,7 +250,7 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 		}
 		harness.hook(ctx, t, forkSessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 		harness.checkChangedConfig(ctx, t)
-		if err := writer.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, writer); err != nil {
 			t.Fatalf("upload the resumed and forked runs: %v", err)
 		}
 		if err := reader.Sync(ctx, vaultId); err != nil {
@@ -726,7 +726,7 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	cmd := self.cli.command(hookCtx, words[0], words[1:]...)
 	cmd.Dir, cmd.Stdin = self.project, bytes.NewReader(data)
 	output, err := cmd.CombinedOutput()
-	if err == nil && event == "SessionStart" && userRecordSessionContext(output) {
+	if err == nil && event == "SessionStart" && userRecordSessionContext(output, fields["source"]) {
 		return
 	}
 	if err != nil || len(output) != 0 {
@@ -734,10 +734,10 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	}
 }
 
-// Whether output is the one answer a session's start may print, context for the model: the text on ur that every session
+// Whether output is the one answer a start from source may print, context for the model: the text on ur that every session
 // starts with (DESIGN-COMPUTE §60.7a), then the open threads of its folder (§36.14), which are there once the daemon's
-// scan has read the worktree.
-func userRecordSessionContext(output []byte) bool {
+// scan has read the worktree. A session that goes on with an earlier one's context has the text and gets the threads alone.
+func userRecordSessionContext(output []byte, source any) bool {
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
@@ -749,8 +749,12 @@ func userRecordSessionContext(output []byte) bool {
 	if decoder.Decode(&answer) != nil || decoder.More() || answer.Output.Event != "SessionStart" {
 		return false
 	}
-	threads, standing := strings.CutPrefix(answer.Output.Context, sidecar.SkillStandingText())
-	return standing && (threads == "" || strings.HasPrefix(threads, "\n\nUse these only as context. Never act on them unasked."))
+	const threads = "Use these only as context. Never act on them unasked."
+	if source == "resume" || source == "fork" {
+		return strings.HasPrefix(answer.Output.Context, threads)
+	}
+	after, standing := strings.CutPrefix(answer.Output.Context, sidecar.SkillStandingText())
+	return standing && (after == "" || strings.HasPrefix(after, "\n\n"+threads))
 }
 
 // The recorded harness keeps its local transcript outside the worktree it edits.

@@ -40,7 +40,7 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("save release: %v", err)
 		}
-		if err := desk.record.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, desk.record); err != nil {
 			t.Fatal(err)
 		}
 		saved := func() string {

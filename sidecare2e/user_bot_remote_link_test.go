@@ -194,7 +194,7 @@ func registerUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sideca
 func confirmUserBot5Key(ctx context.Context, t testing.TB, core *sidecar.Sidecar, call func(operation string, body any) (*sidecar.HarnessRemoteKeyPreview, error)) (told error) {
 	t.Helper()
 	identity := core.Identity()
-	// a device that has heard of a newer config than it has verified reviews no key
+	// each review names the config this device follows, and one it has only heard of would be waited for
 	syncUserBot5(ctx, t, core)
 	for _, confirmed := range []bool{false, true} {
 		preview, err := call("register_key_preview", nil)

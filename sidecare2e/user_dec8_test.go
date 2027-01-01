@@ -493,7 +493,7 @@ type userDec8Recorded struct {
 // Uploads the run from the laptop and reads it on the other device, entry by entry.
 func readUserDec8(ctx context.Context, t testing.TB, writer, reader *sidecar.SidecarRecord, vaultId, runId sidecar.Id) *userDec8Recorded {
 	t.Helper()
-	if err := writer.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, writer); err != nil {
 		t.Fatalf("save the recorded turn: %v", err)
 	}
 	if err := reader.Reader().Sync(ctx, vaultId); err != nil {
@@ -630,7 +630,7 @@ func TestE2eUserDec8(t *testing.T) {
 			var pending, repeated userRecordHarnessWriteReply
 			asked := func() {}
 			if install == installs[0] {
-				if err := writer.Flush(ctx); err != nil {
+				if err := flushCaseRecord(ctx, writer); err != nil {
 					t.Fatal(err)
 				}
 				// evs takes the request for Dana's yes and the laptop hears nothing of it: she is asked once
@@ -645,7 +645,7 @@ func TestE2eUserDec8(t *testing.T) {
 			if readUserRecordMcp(ctx, t, session.mcp, "dns_set", change, &repeated); repeated != pending {
 				t.Errorf("%s's call asked again answered %+v after %+v", install.label, repeated, pending)
 			}
-			if err := writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, writer); err != nil {
 				t.Fatal(err)
 			}
 			asked()
@@ -740,7 +740,7 @@ func TestE2eUserDec8(t *testing.T) {
 			}
 			edit.silent(ctx, t, install.after(install.ownTool, input, map[string]any{"ok": true}))
 			edit.requireTaint(ctx, t, "a tool of its own", sidecar.RunTaintWebTool, "")
-			if err := writer.Flush(ctx); err != nil {
+			if err := flushCaseRecord(ctx, writer); err != nil {
 				t.Fatal(err)
 			}
 			refused()

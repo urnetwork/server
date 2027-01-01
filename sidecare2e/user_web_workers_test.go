@@ -393,7 +393,7 @@ func runUserWeb4HostedWorkers(t *testing.T, stock *web4StockRun) {
 		if err != nil || len(leases) != 0 || requests.Load() != 0 {
 			t.Fatalf("the pending approval already reached the origin or held a service lease: %v", err)
 		}
-		if err := requestRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, requestRecord); err != nil {
 			t.Fatal(err)
 		}
 		items, err := canApprove.Pending(ctx)
@@ -440,7 +440,7 @@ func runUserWeb4HostedWorkers(t *testing.T, stock *web4StockRun) {
 		if err := canApprove.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: stored.Sha256Hex()}, sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := decisionRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, decisionRecord); err != nil {
 			t.Fatal(err)
 		}
 		decision, err := requestRecord.Approvals().Decision(ctx, approvalId)
@@ -871,7 +871,7 @@ func TestE2eWeb4HostedApprovedListenExpires(t *testing.T) {
 		if err != nil || len(leases) != 0 {
 			t.Fatalf("the pending listen held %d service leases: %v", len(leases), err)
 		}
-		if err := requestRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, requestRecord); err != nil {
 			t.Fatal(err)
 		}
 		items, err := canApprove.Pending(ctx)
@@ -892,7 +892,7 @@ func TestE2eWeb4HostedApprovedListenExpires(t *testing.T) {
 		if err := canApprove.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := decisionRecord.Flush(ctx); err != nil {
+		if err := flushCaseRecord(ctx, decisionRecord); err != nil {
 			t.Fatal(err)
 		}
 		if err := gate.Inbox().Poll(ctx); err != nil {

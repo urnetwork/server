@@ -11,33 +11,21 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// A client's wait whose deadline passes when lapse is called, rather than by a clock that a busy machine could outrun. One
-// that is over before the call starts would prove nothing: the transport serves no such call, as net/http sends none.
-type servedClientWait struct {
+// A client's context whose deadline passes when expire is called.
+type expiringTestContext struct {
 	context.Context
-	deadline time.Time
-	lapsed   chan struct{}
+	done chan struct{}
 }
 
-func newServedClientWait(ctx context.Context) *servedClientWait {
-	return &servedClientWait{Context: ctx, deadline: time.Now(), lapsed: make(chan struct{})}
-}
+func (self *expiringTestContext) expire() { close(self.done) }
 
-func (self *servedClientWait) lapse() {
-	close(self.lapsed)
-}
+func (self *expiringTestContext) Deadline() (time.Time, bool) { return time.Now().Add(time.Hour), true }
 
-func (self *servedClientWait) Deadline() (time.Time, bool) {
-	return self.deadline, true
-}
+func (self *expiringTestContext) Done() <-chan struct{} { return self.done }
 
-func (self *servedClientWait) Done() <-chan struct{} {
-	return self.lapsed
-}
-
-func (self *servedClientWait) Err() error {
+func (self *expiringTestContext) Err() error {
 	select {
-	case <-self.lapsed:
+	case <-self.done:
 		return context.DeadlineExceeded
 	default:
 		return nil
@@ -59,11 +47,11 @@ func TestT3ApiKeepsAClientsDeadlineFromItsHandlers(t *testing.T) {
 		err      error
 	}
 	heard := make(chan *served, 2)
-	// the wait of the client whose call is on its way, over as soon as a handler has the call
-	waits := make(chan *servedClientWait, 1)
+	var clientCtx *expiringTestContext
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, deadline := request.Context().Deadline()
-		(<-waits).lapse()
+		// the client's wait is over while its call is served: one that is over before sends nothing
+		clientCtx.expire()
 		select {
 		case <-request.Context().Done():
 		case <-ctx.Done():
@@ -78,9 +66,8 @@ func TestT3ApiKeepsAClientsDeadlineFromItsHandlers(t *testing.T) {
 		t3Api.Settings().ApiOrigin + server.InternalGatePathPrefix + "over-limit",
 		t3Api.ServiceOrigin("evs") + "/evs/v1/subscriptions",
 	} {
-		wait := newServedClientWait(ctx)
-		waits <- wait
-		request, err := http.NewRequestWithContext(wait, http.MethodGet, url, nil)
+		clientCtx = &expiringTestContext{Context: ctx, done: make(chan struct{})}
+		request, err := http.NewRequestWithContext(clientCtx, http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

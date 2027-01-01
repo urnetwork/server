@@ -344,7 +344,7 @@ func (self *userTeam6Agents) openWorker(ctx context.Context, t testing.TB) {
 	if err := self.ana.directory.SetWorker(ctx, &sidecar.DirectoryWorkerSetting{On: &on, Requests: sidecar.DirectoryRequestsOpen}); err != nil {
 		t.Fatalf("announce Ana's worker: %v", err)
 	}
-	if err := self.ana.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.ana.record); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -396,7 +396,7 @@ func (self *userTeam6Agents) endorsed(ctx context.Context, t testing.TB, session
 	if held := self.request(ctx, t, session, arguments); held.State != "approval_pending" || held.ApprovalId != waits.ApprovalId {
 		t.Fatalf("asking again before Ben answered gave %+v, want his one question", held)
 	}
-	if err := self.ben.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.ben.record); err != nil {
 		t.Fatal(err)
 	}
 	approvals := self.benPhone.app.GetApprovals()
@@ -417,7 +417,7 @@ func (self *userTeam6Agents) endorsed(ctx context.Context, t testing.TB, session
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, phoneRecord); err != nil {
 		t.Fatal(err)
 	}
 	var filed *userTeam6AgentAnswer
@@ -865,7 +865,7 @@ func (self *userTeam6Agents) forge(ctx context.Context, t testing.TB) {
 	if err := self.ana.directory.SetWorker(ctx, &sidecar.DirectoryWorkerSetting{On: &off, Requests: sidecar.DirectoryRequestsOpen}); err != nil {
 		t.Fatalf("withdraw Ana's worker over the forged card: %v", err)
 	}
-	if err := self.ana.record.Flush(ctx); err != nil {
+	if err := flushCaseRecord(ctx, self.ana.record); err != nil {
 		t.Fatal(err)
 	}
 	awaitPassiveVaultT3(t, ctx, "Ana's phone to read her withdrawal", func(wait context.Context) (bool, error) {
