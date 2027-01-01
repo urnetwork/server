@@ -12655,6 +12655,10 @@ var migrations = append([]any{
 	// locked or rewritten, and the running release never names the table. Apply
 	// before deploying the api and the taskworker that ship with it.
 	newSqlMigration(signInTokenUseSchemaSql),
+
+	// Reserve agent spending before settlement or work. Additive, under
+	// the usual lock bound. Deploy before admitting purchases or charges.
+	newSqlMigration(agentSpendSchemaSql),
 }, sidecarPendingMigrations()...)
 
 // The deleted_network backfill (the migration above): every network an App

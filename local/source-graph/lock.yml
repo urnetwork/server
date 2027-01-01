@@ -17,7 +17,7 @@ siblings:
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: 38d43bcbc4310ae229e5aec3832fb5b92ca9400e
+    ref: f494b5a6fbc4149d76683fffa491d485e67fe1ba
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling (QD-1462).
   - repository: urnetwork/quic-go
@@ -27,36 +27,36 @@ siblings:
   # module from the same revision. Build's sidecar gitlink pins this commit too.
   - repository: urnetwork/sidecar
     path: sidecar
-    ref: 627a269cd74e33c162a02da1d4abd5f10c7a5478
+    ref: 4695e1093bfbee4828024c3469d2c88fb39a3f58
   # Server and sidecar require this module, the host contract between them
   # (owner decision 251), and server its nested coretest module from the same
   # revision. Build's operator-core gitlink pins this commit too.
   - repository: urnetwork/operator-core
     path: operator-core
-    ref: 007253ea9029730e6cbfa61f36b798dc4e605f17
+    ref: ec21a17f123a83bdf375b83dcd8ac6bdb7661bfc
   - repository: urnetwork/glog
     path: glog
-    ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
+    ref: 8d898acaf992ec91702bcc8ced1faed760f4fed7
   - repository: urnetwork/sdk
     path: sdk
-    ref: 8d81a17c5785142a7f424fb4d5ee303882a66668
+    ref: 882890be429067b60984898245eded9ba15cf3ba
   - repository: urnetwork/proxy
     path: proxy
-    ref: 7b231849cbaa9c59334427304f5f2cfc428dcd20
+    ref: cf65d5ca9b760111ffa34e584ae423863661f1f0
   - repository: urnetwork/goidenticons
     path: goidenticons
-    ref: 6fad29428ad9f5a82d1fd05b4a231b217d54a752
+    ref: c4927b2967c49b808010586da3672be88e6ba39f
   - repository: urnetwork/userwireguard
     path: userwireguard
-    ref: a195364e1a82ca6d399d30150deeae61199c451f
+    ref: 714ffffdedde4342b6afe1b4f4be2443b5d9e7a7
   - repository: urnetwork/warp
     path: warp
-    ref: 84ac5d3b47d343778e10a054ae69112419495a4c
+    ref: fcd5634431dfcefa0c975725654b5c111d33e3f1
   - repository: urfoundation/sn
     path: sn
-    ref: 327d8c804506bbaf1241b64b5ced46b34a58e85a
+    ref: c8ba359897709aff68f4e08ec5de89a3ae797c13
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor
     path: gvisor
-    ref: 3fa0507dfd4b230df9b161fd52f23765f469c255
+    ref: c7c72a4c9e67cf9d0fa9c052778d49328c70b547

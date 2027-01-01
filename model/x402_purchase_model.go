@@ -42,6 +42,7 @@ type X402PurchaseRecord struct {
 // when the transaction has its row already. A purchase made with a key counts
 // to the key's day (agent_usage_model.go).
 func AddX402PurchaseInTx(ctx context.Context, tx server.PgTx, record *X402PurchaseRecord) (inserted bool) {
+	postAgentPaymentInTx(ctx, tx, record)
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`

@@ -229,7 +229,9 @@ type x402FacilitatorRequest struct {
 // x402PreparedPayment is one payment ready for the facilitator: decoded,
 // matched to the terms we quoted, and with those terms to check it against.
 type x402PreparedPayment struct {
-	version int
+	// A spend reservation must follow a pending transaction to reconciliation.
+	trackedSpend bool
+	version      int
 	// our name for the network
 	network string
 	// the atomic amount of the asset, as quoted

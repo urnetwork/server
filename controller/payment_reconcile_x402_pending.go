@@ -200,6 +200,9 @@ func reconcileX402SettlementPendingEvent(
 		return true
 
 	case x402ChainStateFailed:
+		if event.Details["agent_spend"] == true && !run.dryRun {
+			model.RefusePendingAgentPaymentInConn(run.connOwner, ctx, transaction)
+		}
 		failedDetails := details()
 		failedDetails["reason"] = x402SettlementFailedOnChainReason
 		// a disposition that could not be written leaves the event open: the

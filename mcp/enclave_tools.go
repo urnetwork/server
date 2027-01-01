@@ -298,7 +298,8 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 		glog.Infof("[mcp][enclave]status error = %s\n", err)
 		return nil, nil, errors.New(msgEnclaveUnread)
 	}
-	if mcpEnclaveLive(status) {
+	apiKeyId, _ := auth.TokenInfoFromContext(ctx).Extra["api_key_id"].(*server.Id)
+	if mcpEnclaveLive(status) && (!agentOnly || status.PendingBirth == nil || !status.PendingBirth(clientId, apiKeyId)) {
 		return newEnclaveResult(&EnclaveResult{
 			Answer:  EnclaveAnswerAlreadyExists,
 			Message: "The network already has its MCP enclave: a network has at most one.",
@@ -338,10 +339,12 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 		})
 	}
 	createArgs := &McpEnclaveCreateArgs{
-		NetworkId: networkId,
-		ClientId:  clientId,
-		AgentOnly: true,
-		Provider:  provider,
+		ApiKeyId:    apiKeyId,
+		ListingSafe: listingSafeContext(ctx),
+		NetworkId:   networkId,
+		ClientId:    clientId,
+		AgentOnly:   true,
+		Provider:    provider,
 	}
 	if provider == McpEnclaveProviderCathedral {
 		acknowledgment, err := self.deps.Disclosures.Acknowledged(ctx, networkId, McpEnclaveCathedralDisclosure)

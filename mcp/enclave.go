@@ -73,8 +73,10 @@ const McpEnclaveCathedralNotice = "Cathedral: URnetwork and Cathedral can run co
 
 // A network's MCP enclave as the orchestrator reports it.
 type McpEnclaveStatus struct {
-	State    string
-	Provider string
+	// The original caller may resume an admission awaiting credit.
+	PendingBirth func(clientId string, apiKeyId *server.Id) bool `json:"-"`
+	State        string
+	Provider     string
 	// https://mcp.<net>.<root>/mcp, "" before the enclave has its name
 	Address string
 	// https://mcp.<net>.<root>, the audience its tokens are bound to
@@ -86,7 +88,10 @@ type McpEnclaveStatus struct {
 
 // What enclave_create asks the orchestrator for.
 type McpEnclaveCreateArgs struct {
-	NetworkId server.Id
+	// From the verified access token, never a tool argument.
+	ApiKeyId    *server.Id `json:"-"`
+	ListingSafe bool       `json:"-"`
+	NetworkId   server.Id
 	// the agent key's OAuth client
 	ClientId  string
 	AgentOnly bool

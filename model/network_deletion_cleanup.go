@@ -279,6 +279,8 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "account_api_key_policy", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
 	{table: "account_api_key_client", keyColumn: "network_id", keyColumns: []string{"client_id"}},
 	{table: "account_api_key_usage_day", keyColumn: "network_id", keyColumns: []string{"network_id", "api_key_id", "day"}},
+	{table: "agent_spend", keyColumn: "network_id", keyColumns: []string{"network_id", "spend_id"}},
+	{table: "agent_enclave_owner", keyColumn: "network_id", keyColumns: []string{"network_id", "enclave_id"}},
 	// an agent's own sign-up (network_agent_model.go)
 	{table: "network_agent", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index

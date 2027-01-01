@@ -722,7 +722,7 @@ func agentKeyLocationMatches(allowed []string, location *Location) bool {
 	return false
 }
 
-// What the key may still spend today and this month, in nano USD, from its
+// What the key has spent or reserved today and this month, including its
 // x402 purchases and its compute charges (account_api_key_usage_day), with the
 // day and month in UTC.
 type agentKeySpent struct {
@@ -733,26 +733,34 @@ type agentKeySpent struct {
 }
 
 func getAgentKeySpent(ctx context.Context, networkId server.Id, apiKeyId server.Id, now time.Time) (spent agentKeySpent) {
-	day := now.UTC().Truncate(24 * time.Hour)
-	monthStart := time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
-			ctx,
-			`
-				SELECT
-					COALESCE(SUM(purchase_nano_usd + charge_nano_usd) FILTER (WHERE day = $3::date), 0),
-					COALESCE(SUM(purchase_nano_usd + charge_nano_usd), 0),
-					COALESCE(SUM(byte_count) FILTER (WHERE day = $3::date), 0),
-					COALESCE(SUM(byte_count), 0)
-				FROM account_api_key_usage_day
-				WHERE network_id = $1 AND api_key_id = $2 AND $4::date <= day
-			`,
-			networkId,
-			apiKeyId,
-			day,
-			monthStart,
-		).Scan(&spent.dayNanoUsd, &spent.monthNanoUsd, &spent.dayBytes, &spent.monthBytes))
+		spent = agentKeySpentInConn(ctx, conn, networkId, apiKeyId, now)
 	})
+	return
+}
+
+// A single snapshot counts a hold or its posted usage exactly once. Bound
+// both ends of the month so a delayed record stays in its original period.
+func agentKeySpentInConn(ctx context.Context, db server.PgQuerier, networkId server.Id, apiKeyId server.Id, now time.Time) (spent agentKeySpent) {
+	day := apiKeyUsageDay(now)
+	monthStart := time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
+	server.Raise(db.QueryRow(ctx, `
+        SELECT
+            COALESCE(SUM(amount) FILTER (WHERE day=$3::date),0),
+            COALESCE(SUM(amount),0),
+            COALESCE(SUM(byte_count) FILTER (WHERE day=$3::date),0),
+            COALESCE(SUM(byte_count),0)
+        FROM (
+            SELECT day,purchase_nano_usd+charge_nano_usd AS amount,byte_count
+            FROM account_api_key_usage_day
+            WHERE network_id=$1 AND api_key_id=$2 AND $4::date<=day AND day<$5::date
+            UNION ALL
+            SELECT admitted_at::date,amount_nano_usd,0
+            FROM agent_spend
+            WHERE network_id=$1 AND api_key_id=$2 AND $4::timestamp<=admitted_at AND admitted_at<$5::timestamp
+                AND state NOT IN ('posted','refused')
+        ) spend
+    `, networkId, apiKeyId, day, monthStart, monthStart.AddDate(0, 1, 0)).Scan(&spent.dayNanoUsd, &spent.monthNanoUsd, &spent.dayBytes, &spent.monthBytes))
 	return
 }
 
@@ -761,10 +769,10 @@ func agentKeySpendWithin(policy *AgentKeyPolicy, spent agentKeySpent, amountNano
 	if policy == nil {
 		return true
 	}
-	if policy.SpendCapDayNanoUsd != nil && *policy.SpendCapDayNanoUsd < spent.dayNanoUsd+amountNanoUsd {
+	if policy.SpendCapDayNanoUsd != nil && *policy.SpendCapDayNanoUsd-spent.dayNanoUsd < amountNanoUsd {
 		return false
 	}
-	if policy.SpendCapMonthNanoUsd != nil && *policy.SpendCapMonthNanoUsd < spent.monthNanoUsd+amountNanoUsd {
+	if policy.SpendCapMonthNanoUsd != nil && *policy.SpendCapMonthNanoUsd-spent.monthNanoUsd < amountNanoUsd {
 		return false
 	}
 	return true

@@ -34,6 +34,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/mcp"
+	"github.com/urnetwork/server/model"
 )
 
 // A network's label in the user root, which its mcp.<label>.<root> names.
@@ -70,6 +71,14 @@ func NewMcpEnclaveOrchestrator(args *McpEnclaveOrchestratorArgs) (*McpEnclaveOrc
 // The per-VM token's bytes, as hex.
 const mcpEnclaveVmTokenByteCount = 32
 
+// Bind the broker's idempotent claim to the key that will bear its usage.
+func mcpBirthKey(apiKeyId *server.Id) string {
+	if apiKeyId == nil {
+		return "enclave_create"
+	}
+	return "enclave_create/" + apiKeyId.String()
+}
+
 // server/mcp's state for the broker's.
 func mcpEnclaveStateOf(status *computeservice.McpEnclaveStatus) string {
 	if status == nil || status.Record == nil {
@@ -100,6 +109,9 @@ func (self *McpEnclaveOrchestrator) answer(ctx context.Context, networkId server
 	// the audience of the tokens the enclave issues is the address itself
 	address := "https://mcp." + label + "." + strings.TrimSuffix(self.args.Root, ".") + sidecar.AssistantMcpPath
 	return &mcp.McpEnclaveStatus{
+		PendingBirth: func(clientId string, apiKeyId *server.Id) bool {
+			return status.PendingBirth(clientId, mcpBirthKey(apiKeyId))
+		},
 		State:         mcpEnclaveStateOf(status),
 		Provider:      mcp.McpEnclaveProviderCathedral,
 		Address:       address,
@@ -142,7 +154,10 @@ func (self *McpEnclaveOrchestrator) Create(ctx context.Context, args *mcp.McpEnc
 	clear(token)
 	birth.ClientId = args.ClientId
 	// one birth per agent client and network: a retried enclave_create is the same birth
-	birth.IdempotencyKey = "enclave_create"
+	birth.IdempotencyKey = mcpBirthKey(args.ApiKeyId)
+	if args.ApiKeyId != nil {
+		ctx = model.WithAgentEnclaveOwner(ctx, args.NetworkId, *args.ApiKeyId, args.ListingSafe)
+	}
 	status, err := self.args.Broker.Create(ctx, &computeservice.McpEnclaveCreateArgs{
 		NetworkId: sidecar.Id(args.NetworkId), Provider: computeservice.ComputeProviderIdCathedral, Birth: birth,
 	})

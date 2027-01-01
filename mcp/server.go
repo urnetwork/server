@@ -22,9 +22,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/router"
 )
 
@@ -163,7 +165,19 @@ func newMcpHandlerFuncFor(mcpServer *mcpsdk.Server, listingSafeServer *mcpsdk.Se
 	// every mcp request must present an access token minted for this resource
 	// (IDP.md §10). The middleware emits the 401 and the WWW-Authenticate
 	// challenge that points a client at the authorization server.
-	authorizedHandler := requireAccessToken(mcpHandler, settings)
+	authorizedHandler := requireAccessToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info := auth.TokenInfoFromContext(r.Context())
+		if info != nil {
+			networkId, _ := info.Extra["network_id"].(server.Id)
+			key, _ := info.Extra["api_key_id"].(*server.Id)
+			if key != nil && networkId != (server.Id{}) {
+				work := &controller.X402ComputeWork{NetworkId: networkId, ApiKeyId: key, ListingSafe: listingSafeContext(r.Context()), Resource: "/mcp"}
+				work.Handler(mcpHandler).ServeHTTP(w, r)
+				return
+			}
+		}
+		mcpHandler.ServeHTTP(w, r)
+	}), settings)
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if settings.RequestBodyMaxByteCount < r.ContentLength {
