@@ -3,7 +3,8 @@
 
     schedule_tables.py                      every table
     schedule_tables.py START counts         these tables alone: a family's, `counts` (the families' totals) or `suite`
-    schedule_tables.py --into PLAN          write them into Sidecar's INTEGRATION.md, whose section 11 holds each between
+    schedule_tables.py --check PLAN         compare the plan with this inventory and exit on drift
+    schedule_tables.py --into PLAN          write them into Sidecar's INTEGRATION.md, which holds each between
                                             a line `<!-- schedule: START -->` and a line `<!-- /schedule -->`
 
 A row says that a test is scheduled, and nothing of whether it passed: a campaign's summary.txt says that.
@@ -62,6 +63,12 @@ class Schedule:
                          "; ".join(f"{', '.join(names)} ({variants})" for variants, names in groups.items()) or "—", "; ".join(why) or "—"))
         return table(("Test", "Pri.", "Scheduled", "Further tests", "Not scheduled, and why"), rows)
 
+    def overview(self):
+        """Keep section 10's introduction on the same inventory as the tables."""
+        priority = Counter(user.priority for user in self.users.values())
+        return (f"The server inventory covers **{len(self.users):,} cases** in {len(self.families)} areas "
+                f"with {priority['P0']:,} P0, {priority['P1']:,} P1 and {priority['P2']:,} P2.\n")
+
     def counts(self):
         rows = []
         for family, users in self.families.items():
@@ -85,7 +92,7 @@ def read_tables():
     nightly, _ = test_selection("nightly", users)
     full, qualified = test_selection("full", users)
     schedule = Schedule(users, qualified, NOT_SCHEDULED.findall(SCHEDULED_TESTS.read_text(encoding="utf-8")))
-    return {"counts": schedule.counts(), "suite": schedule.suite(nightly, full),
+    return {"overview": schedule.overview(), "counts": schedule.counts(), "suite": schedule.suite(nightly, full),
             **{family: schedule.family(family) for family in schedule.families}}
 
 
@@ -102,12 +109,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     tables = read_tables()
     parser.add_argument("names", nargs="*", metavar="NAME", help="a family, counts or suite")
-    parser.add_argument("--into", type=Path, metavar="PLAN", help="INTEGRATION.md, to write every table into")
+    plan = parser.add_mutually_exclusive_group()
+    plan.add_argument("--check", type=Path, metavar="PLAN", help="verify INTEGRATION.md without changing it")
+    plan.add_argument("--into", type=Path, metavar="PLAN", help="INTEGRATION.md, to write every table into")
     options = parser.parse_args()
+    if options.names and (options.into or options.check):
+        parser.error("plan operations require all tables, omit the names")
     if unknown := [name for name in options.names if name not in tables]:
         parser.error(f"no table {', '.join(unknown)}")
-    if options.into:
-        options.into.write_text(write_tables(options.into.read_text(encoding="utf-8"), tables), encoding="utf-8")
+    if path := options.check or options.into:
+        before = path.read_text(encoding="utf-8")
+        try:
+            after = write_tables(before, tables)
+        except ValueError as error:
+            parser.error(str(error))
+        if options.into:
+            path.write_text(after, encoding="utf-8")
+        elif after != before:
+            parser.error(f"the schedule changed, run {parser.prog} --into {path}")
         return
     print("\n".join(f"{name}\n\n{tables[name]}" for name in options.names or tables), end="")
 
