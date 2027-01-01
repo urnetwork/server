@@ -342,12 +342,19 @@ type userFindRemote struct {
 	progress *sdk.SidecarSearchProgress
 }
 
-// Reads a search until it ends, and keeps its hits by their names. A search that ends in a refusal fails the case.
+// Reads a search until it ends, and keeps its hits by their names. An app ends a search whose repos moved under it with
+// "what was searched changed: search again", and the person does. Any other refusal fails the case.
 func searchUserFindRemote(ctx context.Context, t testing.TB, app *sdk.Sidecar, query *sdk.SidecarSearchQuery) *userFindRemote {
 	t.Helper()
-	pages, handle := startUserFindSearch(ctx, app.GetSearch(), query)
-	defer handle.Cancel()
-	page := awaitUserFindPage(ctx, t, pages, 50)
+	search := func() userFindPage {
+		pages, handle := startUserFindSearch(ctx, app.GetSearch(), query)
+		defer handle.Cancel()
+		return awaitUserFindPage(ctx, t, pages, 50)
+	}
+	page := search()
+	for page.progress.Code == sdk.SidecarSearchCodeExpired {
+		page = search()
+	}
 	if page.progress.Code != "" {
 		t.Fatalf("the search for %q ended with %+v", query.Text, page.progress)
 	}
