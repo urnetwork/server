@@ -999,6 +999,20 @@ func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sid
 	}
 }
 
+// The world devices log apart from the run: says what each wrote of the links it opened or refused.
+func tellUserBot5Links(t testing.TB, world *World, devices ...*sidecart3.T3Device) {
+	t.Helper()
+	for _, device := range devices {
+		lines := []string{}
+		for _, body := range world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+device.Name) {
+			if line := strings.TrimSpace(string(body)); strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") {
+				lines = append(lines, line)
+			}
+		}
+		t.Logf("what the log of %s says of its links:\n%s", device.Name, strings.Join(lines, "\n"))
+	}
+}
+
 // Ben runs ur harness request at his terminal and says yes where it asks him. What he reads there comes back.
 func askUserBot5Management(ctx context.Context, t testing.TB, ur *userGatewayCli, args ...string) (string, error) {
 	t.Helper()
@@ -1279,11 +1293,13 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if err := gate.Inbox().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// the network takes the approval in at once or in a moment, so this command opens the desktop or the next one does first
+		// the network takes the approval in at once or in a moment, so this command opens the desktop or the next one does
+		// first. Once Ben reads that he may manage the desktop the command opens it, whatever the desktop itself has heard
 		openedCount := 1
 		if said, err := askUserBot5Management(ctx, t, ur, device); err == nil {
 			openedCount += 1
-		} else if !strings.Contains(said, "the network is taking it in") {
+		} else if !strings.Contains(said, "the network is taking it in") || strings.Contains(said, "you may manage the agents on device") {
+			tellUserBot5Links(t, world, desktop, laptop)
 			t.Fatalf("spend Dana's approval: %v\n%s", err, said)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
@@ -1291,6 +1307,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		// Ben manages, and nothing more
 		if said, err := askUserBot5Management(ctx, t, ur, device); err != nil || !strings.Contains(said, "you may manage the agents on device "+link.desktopId.String()) ||
 			!strings.Contains(said, "agent "+agent.Id().String()) || strings.Contains(said, userBot5AgentName) {
+			tellUserBot5Links(t, world, desktop, laptop)
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
 		}
 		// one unlock lets one connection to his daemon in, and each command is one: never none, and never a second in one
