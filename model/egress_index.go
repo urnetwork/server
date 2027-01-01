@@ -1402,6 +1402,13 @@ func init() {
 	})
 }
 
+// The longest the published exclusions outlast the run that wrote them. While
+// they stand, a provider they checked is taken as it was then, and only the
+// others are read from the database. So they end soon after the runs stand
+// still, unlike the location list, which may be old and still be right enough
+// to pick a place from.
+const providerHardExclusionsPublicationTtl = 30 * time.Minute
+
 // Replace exclusions, checked identities and their expiry, for each shard
 // whose members changed in one transaction with its generation
 // (publishProviderSetShards). A shard that fails keeps its previous

@@ -569,8 +569,8 @@ func TestUnusedReopenRefusesOnlyClientOpens(t *testing.T) {
 }
 
 // The held proxy's HTTP refusal is answered 502 at once, with the retry time
-// in its body: the http proxy retries any other dial error until its 30 s
-// connect budget ends, and a retry that soon would only be refused again. It
+// in its body: the http proxy retries any other dial error until its connect
+// budget ends, and a retry that soon would only be refused again. It
 // costs the admission alone: no construction, no database access.
 func TestHttpConnectOfAHeldProxyIsAnswered502AtOnce(t *testing.T) {
 	configureHttpBudgetTest(t)

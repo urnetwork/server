@@ -143,7 +143,7 @@ var lockTimeoutRecoveredCounter = prometheus.NewCounter(prometheus.CounterOpts{
 })
 
 // The raise of a request's work after the request's own deadline ended
-// (HandleRequestError1).
+// (HandleRequestError1, HandleRequestError2).
 type requestDeadlineRaise struct {
 	cause error
 }
@@ -192,7 +192,7 @@ func isRequestDeadline(ctx context.Context, r any) bool {
 var requestDeadlineRecoveredCounter = prometheus.NewCounter(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Name:      "request_deadlines_recovered_total",
-	Help:      "Raises that were only the end of a request's own deadline, recovered by HandleRequestError1 without an unexpected-error report",
+	Help:      "Raises that were only the end of a request's own deadline, recovered by HandleRequestError1 or HandleRequestError2 without an unexpected-error report",
 })
 
 // Registers the refusal counters with the default registry.
@@ -213,9 +213,9 @@ func unsupportedRescueHandlerError(handler any, supported string) error {
 }
 
 // Recovers a raise, reports it unless it is a shutdown, a contention refusal,
-// a lock timeout or the end of a request's deadline (HandleRequestError1), and
-// runs each rescue handler in order. A handler is a func(), a
-// func(error) given the raise as an error, a context.CancelFunc, or a
+// a lock timeout or the end of a request's deadline (HandleRequestError1,
+// HandleRequestError2), and runs each rescue handler in order. A handler is a
+// func(), a func(error) given the raise as an error, a context.CancelFunc, or a
 // context.CancelCauseFunc given the raise as its cause. A value keeps its
 // named type in an any, so the two context cancels have cases of their own;
 // any other handler, another named function type included, cannot run and is
@@ -322,23 +322,40 @@ func handleError1[R any](do func() R, handlers []any) (result R) {
 // HandleError1 reports it.
 func HandleRequestError1[R any](ctx context.Context, do func() R, handlers ...any) R {
 	return handleError1(func() R {
-		defer func() {
-			if r := recover(); r != nil {
-				if isRequestDeadline(ctx, r) {
-					r = &requestDeadlineRaise{cause: r.(error)}
-				}
-				// raised again on top of the first raise's frames, which the
-				// report's stack still shows
-				panic(r)
-			}
-		}()
+		defer markRequestDeadlineRaise(ctx)
 		return do()
 	}, handlers)
+}
+
+// Deferred by a request's work: raises its raise again, marked when it is only
+// the end of the deadline that ctx has reached. The second raise is on top of
+// the first one's frames, which the report's stack still shows.
+func markRequestDeadlineRaise(ctx context.Context) {
+	if r := recover(); r != nil {
+		if isRequestDeadline(ctx, r) {
+			r = &requestDeadlineRaise{cause: r.(error)}
+		}
+		panic(r)
+	}
 }
 
 // HandleError1 for a pair of results: handlers are func() (R1, R2) and
 // func(error) (R1, R2).
 func HandleError2[R1 any, R2 any](do func() (R1, R2), handlers ...any) (result1 R1, result2 R2) {
+	return handleError2(do, handlers)
+}
+
+// HandleRequestError1 for a pair of results, with handlers as HandleError2
+// takes them.
+func HandleRequestError2[R1 any, R2 any](ctx context.Context, do func() (R1, R2), handlers ...any) (R1, R2) {
+	return handleError2(func() (R1, R2) {
+		defer markRequestDeadlineRaise(ctx)
+		return do()
+	}, handlers)
+}
+
+// HandleError2 with its handlers as a list, as handleError1 has them.
+func handleError2[R1 any, R2 any](do func() (R1, R2), handlers []any) (result1 R1, result2 R2) {
 	HandleError(func() {
 		result1, result2 = do()
 	}, func(err error) {

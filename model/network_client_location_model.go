@@ -4302,6 +4302,9 @@ type providerCountRow struct {
 	egressQuality *bool
 }
 
+// Counts the providers of every location and publishes the lists the locations
+// are picked from for ttl, and the hard exclusions of the counted providers for
+// at most providerHardExclusionsPublicationTtl.
 func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr error) {
 	topCitiesPerRegion := 20
 	topCitiesPerCountry := 10
@@ -4419,7 +4422,7 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 		})
 	})
 	countFilter := newProviderCountFilterForClients(ctx, clientIds)
-	if err := publishProviderHardExclusions(ctx, clientIds, countFilter, ttl); err != nil {
+	if err := publishProviderHardExclusions(ctx, clientIds, countFilter, min(ttl, providerHardExclusionsPublicationTtl)); err != nil {
 		return fmt.Errorf("publish provider hard exclusions: %w", err)
 	}
 	// the URL-success rule's country guard over this same population, its

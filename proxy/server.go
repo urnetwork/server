@@ -240,11 +240,18 @@ const InternalWgPort = 8084
 
 // InternalOpenVpnPort is 8085 (openvpn_server.go).
 
+// How long a hosted proxy works on one CONNECT or SOCKS request before it is
+// answered that the proxy found no way to the destination. Many clients give up
+// after 30 seconds. An answer that comes only then is never seen, and a proxy
+// that has no exit looks like one that does not answer, so the answer comes
+// with time to reach a client far away.
+const hostedProxyConnectBudget = 25 * time.Second
+
 func DefaultProxySettings() *ProxySettings {
 	// HttpProxy interprets ProxyConnectTimeout as the first retry backoff and
 	// ProxyConnectBudget as the bound on all of a CONNECT's retries. Follow its
-	// production defaults so a transient hosted-device dial failure can recover
-	// inside an ordinary client request deadline.
+	// production default for the backoff, so a transient hosted-device dial
+	// failure can recover inside an ordinary client request deadline.
 	httpProxySettings := proxy.DefaultHttpProxySettings()
 	return &ProxySettings{
 		EnableDeviceRpcH1Plus:    true,
@@ -259,7 +266,7 @@ func DefaultProxySettings() *ProxySettings {
 		ProxyIdleTimeout:         5 * time.Minute,
 		ProxyTlsHandshakeTimeout: 30 * time.Second,
 		ProxyConnectTimeout:      httpProxySettings.ProxyConnectTimeout,
-		ProxyConnectBudget:       httpProxySettings.ProxyConnectBudget,
+		ProxyConnectBudget:       hostedProxyConnectBudget,
 		NotificationTimeout:      5 * time.Second,
 		MaxRequestBytes:          32 * model.Kib,
 		EventRateLimitTimeout:    1 * time.Second,
