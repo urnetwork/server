@@ -1,6 +1,6 @@
 //go:build sidecar_pending
 
-// Real enclave HTTP admission, the month reservation and the ledger. Only
+// Real enclave http admission, the month reservation and the ledger. Only
 // the identity assertion, work and external settlement are local stand-ins.
 package controller
 

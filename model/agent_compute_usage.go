@@ -23,6 +23,7 @@ func init() {
 	sidecarmodel.RegisterComputeAgentAccounting(&agentComputeAccounting{})
 }
 
+// Identifies the issuer of the initial enclave claim in this request.
 type agentEnclaveOwnerKey struct{}
 
 // The key authenticated by the hosted tool that created this enclave.

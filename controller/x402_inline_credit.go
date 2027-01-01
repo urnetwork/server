@@ -1,4 +1,4 @@
-// The authenticated HTTP transports carry an inline payment to the ledger's
+// The authenticated http transports carry an inline payment to the ledger's
 // balance refusal. The only retry is the admission step. No request body or
 // streamed result needs to be read or buffered here.
 
@@ -19,7 +19,7 @@ import (
 )
 
 // Use a verified token's agent key, or the compute caller that the engine
-// has authenticated. Resource is a server route, never a supplied URL.
+// has authenticated. Resource is a server route, never a supplied url.
 type X402ComputeWork struct {
 	NetworkId   server.Id
 	ApiKeyId    *server.Id
@@ -44,7 +44,7 @@ func X402EnclaveCredit(session *mcpenclave.Session, next http.Handler) http.Hand
 	return work.Handler(next)
 }
 
-// Keep one decision per HTTP request. A tool may report the result from
+// Keep one decision per http request. A tool may report the result from
 // another goroutine. Publish its answer before the transport writes.
 type x402WorkResponse struct {
 	http.ResponseWriter
@@ -184,7 +184,7 @@ func (self *X402ComputeWork) offer(ctx context.Context, header http.Header, need
 	return paid, true, nil
 }
 
-// Defer the status until the first write. The JSON transport may have
+// Defer the status until the first write. The json transport may have
 // selected a status before the tool discovered that it needs credit.
 func (self *x402WorkResponse) WriteHeader(code int) {
 	if self.status == 0 {

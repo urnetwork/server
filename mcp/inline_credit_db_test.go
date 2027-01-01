@@ -1,4 +1,4 @@
-// The hosted transport must answer payment refusals at the HTTP boundary,
+// The hosted transport must answer payment refusals at the http boundary,
 // even though the enclave tool normally returns a JSON-RPC result.
 package mcp
 
