@@ -196,7 +196,7 @@ func TestHandleError2ReportsUnsupportedHandler(t *testing.T) {
 // Handlers cost nothing until a raise. HandleError wraps hot work such as
 // per-connection workers, so if its handlers escaped, every caller's handler
 // closure would move to the heap on each call, and so would the result and
-// wrapper closure of HandleError1, HandleError2 and HandleRequestError1. Each
+// wrapper closure of HandleError1, HandleError2 and the two for a request. Each
 // call here captures a variable, so an escaping closure allocates.
 func TestHandleErrorAllocatesNothingWithoutARaise(t *testing.T) {
 	count := 0
@@ -216,6 +216,10 @@ func TestHandleErrorAllocatesNothingWithoutARaise(t *testing.T) {
 		}},
 		{name: "HandleRequestError1", call: func() {
 			count += HandleRequestError1(context.Background(), func() int { return count }, func(error) int { return -count })
+		}},
+		{name: "HandleRequestError2", call: func() {
+			result, _ := HandleRequestError2(context.Background(), func() (int, error) { return count, nil }, func(error) (int, error) { return -count, nil })
+			count += result
 		}},
 	}
 	for _, c := range cases {

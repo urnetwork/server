@@ -287,7 +287,9 @@ func payoutAddressGroupKey(address string) string {
 // request settings' PayoutGroupEarningEpochCount epochs. The read is two
 // statements on one connection, on a replica when one is attached: a wallet
 // set or a probe stored a moment ago may be missed, which only lets one
-// answer through without it.
+// answer through without it. ctx carries the time the request gives the read:
+// its end is counted and returned like any error, and not reported as an
+// unexpected one.
 func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[server.Id]providerPayoutGroup, error) {
 	clientPayoutGroups := map[server.Id]providerPayoutGroup{}
 	if len(clientIds) == 0 {
@@ -304,7 +306,7 @@ func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[s
 	}
 	egressAddressGroups := 0 < settings.MaxProvidersPerEgressAddress
 	minEgressKeyObservedAt := server.NowUtc().Add(-ProviderEgressKeyRetention)
-	return server.HandleError2(func() (map[server.Id]providerPayoutGroup, error) {
+	return server.HandleRequestError2(ctx, func() (map[server.Id]providerPayoutGroup, error) {
 		var readErr error
 		server.ReplicaDb(ctx, func(conn server.PgConn) {
 			// a client's first row names its network

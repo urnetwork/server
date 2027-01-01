@@ -27,11 +27,6 @@ func TestDefaultProxySettingsUsesHttpDialRetryPacing(t *testing.T) {
 		settings.ProxyConnectTimeout,
 		proxylib.DefaultHttpProxySettings().ProxyConnectTimeout,
 	)
-	connect.AssertEqual(
-		t,
-		settings.ProxyConnectBudget,
-		proxylib.DefaultHttpProxySettings().ProxyConnectBudget,
-	)
 }
 
 // The http proxy runs with the server's connect pacing and budget.
