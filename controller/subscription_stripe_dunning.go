@@ -59,6 +59,11 @@
 //     email). Its notices ask the customer to confirm the payment on the
 //     invoice's Stripe-hosted page, where the bank's check runs, instead of
 //     saying it was declined (owner, 2026-11-13).
+//   - a paid year credited before the manual-payment grace ran 30 days ends a
+//     day after its period. The first failure of its renewal moves its end to
+//     the 30 days that a paid period credited now has (stripeExtendPaidYearGraceInTx),
+//     and a later one does if the first was missed. A customer who canceled gets
+//     nothing more.
 //   - an hourly taskworker sweep (subscription_stripe_dunning_sweep.go) runs
 //     the backfill's send over every subscription Stripe is retrying, so a
 //     notice that a lost, failed or mishandled webhook left unowed is owed
@@ -212,6 +217,8 @@ type stripeDunningInvoice struct {
 	// (the address typed at Stripe Checkout); null when the customer had none.
 	// The notices go there when the account has no email (customerEmail)
 	CustomerEmail string `json:"customer_email"`
+	// what it bills, the renewed period among it (periodStartTime)
+	Lines *StripeLineItems `json:"lines"`
 	stripeInvoiceSubscriptionRef
 	// its payment waits on the customer to confirm it with their bank (3D
 	// Secure). Not a field of Stripe's invoice: read from the invoice's
@@ -226,6 +233,19 @@ func (self *stripeDunningInvoice) nextAttemptTime() *time.Time {
 	}
 	t := time.Unix(*self.NextPaymentAttempt, 0).UTC()
 	return &t
+}
+
+// Where the period the invoice bills starts, which for a renewal is where the
+// period before it ended; zero when the invoice names none.
+func (self *stripeDunningInvoice) periodStartTime() time.Time {
+	if self.Lines == nil {
+		return time.Time{}
+	}
+	line := stripeBilledLine(self.Lines.Data)
+	if line == nil || line.Period == nil || line.Period.Start <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(line.Period.Start, 0).UTC()
 }
 
 // The customer's email on the invoice, normalized as a sign-in email is
@@ -261,12 +281,19 @@ type stripeDunningSubscription struct {
 	// charge after the trial gets the trial's notice
 	// (stripeDunningTrialFirstCharge)
 	TrialEnd int64 `json:"trial_end"`
-	// the subscription ends with its period instead of renewing
-	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
+	// the customer canceled it for the end of the period being billed, or for a
+	// date (unix seconds; 0 for none)
+	CancelAtPeriodEnd bool  `json:"cancel_at_period_end"`
+	CancelAt          int64 `json:"cancel_at"`
 	// a Team's items: its seats (team_stripe_seats.go)
 	Items struct {
 		Data []*stripeDunningSubscriptionItem `json:"data"`
 	} `json:"items"`
+}
+
+// Whether the customer canceled the subscription, though it is still billed.
+func (self *stripeDunningSubscription) cancelRequested() bool {
+	return self.CancelAtPeriodEnd || self.CancelAt != 0
 }
 
 type stripeDunningSubscriptionItem struct {
@@ -787,7 +814,9 @@ func stripeDunningProcessInvoice(
 		return outcome, nil
 	}
 
+	graceExtended := false
 	server.Tx(ctx, func(tx server.PgTx) {
+		graceExtended = false
 		outcome.Notice = stripePaymentFailedNoticeNone
 		outcome.HasEmail = false
 		outcome.EmailCount = 0
@@ -815,6 +844,9 @@ func stripeDunningProcessInvoice(
 			glog.Warningf("[stripe]dunning: invoice %s recorded for network %s, now names %s; keeping the recorded network\n", invoiceId, recorded.NetworkId, *networkId)
 		}
 		outcome.NetworkId = &recorded.NetworkId
+
+		// before the notices: a failure that owes none can still owe the grace
+		graceExtended = stripeExtendPaidYearGraceInTx(ctx, tx, invoice, sub, recorded, now)
 
 		notice := stripePaymentFailedNoticeDue(invoice, recorded, settings)
 		if notice == stripePaymentFailedNoticeNone {
@@ -868,10 +900,36 @@ func stripeDunningProcessInvoice(
 		}
 		addAccountMessagesInTx(ctx, tx, messages)
 	}, server.TxReadCommitted)
+	if graceExtended {
+		model.UpdateProNetwork(ctx, *outcome.NetworkId)
+		glog.Infof("[stripe]dunning: invoice %s of network %s: the paid year before it keeps Pro through the manual-payment grace\n", invoiceId, *outcome.NetworkId)
+	}
 
 	// the past-due notice shows at once
 	clearSubscriptionDetailsCached(ctx, *outcome.NetworkId)
 	return outcome, nil
+}
+
+// Keeps Pro through the manual-payment grace (subscription_stripe_grace.go) after
+// a paid year whose window ends a day past it, when the renewal that follows it
+// fails (model.ExtendStripePaidYearGraceInTx). Every other window ends as its
+// credit wrote it. Nothing is extended for a customer who canceled, or once the
+// failure is resolved: the invoice was paid or given up, or the subscription
+// ended.
+func stripeExtendPaidYearGraceInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	invoice *stripeDunningInvoice,
+	sub *stripeDunningSubscription,
+	recorded *model.StripeInvoicePaymentFailure,
+	now time.Time,
+) (extended bool) {
+	paidEndTime := invoice.periodStartTime()
+	if paidEndTime.IsZero() || sub.cancelRequested() || recorded.ResolveTime != nil {
+		return false
+	}
+	graceEndTime := paidEndTime.Add(stripeGraceSettingsFunc().periodGrace(true))
+	return model.ExtendStripePaidYearGraceInTx(tx, ctx, recorded.NetworkId, paidEndTime, graceEndTime, now)
 }
 
 // Why a recorded failure owes no notice now.
