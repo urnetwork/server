@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build linux && sidecar_e2e && sidecar_localstack && sidecar_native_s5 && sidecar_pending && sidecar_testhooks
 
 package sidecare2e
 
