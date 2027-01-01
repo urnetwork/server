@@ -1103,9 +1103,8 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closi
 // The site's languages. Its LANGS is the list a release builds.
 var userFlSiteLanguages = []string{"en", "es", "de", "zh", "ru", "ar"}
 
-// What the apps call the switch that TEE only turns off, in each of the site's languages
-// (localizations' model_tier_not_private).
-var userFlNotPrivate = map[string]string{
+// The switch that the apps call Not private (localizations' model_tier_not_private).
+var userFlNotPrivateSwitches = map[string]string{
 	"en": "Not private", "es": "No privado", "de": "Nicht privat", "zh": "不私密", "ru": "Не конфиденциально", "ar": "غير خاص",
 }
 
@@ -1129,8 +1128,7 @@ type userFlSiteVisit struct {
 
 // Where your words go, on ur.io's Bot page and on its security page as the
 // release builds them (testdata/fl10/stage.sh): who reads what a person sends
-// to their own plans and harnesses, and that turning Not private off, the apps'
-// name for TEE only, stops it.
+// to their own plans and harnesses, and that turning Not private off stops it.
 func TestE2eUserFl10(t *testing.T) {
 	run := newUserVariantRun(t, "FL-10", "node", "headless")
 	site := site1Input(t, "UR_FL10_SITE")
@@ -1211,8 +1209,8 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 			if index == plans && strings.Contains(strings.Join(rows[index], " "), "Google") {
 				t.Errorf("%s's row %q names Google, whose plan nobody connects (owner decision 1599): %q", what, rows[index][0], rows[index])
 			}
-			if !strings.Contains(rows[index][1], userFlNotPrivate[language]) {
-				t.Errorf("%s's row %q does not say what turning %s off does to it: %q", what, rows[index][0], userFlNotPrivate[language], rows[index][1])
+			if !strings.Contains(rows[index][1], userFlNotPrivateSwitches[language]) {
+				t.Errorf("%s's row %q does not say what turning Not private off does to it: %q", what, rows[index][0], rows[index][1])
 			}
 		}
 		// no Google AI plan can be connected (owner decision 1599); Google reads only what its own harness is sent
