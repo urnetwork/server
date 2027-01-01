@@ -138,7 +138,7 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 		if onStore {
 			peers = append(peers, &safeForgerPeer{name: "her NAS", clientId: world.Nas.Binding.ClientId})
 		}
-		forgers.standBetween(ctx, t, "Dana's tablet", tablet, func() {
+		forgers.standBetween(ctx, t, closing, "Dana's tablet", tablet, func() {
 			delete(readers, "tablet")
 			closeCtx, cancel := context.WithTimeout(ctx, forgers.settings.StandInTimeout)
 			defer cancel()
@@ -167,7 +167,7 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 }
 
 // Files body as core's statement in the log of core's own store, forged each way, and holds that the store refuses each
-// at the unchanged tip.
+// and that the log takes none.
 func (self *safeForger) fileAtStore(ctx context.Context, t testing.TB, core *sidecar.Sidecar, what string, signedType bridge.SignedType, body proto.Message) {
 	t.Helper()
 	config, err := core.ConfigFollower().WaitStanding(ctx)
@@ -209,9 +209,9 @@ func (self *safeForger) fileAtStore(ctx context.Context, t testing.TB, core *sid
 		if !safeStoreRefused(err) {
 			t.Fatalf("%s %s with the other half %s: the store answered %v, %v", self.name, what, mutation, pin, err)
 		}
-		if err := config.CatchUp(ctx); err != nil || !proto.Equal(before, config.Pin()) {
-			t.Fatalf("%s %s with the other half %s: the log moved from %v to %v, %v", self.name, what, mutation, before, config.Pin(), err)
-		}
+		before = safeForgerKeptOut(t, fmt.Sprintf("%s %s with the other half %s", self.name, what, mutation), before, wire, func(after uint64) (*sidecar.ConfigProjection, error) {
+			return log.ReadConfigProjection(ctx, after)
+		})
 	}
 }
 

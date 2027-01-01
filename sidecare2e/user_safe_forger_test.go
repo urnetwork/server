@@ -204,7 +204,7 @@ func (self *safeForger) sign(core *sidecar.Sidecar, mutation sidecartest.ForgeMu
 	}
 }
 
-// Files body as device's statement at api, forged each way, and holds that api refuses each at the unchanged tip.
+// Files body as device's statement at api, forged each way, and holds that api refuses each and that the log takes none.
 func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device *sidecart3.T3Device, what string, signedType bridge.SignedType, body proto.Message) {
 	t.Helper()
 	networkId := self.owner.networkId
@@ -225,9 +225,59 @@ func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device 
 		if err != nil || status != http.StatusForbidden || json.Unmarshal(answer, refusal) != nil || refusal.Code != "config_refused" {
 			t.Fatalf("%s %s with the other half %s: api answered %d %s, %v", self.name, what, mutation, status, answer, err)
 		}
-		after, err := model.ConfigTip(ctx, networkId)
-		if err != nil || !proto.Equal(before, after) {
-			t.Fatalf("%s %s with the other half %s: the log moved from %v to %v, %v", self.name, what, mutation, before, after, err)
+		before = safeForgerKeptOut(t, fmt.Sprintf("%s %s with the other half %s", self.name, what, mutation), before, wire, func(after uint64) (*sidecar.ConfigProjection, error) {
+			status, answer, err := self.owner.world.T3().Api().Call(ctx, http.MethodGet, fmt.Sprintf("/network/config/projection?after=%d", after), device.Bearer(), nil)
+			read := &controller.NetworkConfigProjectionResult{}
+			if err == nil && status == http.StatusOK {
+				err = json.Unmarshal(answer, read)
+			} else if err == nil {
+				err = fmt.Errorf("api answered %d %s", status, answer)
+			}
+			if err != nil {
+				return nil, err
+			}
+			page := &sidecar.ConfigProjection{Entries: read.Entries, More: read.More}
+			if read.Tip != nil {
+				page.Tip = &bridge.AuthPin{Version: read.Tip.N, Chain: read.Tip.Chain}
+			}
+			return page, nil
+		})
+	}
+}
+
+// Holds that no entry the log took after before is the forged statement wire, in these bytes or others, and answers the
+// log's end. The network's own devices write their statements meanwhile, so an end that moved alone says nothing.
+func safeForgerKeptOut(t testing.TB, what string, before *bridge.AuthPin, wire []byte, read func(after uint64) (*sidecar.ConfigProjection, error)) *bridge.AuthPin {
+	t.Helper()
+	forged := &bridge.Signed{}
+	if err := proto.Unmarshal(wire, forged); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		page, err := read(before.GetVersion())
+		if err != nil {
+			t.Fatalf("%s: read the log after %d: %v", what, before.GetVersion(), err)
+		}
+		for _, encoded := range page.Entries {
+			entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
+			if err := proto.Unmarshal(encoded, entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.GetKind() != uint32(bridge.AuthEntryKindStatement) {
+				continue
+			}
+			if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(signed.GetBody(), forged.GetBody()) {
+				t.Fatalf("%s: the log took it at %d", what, entry.GetN())
+			}
+		}
+		if 0 < len(page.Entries) {
+			before = page.Tip
+		}
+		if !page.More {
+			return before
 		}
 	}
 }
@@ -842,8 +892,9 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 	clientId := server.Id(device.Sidecar().Identity().ClientId)
 
 	var stateLock sync.Mutex
-	// the entry the forged one follows, and how many forged ones were served, each its own by its time
-	tip, served, startMillis := before.Pin(), int64(0), time.Now().UnixMilli()
+	// the entry the next forged one follows, and where each forged one was served, each its own by its time. acme's true
+	// log may grow between two answers, and the later one then follows its new end
+	tip, servedAt, startMillis := before.Pin(), []uint64{}, time.Now().UnixMilli()
 	refusedEntries := []*sidecar.SidecarAuthorityEntry{}
 	defer client.AddEntryCallback(func(entry *sidecar.SidecarAuthorityEntry) {
 		stateLock.Lock()
@@ -886,7 +937,7 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 			}
 			entry := &bridge.AuthEntry{
 				NetworkId: sidecar.Id(self.owner.networkId).Bytes(), N: tip.GetVersion() + 1, PrevChain: tip.GetChain(),
-				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: startMillis + served, Body: wire,
+				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: startMillis + int64(len(servedAt)), Body: wire,
 			}
 			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(entry)
 			if err != nil {
@@ -901,7 +952,7 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 			if answer, err = json.Marshal(read); err != nil {
 				return nil, err
 			}
-			served++
+			servedAt = append(servedAt, entry.N)
 		}
 		response.Body = io.NopCloser(bytes.NewReader(answer))
 		response.ContentLength = int64(len(answer))
@@ -922,8 +973,8 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 	})
 	stateLock.Lock()
 	defer stateLock.Unlock()
-	if len(refusedEntries) != 1 || refusedEntries[0].Pin.GetVersion() != tip.GetVersion()+1 {
-		t.Fatalf("%s refused %d entries of the log %s served after %d: want the one at %d", device.Name, len(refusedEntries), self.name, before.Pin().GetVersion(), tip.GetVersion()+1)
+	if len(refusedEntries) != 1 || !slices.Contains(servedAt, refusedEntries[0].Pin.GetVersion()) {
+		t.Fatalf("%s refused %d entries of the log %s served after %d: want one, at a position of %d", device.Name, len(refusedEntries), self.name, before.Pin().GetVersion(), servedAt)
 	}
 	if signed, err := (proto.MarshalOptions{Deterministic: true}).Marshal(refusedEntries[0].Signed); err != nil || !bytes.Equal(signed, wire) {
 		t.Fatalf("%s refused another statement than %s's: %v", device.Name, self.name, err)
@@ -1113,10 +1164,20 @@ type safeForgerPeer struct {
 // Switches core's device off for good by off and stands between it and peers, once for each forger and each way it can
 // change the half it lacks, then with a proof the device truly made for another session: every peer refuses every one.
 // The same stand-in with the device's whole key passes, so nothing but the proof was refused.
-func (self *safeForgerCase) standBetween(ctx context.Context, t testing.TB, name string, core *sidecar.Sidecar, off func(), peers ...*safeForgerPeer) {
+func (self *safeForgerCase) standBetween(ctx context.Context, t testing.TB, closing *caseClose, name string, core *sidecar.Sidecar, off func(), peers ...*safeForgerPeer) {
 	t.Helper()
 	relay := self.relay(ctx, t, core)
 	identity := relay.identity
+	// Each stand-in starts anew under the device's client id, as a device does that is switched on again. A peer that was
+	// still agreeing on keys with the one before it may send it the end of that handshake, which it refuses; the two then
+	// agree anew at once.
+	for _, peer := range peers {
+		if err := closing.Surprises().Expect("a stand-in that has just started refuses the end of a handshake that the device or the stand-in before it began with "+peer.name, sidecartest.CaseSurpriseError,
+			`\[tls\]`+identity.ClientId.String()+` server c=(true|false) `+peer.clientId.String()+` completeHandshake failed: local error: tls: bad record MAC$`,
+			0, len(self.forgers)*len(safeForgerMutations)+2); err != nil {
+			t.Fatal(err)
+		}
+	}
 	off()
 
 	try := func(peer *safeForgerPeer, prove func(body []byte) ([]byte, error)) error {

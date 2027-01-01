@@ -1611,7 +1611,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		// last, a relay with every ClientKey stands in for ana's phone to ben, then for ben to ana
 		stand := func(device *sidecart3.T3Device, peer *sidecart3.T3Device) {
 			t.Helper()
-			forgers.standBetween(ctx, t, device.Name, device.Sidecar(), func() {
+			forgers.standBetween(ctx, t, closing, device.Name, device.Sidecar(), func() {
 				team.Retire(device)
 				device.T3Sidecar.Close()
 			}, &safeForgerPeer{name: peer.Name, clientId: peer.Sidecar().Identity().ClientId})
