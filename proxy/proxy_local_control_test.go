@@ -280,26 +280,24 @@ func readProxyPayerReconciliation(ctx context.Context, payerNetworkId server.Id,
 		rows, err := conn.Query(ctx, `SELECT contract.outcome,
             source_close.used_transfer_byte_count,source_close.checkpoint,
             destination_close.used_transfer_byte_count,destination_close.checkpoint,
-            COALESCE(sum(escrow.payout_byte_count),0),bool_and(escrow.settled)
+            (SELECT COALESCE(sum(payout_byte_count),0)::bigint FROM transfer_escrow_sweep WHERE contract_id=contract.contract_id),
+            NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=contract.contract_id)
             FROM transfer_contract AS contract
-            INNER JOIN transfer_escrow AS escrow USING(contract_id)
             LEFT JOIN contract_close AS source_close ON source_close.contract_id=contract.contract_id AND source_close.party='source'
             LEFT JOIN contract_close AS destination_close ON destination_close.contract_id=contract.contract_id AND destination_close.party='destination'
-            WHERE contract.payer_network_id=$1
-            GROUP BY contract.contract_id,contract.outcome,
-                source_close.used_transfer_byte_count,source_close.checkpoint,
-                destination_close.used_transfer_byte_count,destination_close.checkpoint`, payerNetworkId)
+            WHERE contract.payer_network_id=$1`, payerNetworkId)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				var outcome *model.ContractOutcome
 				var sourceBytes, receivedBytes *model.ByteCount
 				var sourceCheckpoint, destinationCheckpoint *bool
 				var payout model.ByteCount
-				var settled bool
-				server.Raise(rows.Scan(&outcome, &sourceBytes, &sourceCheckpoint, &receivedBytes, &destinationCheckpoint, &payout, &settled))
+				// the applied debit takes the reservation's row away
+				var charged bool
+				server.Raise(rows.Scan(&outcome, &sourceBytes, &sourceCheckpoint, &receivedBytes, &destinationCheckpoint, &payout, &charged))
 				evidence.contractCount++
 				evidence.payoutByteCount += payout
-				if outcome == nil || *outcome != model.ContractOutcomeSettled || !settled ||
+				if outcome == nil || *outcome != model.ContractOutcomeSettled || !charged ||
 					sourceBytes == nil || receivedBytes == nil || sourceCheckpoint == nil || destinationCheckpoint == nil ||
 					*sourceCheckpoint || *destinationCheckpoint || *sourceBytes < 0 || *receivedBytes < 0 {
 					evidence.invalidContractCount++

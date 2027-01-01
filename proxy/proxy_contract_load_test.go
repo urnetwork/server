@@ -309,7 +309,7 @@ func activeBalanceIds(ctx context.Context, networkId server.Id) []server.Id {
 
 // escrowedContractCounts returns the total and still-open (no outcome) counts
 // of escrowed contracts paid by the network. Control-plane contracts have no
-// escrow and are excluded.
+// escrow and so no payer. A charged contract's escrow row is gone.
 func escrowedContractCounts(ctx context.Context, payerNetworkId server.Id) (total int, open int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -319,8 +319,6 @@ func escrowedContractCounts(ctx context.Context, payerNetworkId server.Id) (tota
 					COUNT(DISTINCT transfer_contract.contract_id),
 					COUNT(DISTINCT transfer_contract.contract_id) FILTER (WHERE transfer_contract.outcome IS NULL)
 				FROM transfer_contract
-				INNER JOIN transfer_escrow ON
-					transfer_escrow.contract_id = transfer_contract.contract_id
 				WHERE
 					transfer_contract.payer_network_id = $1
 			`,
@@ -336,20 +334,19 @@ func escrowedContractCounts(ctx context.Context, payerNetworkId server.Id) (tota
 }
 
 // settledPayoutSum returns the total payout bytes swept out of the network's
-// escrows so far.
+// escrows so far, as the providers' earnings hold them.
 func settledPayoutSum(ctx context.Context, payerNetworkId server.Id) model.ByteCount {
 	var sum model.ByteCount
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT COALESCE(SUM(COALESCE(transfer_escrow.payout_byte_count, 0)), 0)
-				FROM transfer_escrow
+				SELECT COALESCE(SUM(transfer_escrow_sweep.payout_byte_count), 0)::bigint
+				FROM transfer_escrow_sweep
 				INNER JOIN transfer_contract ON
-					transfer_contract.contract_id = transfer_escrow.contract_id
+					transfer_contract.contract_id = transfer_escrow_sweep.contract_id
 				WHERE
-					transfer_contract.payer_network_id = $1 AND
-					transfer_escrow.settled = true
+					transfer_contract.payer_network_id = $1
 			`,
 			payerNetworkId,
 		)
@@ -490,8 +487,6 @@ func TestProxyContractChurnLoad(t *testing.T) {
 					`
 						SELECT COALESCE(MAX(transfer_contract.transfer_byte_count), 0)
 						FROM transfer_contract
-						INNER JOIN transfer_escrow ON
-							transfer_escrow.contract_id = transfer_contract.contract_id
 						WHERE
 							transfer_contract.payer_network_id = $1
 					`,

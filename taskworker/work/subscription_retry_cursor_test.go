@@ -55,7 +55,8 @@ func makeCloseRetryTaskDue(ctx context.Context, id server.Id) {
 
 // The reportless Redis sibling owns a zero-byte debit until its real worker
 // releases that reservation. Keep the companion reader purely observational:
-// assert both reservations before this explicit handoff and one after replay.
+// assert both reservations before this explicit handoff and one after replay,
+// when the applied debit has taken the origin's row away.
 func drainCloseRetryOriginDebits(t testing.TB, ctx context.Context, fixtures ...closeRetryFixture) {
 	t.Helper()
 	readCompanion := func(fixture closeRetryFixture) (snapshot string) {
@@ -71,29 +72,31 @@ func drainCloseRetryOriginDebits(t testing.TB, ctx context.Context, fixtures ...
 	}
 	requireOrigin := func(fixture closeRetryFixture, settled bool) {
 		shard := int(fixture.balanceId[15]) % model.TransferDebitShardCount
-		var terminal, metadataSettled, redisReserved, exactJournal bool
-		var reserved, payout, credit, debit model.ByteCount
-		var journals int
+		var terminal, exactJournal bool
+		var earned, credit, debit model.ByteCount
+		var rows, reservations, journals int
 		server.Db(ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(ctx, `SELECT c.outcome=$3 AND NOT c.dispute AND NOT c.open,
-				e.settled,e.redis_reserved,e.balance_byte_count,COALESCE(e.payout_byte_count,0),b.balance_byte_count,
+				(SELECT count(*) FROM transfer_escrow WHERE contract_id=$1),
+				(SELECT count(*) FROM transfer_escrow WHERE contract_id=$1 AND balance_id=$2 AND redis_reserved AND NOT settled
+					AND balance_byte_count=$5 AND COALESCE(payout_byte_count,0)=0),
+				(SELECT COALESCE(sum(payout_byte_count),0)::bigint FROM transfer_escrow_sweep WHERE contract_id=$1),b.balance_byte_count,
 				(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1),
 				(SELECT COALESCE(sum(debit_byte_count),0) FROM transfer_debit_journal WHERE contract_id=$1),
 				(SELECT COALESCE(bool_and(balance_id=$2 AND shard=$4 AND NOT applied AND debit_byte_count=0),true)
 				 FROM transfer_debit_journal WHERE contract_id=$1)
-				FROM transfer_contract c JOIN transfer_escrow e USING(contract_id)
-				JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1 AND e.balance_id=$2`,
-				fixture.originId, fixture.balanceId, model.ContractOutcomeSettled, shard).Scan(
-				&terminal, &metadataSettled, &redisReserved, &reserved, &payout, &credit, &journals, &debit, &exactJournal))
+				FROM transfer_contract c JOIN transfer_balance b ON b.balance_id=$2 WHERE c.contract_id=$1`,
+				fixture.originId, fixture.balanceId, model.ContractOutcomeSettled, shard, fixture.grant).Scan(
+				&terminal, &rows, &reservations, &earned, &credit, &journals, &debit, &exactJournal))
 		})
-		wantJournals, wantReserved := 1, 2*fixture.grant
+		wantPending, wantReserved := 1, 2*fixture.grant
 		if settled {
-			wantJournals, wantReserved = 0, fixture.grant
+			wantPending, wantReserved = 0, fixture.grant
 		}
-		if !terminal || metadataSettled != settled || !redisReserved || reserved != fixture.grant || payout != 0 ||
-			credit != 8*fixture.grant || journals != wantJournals || debit != 0 || !exactJournal ||
+		if !terminal || rows != wantPending || reservations != wantPending || earned != 0 ||
+			credit != 8*fixture.grant || journals != wantPending || debit != 0 || !exactJournal ||
 			model.Testing_NetEscrowByteCount(ctx, fixture.balanceId) != wantReserved {
-			t.Fatal("reportless origin lost its exact zero-debit reservation owner", settled, journals, debit, credit)
+			t.Fatal("reportless origin lost its exact zero-debit reservation owner", settled, rows, reservations, journals, earned, debit, credit)
 		}
 	}
 	protected := map[server.Id]string{}

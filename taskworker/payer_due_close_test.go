@@ -105,21 +105,23 @@ func evalPayerDueCloseTasks(t testing.TB, ctx context.Context) {
 	}
 }
 
-// Every listed contract settled at its stored deadline with nothing paid, as
-// a contract whose only report used nothing settles, and released its escrow.
+// Every listed contract settled as an expired one with nothing paid, as a
+// contract whose only report used nothing settles, and released its escrow: the
+// applied debit of nothing took the reservation's row away.
 func requirePayerDueContractsRetired(t testing.TB, ctx context.Context, contractIds []server.Id) {
 	t.Helper()
 	server.Db(ctx, func(conn server.PgConn) {
-		var settled, released, atDeadline int
+		var settled, expired, reservations, debits, earnings int
 		server.Raise(conn.QueryRow(ctx, `SELECT
 			(SELECT count(*) FROM transfer_contract WHERE contract_id=ANY($1) AND outcome='settled'),
-			(SELECT count(*) FROM transfer_escrow WHERE contract_id=ANY($1) AND settled AND payout_byte_count=0),
-			(SELECT count(*) FROM transfer_escrow e JOIN transfer_contract c USING (contract_id)
-				WHERE e.contract_id=ANY($1) AND e.settle_time=c.expiration_time)`,
-			contractIds).Scan(&settled, &released, &atDeadline))
-		if settled != len(contractIds) || released != len(contractIds) || atDeadline != len(contractIds) {
-			t.Fatalf("contracts past their deadline were not retired: settled=%d released=%d at_deadline=%d of %d",
-				settled, released, atDeadline, len(contractIds))
+			(SELECT count(*) FROM transfer_contract WHERE contract_id=ANY($1) AND provider_usage->'expiry' IS NOT NULL),
+			(SELECT count(*) FROM transfer_escrow WHERE contract_id=ANY($1)),
+			(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=ANY($1)),
+			(SELECT count(*) FROM transfer_escrow_sweep WHERE contract_id=ANY($1) AND payout_byte_count<>0)`,
+			contractIds).Scan(&settled, &expired, &reservations, &debits, &earnings))
+		if settled != len(contractIds) || expired != len(contractIds) || reservations+debits+earnings != 0 {
+			t.Fatalf("contracts past their deadline were not retired: settled=%d expired=%d of %d, reservations=%d debits=%d earnings=%d",
+				settled, expired, len(contractIds), reservations, debits, earnings)
 		}
 	})
 }

@@ -111,7 +111,9 @@ func TestProviderTunnelProbesOpenOneOriginContractEach(t *testing.T) {
 				}
 			}
 			server.Db(ctx, func(conn server.PgConn) {
-				server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(SUM(te.payout_byte_count) FILTER (WHERE te.settled),0), count(*) FILTER (WHERE NOT te.settled) FROM transfer_escrow te JOIN transfer_contract tc ON tc.contract_id=te.contract_id WHERE tc.payer_network_id=$1`, stack.sourceNetworkId).Scan(&payout, &unsettled))
+				server.Raise(conn.QueryRow(ctx, `SELECT
+					(SELECT COALESCE(SUM(sweep.payout_byte_count),0)::bigint FROM transfer_escrow_sweep sweep JOIN transfer_contract tc USING (contract_id) WHERE tc.payer_network_id=$1),
+					(SELECT count(*) FROM transfer_escrow te JOIN transfer_contract tc USING (contract_id) WHERE tc.payer_network_id=$1 AND NOT te.settled)`, stack.sourceNetworkId).Scan(&payout, &unsettled))
 				server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(SUM(balance_byte_count),0) FROM transfer_balance WHERE network_id=$1 AND active=true AND start_time<=$2 AND $2<end_time`, stack.sourceNetworkId, server.NowUtc()).Scan(&balance))
 			})
 			if unsettled == 0 {
@@ -130,8 +132,8 @@ func TestProviderTunnelProbesOpenOneOriginContractEach(t *testing.T) {
 		// bytes
 		originPayouts := map[server.Id]int64{}
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, `SELECT tc.contract_id, COALESCE(SUM(te.payout_byte_count),0) FROM transfer_contract tc
-				LEFT JOIN transfer_escrow te ON te.contract_id = tc.contract_id AND te.settled
+			rows, err := conn.Query(ctx, `SELECT tc.contract_id, COALESCE(SUM(sweep.payout_byte_count),0)::bigint FROM transfer_contract tc
+				LEFT JOIN transfer_escrow_sweep sweep ON sweep.contract_id = tc.contract_id
 				WHERE tc.destination_id = $1 AND tc.companion_contract_id IS NULL AND tc.payer_network_id = $2
 				GROUP BY tc.contract_id`, stack.providerClientId, stack.sourceNetworkId)
 			server.WithPgResult(rows, err, func() {

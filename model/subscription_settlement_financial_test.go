@@ -202,8 +202,14 @@ func settlementReadFinancialArm(
 			})
 			defer releaseHooks()
 			posts, closed, settleErr = settleEscrowInTx(hooked, tx, fixture.contractId, ContractOutcomeSettled)
-			if reads != 1 {
-				t.Fatal("exact owning settlement read was not exercised once")
+			// an open contract's reservations are read once; a closed one's
+			// settlement ends at the contract's row
+			wantReads := 1
+			if attempt == 1 && !reject {
+				wantReads = 0
+			}
+			if reads != wantReads {
+				t.Fatalf("attempt %d read the reservations %d times, want %d", attempt, reads, wantReads)
 			}
 		}, server.TxReadCommitted, server.OptNoRetry())
 		if reject {

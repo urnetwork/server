@@ -182,12 +182,21 @@ func testTaskworkerStartupExpiresContracts(t *testing.T, profile WorkloadProfile
 					WHERE escrow.balance_id=$1 AND contract.outcome IS NULL)
 					FROM transfer_balance WHERE balance_id=$1`, balanceId).Scan(&credit, &reserved))
 				for _, id := range expiredIds {
-					var settled bool
-					var payout model.ByteCount
-					server.Raise(conn.QueryRow(ctx, `SELECT settled,payout_byte_count FROM transfer_escrow
-						WHERE contract_id=$1 AND balance_id=$2`, id, balanceId).Scan(&settled, &payout))
-					if !settled || payout != 17 {
-						t.Fatal("startup expiry changed a backend's exact delivered debit", stage, settled, payout)
+					// the legacy reservation keeps its settled row; the applied
+					// debit took the Redis one's away
+					wantRows := 0
+					if id == legacyExpiredId {
+						wantRows = 1
+					}
+					var earned model.ByteCount
+					var rows, settledRows, debits int
+					server.Raise(conn.QueryRow(ctx, `SELECT
+						(SELECT COALESCE(sum(payout_byte_count),0)::bigint FROM transfer_escrow_sweep WHERE contract_id=$1),
+						(SELECT count(*) FROM transfer_escrow WHERE contract_id=$1),
+						(SELECT count(*) FROM transfer_escrow WHERE contract_id=$1 AND settled AND payout_byte_count=17),
+						(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1)`, id).Scan(&earned, &rows, &settledRows, &debits))
+					if earned != 17 || rows != wantRows || settledRows != wantRows || debits != 0 {
+						t.Fatal("startup expiry changed a backend's exact delivered debit", stage, earned, rows, settledRows, debits)
 					}
 				}
 			})

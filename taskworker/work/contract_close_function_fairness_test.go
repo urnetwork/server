@@ -282,20 +282,26 @@ func requireCloseFunctionFairnessConservation(t testing.TB, ctx context.Context,
 	t.Helper()
 	var snapshot []byte
 	server.Db(ctx, func(conn server.PgConn) {
-		var exact bool
-		server.Raise(conn.QueryRow(ctx, `SELECT
-            (SELECT count(*)=288 AND bool_and(outcome='settled' AND provider_usage IS NOT NULL) FROM transfer_contract WHERE contract_id=ANY($1)) AND
-            (SELECT count(*)=288 AND bool_and(checkpoint AND party='source' AND used_transfer_byte_count=17) FROM contract_close WHERE contract_id=ANY($1)) AND
-            (SELECT count(*)=256 AND bool_and(settled AND redis_reserved AND payout_byte_count=17 AND balance_byte_count-payout_byte_count=83) FROM transfer_escrow WHERE contract_id=ANY($2)) AND
-            (SELECT count(*)=256 AND sum(payout_byte_count)=4352 AND sum(payout_net_revenue_nano_cents)=0 FROM transfer_escrow_sweep WHERE contract_id=ANY($2) AND network_id=$4) AND
-            NOT EXISTS(SELECT 1 FROM transfer_escrow_sweep WHERE contract_id=ANY($3)) AND
-            NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=ANY($3)) AND
-            NOT EXISTS(SELECT 1 FROM transfer_debit_journal WHERE contract_id=ANY($1)) AND
-            (SELECT count(*)=64 AND bool_and(start_balance_byte_count=10000 AND balance_byte_count=9932) FROM transfer_balance WHERE balance_id=ANY($5)) AND
-            NOT EXISTS(SELECT 1 FROM account_balance WHERE network_id=$4)`,
-			f.ids, f.paid, f.free, f.provider, f.balances).Scan(&exact))
-		if !exact {
-			t.Fatal("completed task traffic did not conserve all real payer/provider obligations")
+		for _, condition := range []struct {
+			name string
+			sql  string
+			args []any
+		}{
+			{"every contract settled with its usage", `SELECT count(*)=288 AND bool_and(outcome='settled' AND provider_usage IS NOT NULL) FROM transfer_contract WHERE contract_id=ANY($1)`, []any{f.ids}},
+			{"the one report of each contract is unchanged", `SELECT count(*)=288 AND bool_and(checkpoint AND party='source' AND used_transfer_byte_count=17) FROM contract_close WHERE contract_id=ANY($1)`, []any{f.ids}},
+			{"the applied debits took every reservation's row away", `SELECT NOT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=ANY($1))`, []any{f.ids}},
+			{"the provider earned each paid contract's bytes once", `SELECT count(*)=256 AND count(DISTINCT contract_id)=256 AND bool_and(payout_byte_count=17) AND sum(payout_net_revenue_nano_cents)=0 FROM transfer_escrow_sweep WHERE contract_id=ANY($1) AND network_id=$2`, []any{f.paid, f.provider}},
+			{"nobody else earned from a paid contract", `SELECT NOT EXISTS(SELECT 1 FROM transfer_escrow_sweep WHERE contract_id=ANY($1) AND network_id<>$2)`, []any{f.paid, f.provider}},
+			{"a free contract earns nothing", `SELECT NOT EXISTS(SELECT 1 FROM transfer_escrow_sweep WHERE contract_id=ANY($1))`, []any{f.free}},
+			{"no debit is left", `SELECT NOT EXISTS(SELECT 1 FROM transfer_debit_journal WHERE contract_id=ANY($1))`, []any{f.ids}},
+			{"each grant paid for its four contracts", `SELECT count(*)=64 AND bool_and(start_balance_byte_count=10000 AND balance_byte_count=9932) FROM transfer_balance WHERE balance_id=ANY($1)`, []any{f.balances}},
+			{"the provider has no account balance yet", `SELECT NOT EXISTS(SELECT 1 FROM account_balance WHERE network_id=$1)`, []any{f.provider}},
+		} {
+			var holds *bool
+			server.Raise(conn.QueryRow(ctx, condition.sql, condition.args...).Scan(&holds))
+			if holds == nil || !*holds {
+				t.Errorf("completed task traffic did not conserve all real payer/provider obligations: not so: %s", condition.name)
+			}
 		}
 		server.Raise(conn.QueryRow(ctx, `SELECT jsonb_build_array(
             (SELECT jsonb_agg(to_jsonb(c) ORDER BY contract_id) FROM transfer_contract c WHERE contract_id=ANY($1)),

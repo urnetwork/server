@@ -4650,6 +4650,13 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 	// lock. Both go in the first round trip, with a native close's balances
 	// and settlement owner (readSettlementHeadInTx).
 	head := readSettlementHeadInTx(ctx, tx, contractId)
+	if head.ownerErr == nil && head.owner.priorOutcome != nil {
+		// Another close settled the contract before this one had its lock. Its
+		// applied debit may have taken the reservation away already
+		// (transferDebitRemoveEscrowsSql), so the reports have nothing left to
+		// be compared with.
+		return nil, false, nil
+	}
 	asyncDebit, hasEscrow := head.asyncDebit, head.hasEscrow
 	lockedBalanceIds, settlementRows, settlementRowsErr := head.balanceIds, head.owner, head.ownerErr
 	if !asyncDebit {
