@@ -9,6 +9,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -65,9 +66,19 @@ func (self *userFindWorld) finish(ctx context.Context, t testing.TB, closing *ca
 			files = append(files, &caseRepoFile{repo: self.phone.core.EvsClient().Repo(repo.id), path: path, versions: repo.written[path]})
 		}
 	}
+	// each app makes its member's agents repo and its agent's own in the background, while the case makes others
+	statements, anywhere := []string{}, []string{}
+	for _, statement := range left.statements {
+		switch kind, _, _ := strings.Cut(statement, " by "); kind {
+		case "repo_create(agents)", "repo_create(agent)":
+			anywhere = append(anywhere, statement)
+		default:
+			statements = append(statements, statement)
+		}
+	}
 	closing.expect(append([]*caseNetwork{{
 		network: self.Network, client: self.phone.core.ConfigFollower().Client(), community: self.Settings.Variant == userVariantStore,
-		deviceNames: devices, files: files, draws: left.draws, statements: left.statements, reached: left.reached,
+		deviceNames: devices, files: files, draws: left.draws, statements: statements, anywhere: anywhere, reached: left.reached,
 	}}, left.others...)...)
 	closing.finish(ctx, t)
 }

@@ -1657,6 +1657,9 @@ type caseNetwork struct {
 	// "repo_create(vault) by <device>". A directory's, "repo_create(directory) by <device>", states the team record's that
 	// the same device files right after it (owner decision 303), so a case names that one nowhere
 	statements []string
+	// of the signed statements too, those that a device files as soon as it can, beside what the case does meanwhile: each
+	// stands somewhere in the log, and statements keeps the others' order
+	anywhere []string
 	// why its log holds nothing but its genesis, in place of statements: another person's network, which a refused step
 	// must leave as it was
 	unwritten string
@@ -1842,6 +1845,10 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				// the device that files a team's directory files its team record right after it (§7.5; owner decision 303)
 				record.Holds("repo_create(team_record)", signer)
 			}
+		}
+		for _, statement := range each.anywhere {
+			kind, signer, _ := strings.Cut(statement, " ")
+			record.HoldsAnywhere(kind, signer)
 		}
 	}
 }
