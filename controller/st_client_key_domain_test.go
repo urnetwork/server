@@ -79,8 +79,6 @@ func TestProviderDomainActualEnrollmentRotationAndClosedWork(t *testing.T) {
 		fixture, credential, _ := newStClientKeyHistoryControllerFixture(t)
 		owner, stopOwner := context.WithTimeout(t.Context(), 45*time.Second)
 		defer stopOwner()
-		// the payer is on the provider's own network, so both are the user's side
-		keepControlCloseOriginals(t, owner)
 		domainBytes, err := json.Marshal(fixture.domain)
 		if err != nil {
 			t.Fatal(err)
@@ -177,9 +175,11 @@ func TestProviderDomainActualEnrollmentRotationAndClosedWork(t *testing.T) {
 		if err != nil || len(history) != 2 || history[1].Registration.PublicKey != [32]byte(manager.PublicKey()) {
 			t.Fatal("actual key enrollment and rotation were not retained in original domain", len(history), err)
 		}
-		payer := server.NewId()
-		model.Testing_CreateDevice(owner, credential.NetworkId, server.NewId(), payer, "synthetic payer", "test")
-		contractId, err := model.CreateContractNoEscrow(owner, credential.NetworkId, payer, credential.NetworkId, *credential.ClientId, 1000)
+		// The payer has a network of its own: of two devices of one network neither
+		// is a provider to the other, and no signed original of theirs is kept.
+		payerNetworkId, payer := server.NewId(), server.NewId()
+		model.Testing_CreateDevice(owner, payerNetworkId, server.NewId(), payer, "synthetic payer", "test")
+		contractId, err := model.CreateContractNoEscrow(owner, payerNetworkId, payer, credential.NetworkId, *credential.ClientId, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
