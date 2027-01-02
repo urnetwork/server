@@ -284,8 +284,9 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 
 // Where the network's log at api ends. It went on from before by the phone's word that it holds the network's store, which
 // has to stand there before the phone takes the log over (DESIGN 7.9, storage_home_mover.go), and by nothing else but the
-// phone's Delegation to its own VPN component: its forwarding is set up whenever the component is ready, which may be
-// while the storage moves (DESIGN 18.6).
+// phone's Delegation to its own VPN component and one repo that the phone made itself: its forwarding is set up whenever
+// the component is ready (DESIGN 18.6), and it makes a repo when it first needs one, either of which may be while the
+// storage moves. Such a repo moves with the others (storage_migrate_designate.go).
 func (self *userHome8Journey) requireOnlyTheMoveSince(ctx context.Context, network *userHome8Network, phoneId sidecar.Id, before *bridge.AuthPin) *bridge.AuthPin {
 	t := self.t
 	t.Helper()
@@ -317,10 +318,13 @@ func (self *userHome8Journey) requireOnlyTheMoveSince(ctx context.Context, netwo
 				t.Fatal(err)
 			}
 			own = bytes.Equal(delegation.GetForward().GetForwardSidecarId(), phoneId.Bytes())
+		case bridge.SignedType_SIGNED_REPO_CREATE:
+			// whose it is, its signer says
+			own = true
 		}
 		taken[kind] += 1
 		if !own || !bytes.Equal(signed.GetSignerId(), phoneId.Bytes()) || 1 < taken[kind] {
-			t.Fatalf("while %s's storage moved home api took a %s of %x, not only the phone's word that it holds the store and one Delegation to its VPN component", network.Name, kind, signed.GetSignerId())
+			t.Fatalf("while %s's storage moved home api took a %s of %x, not only the phone's word that it holds the store, one Delegation to its VPN component and one repo of its own", network.Name, kind, signed.GetSignerId())
 		}
 	}
 	if taken[bridge.SignedType_SIGNED_INDEXER_SET] != 1 {
