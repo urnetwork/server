@@ -29,6 +29,10 @@ import (
 )
 
 const (
+	// The version that the release ships each of its templates at, and the one that a case's own later release has.
+	tmplVersion     = "1.1"
+	tmplNextVersion = "1.2"
+
 	tmplModel = "local-qwen-off"
 	tmplRoom  = "build1"
 	// How long the admission of the enclave stands, past the weeks a case moves through.

@@ -467,7 +467,7 @@ func TestE2eUserTmpl19Kept(t *testing.T) {
 		if pulls := world.pulls(t, repository, "ur/"); len(pulls) != 0 {
 			t.Fatalf("a repository on no defined host got the pull requests %+v", pulls)
 		}
-		for _, title := range []string{"Install Guardrails 1.0", "Guardrails: 20 fixes"} {
+		for _, title := range []string{"Install Guardrails " + tmplVersion, "Guardrails: 20 fixes"} {
 			world.deliversNever(repository, title)
 		}
 		world.closes(ctx, t, 0, tmplApproved, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})

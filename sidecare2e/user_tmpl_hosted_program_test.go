@@ -156,7 +156,7 @@ func TestE2eUserTmpl16(t *testing.T) {
 		"TestE2eUserTmpl16Bench holds steps 1 and 2, the gallery's figures and step 3's preview on a repository host of its own, and TestE2eUserTmpl1 a preview on the product that shows no figure")
 }
 
-// TMPL-17. A release ships Guardrails 1.1 alone, and Dana's 1.0 runs on until her own Update: one approval on her phone,
+// TMPL-17. A release ships the next Guardrails alone, and Dana's runs on until her own Update: one approval on her phone,
 // before which Monday's run waits, then build1's "Changes checks:" pull request, which asks her once more and holds only
 // the pins, the settings and the baseline with the new rule's finding. The copy she changed gets a proposal.
 func TestE2eUserTmpl17(t *testing.T) {
@@ -178,7 +178,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		var before, after string
 		release := world.own.release(t, func(archives map[string]*templateArchive) { before, after = tmpl17Edit(t, archives) })
 		defer sidecar.SetProgramTemplateReleaseForTest(release, nil)()
-		if update := dana.page(t, installed.Program).TemplateUpdate; update == nil || update.InstalledVersion != "1.0" || update.Version != "1.1" || update.Proposal || update.Repository != tmplInstallApi {
+		if update := dana.page(t, installed.Program).TemplateUpdate; update == nil || update.InstalledVersion != tmplVersion || update.Version != tmplNextVersion || update.Proposal || update.Repository != tmplInstallApi {
 			t.Fatalf("the program's page offers %+v", update)
 		}
 
@@ -187,7 +187,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		request := &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi, Update: true}
 		preview := dana.preview(t, request)
 		pins, config := templateChange(preview.Changes, "checks.json"), templateChange(preview.Changes, ".golangci.yml")
-		if preview.Previous != "1.0" || preview.Version != "1.1" || preview.Proposal || !preview.CanInstall || pins == nil || !strings.Contains(pins.After, `"`+after+`"`) || strings.Contains(pins.After, `"`+before+`"`) ||
+		if preview.Previous != tmplVersion || preview.Version != tmplNextVersion || preview.Proposal || !preview.CanInstall || pins == nil || !strings.Contains(pins.After, `"`+after+`"`) || strings.Contains(pins.After, `"`+before+`"`) ||
 			config == nil || strings.Contains(config.Before, tmpl17Rule) || !strings.Contains(config.After, "- "+tmpl17Rule+"\n") {
 			t.Fatalf("the update's preview: %+v", preview.Changes)
 		}
@@ -239,7 +239,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		allowed := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		world.allow(ctx, t, card)
 		allowed()
-		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
+		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails "+tmplNextVersion+" in "+tmplInstallApi)
 		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
 		touches := []string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline}
 		slices.Sort(touches)
@@ -261,13 +261,13 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if !slices.Equal(touched, touches) || len(files) != len(main) {
 			t.Fatalf("the update changes %v, want %v", touched, touches)
 		}
-		if pull.Title != "Changes checks: Guardrails 1.1" || moved.Findings != 1 || !strings.Contains(files[".golangci.yml"], tmpl17Rule) || !strings.Contains(files[".ur/guardrails/pins.json"], after) || !strings.Contains(files[preview.Baseline], tmpl17Rule) {
+		if pull.Title != "Changes checks: Guardrails "+tmplNextVersion || moved.Findings != 1 || !strings.Contains(files[".golangci.yml"], tmpl17Rule) || !strings.Contains(files[".ur/guardrails/pins.json"], after) || !strings.Contains(files[preview.Baseline], tmpl17Rule) {
 			t.Fatalf("the update opened %q with %d findings and the baseline %s", pull.Title, moved.Findings, files[preview.Baseline])
 		}
-		if held := dana.version(ctx, t, hers.Program); held.Program.Template.Version != "1.0" || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) {
+		if held := dana.version(ctx, t, hers.Program); held.Program.Template.Version != tmplVersion || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) {
 			t.Fatalf("the copy she changed moved to %s", held.Program.Template.Version)
 		}
-		if version := dana.version(ctx, t, installed.Program); version.Program.Template.Version != "1.1" || dana.page(t, installed.Program).TemplateUpdate != nil {
+		if version := dana.version(ctx, t, installed.Program); version.Program.Template.Version != tmplNextVersion || dana.page(t, installed.Program).TemplateUpdate != nil {
 			t.Fatalf("the updated program is at %s", version.Program.Template.Version)
 		}
 		closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown
@@ -325,7 +325,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(tmplChecksPulls(t, world.tmplChecksWorld, web)) != 0 {
 			t.Fatalf("a request Dana turned down reached %s", web)
 		}
-		closing.Effects().Refused(tmplDelivery, web+": Install Guardrails 1.0")
+		closing.Effects().Refused(tmplDelivery, web+": Install Guardrails "+tmplVersion)
 		const words = "Sam's own words"
 		closing.settings.Privacy.UnshownKindReasons[words] = "a program's page shows whose it is, and the words stand in its signed definition"
 		tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)

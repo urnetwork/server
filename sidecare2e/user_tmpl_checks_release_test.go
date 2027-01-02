@@ -42,7 +42,7 @@ func TestE2eUserTmpl7Refused(t *testing.T) {
 		} {
 			release := newTemplateRelease(t, func(archives map[string]*templateArchive) {
 				template := archives["guardrails"].template()
-				template["version"] = "1.1"
+				template["version"] = tmplNextVersion
 				edit(template["checks"].([]any)[0].(map[string]any))
 			})
 			func() {
@@ -135,7 +135,7 @@ func TestE2eUserTmpl9Update(t *testing.T) {
 
 		release := newTemplateRelease(t, func(archives map[string]*templateArchive) {
 			template := archives["guardrails"].template()
-			template["version"] = "1.1"
+			template["version"] = tmplNextVersion
 			for _, row := range template["checks"].([]any) {
 				if check := row.(map[string]any); check["tool"] == "golangci-lint" {
 					check["command"] = append(check["command"].([]any), "--concurrency=2")

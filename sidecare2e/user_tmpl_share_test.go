@@ -29,8 +29,8 @@ import (
 )
 
 const (
-	tmpl18Unchanged = "Guardrails 1.0, unchanged"
-	tmpl18Changed   = "changed from Guardrails 1.0"
+	tmpl18Unchanged = "Guardrails " + tmplVersion + ", unchanged"
+	tmpl18Changed   = "changed from Guardrails " + tmplVersion
 	tmpl18Sams      = "Ask me before any change to the storefront.\n"
 	tmpl18Question  = "Install guardrails in acme/web? [y/N]"
 )
@@ -142,7 +142,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		}
 		denied()
 		dana.shows(tmplPhone, "the card of the console's request", shown.Text, "acme/web")
-		dana.deliversNever("acme/web", "Install Guardrails 1.0")
+		dana.deliversNever("acme/web", "Install Guardrails "+tmplVersion)
 		tmpl18Agent(ctx, t, dana)
 
 		const words = "Sam's words"
@@ -296,7 +296,7 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program, relea
 		t.Fatal(err)
 	}
 	_, archives := openTemplateRelease(t, release)
-	shipped := templateReleaseEntry{Id: "guardrails", Version: "1.0", Sha256: archives["guardrails"].digest}
+	shipped := templateReleaseEntry{Id: "guardrails", Version: tmplVersion, Sha256: archives["guardrails"].digest}
 	if manifest.Kind != sidecar.ProgramKindTemplate || manifest.Template != shipped {
 		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, shipped)
 	}
@@ -368,7 +368,7 @@ func tmplSchedules(ctx context.Context, t testing.TB, core *sidecar.Sidecar) []*
 }
 
 // The marked row of the console's gallery.
-func tmpl18Marked(name string) string { return "› " + name + " 1.0" }
+func tmpl18Marked(name string) string { return "› " + name + " " + tmplVersion }
 
 // Dana's console: the gallery over her prompt, where each key does one thing. Esc leaves with nothing filed, and y at
 // the one question files the approval it answers.
@@ -392,7 +392,7 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base stri
 			terminal.awaits(t, "Guardrails", tmpl18Marked(rows[index+1].Name))
 		}
 		terminal.keys(t, userParKeyEnter)
-		shown := terminal.awaits(t, "Guardrails' preview", "Guardrails 1.0", "acme/web at "+base, "Page 1/")
+		shown := terminal.awaits(t, "Guardrails' preview", "Guardrails "+tmplVersion, "acme/web at "+base, "Page 1/")
 		page := tmpl18Page.FindStringSubmatch(shown)
 		if page == nil {
 			t.Fatalf("the preview has no pages:\n%s", shown)

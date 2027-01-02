@@ -473,7 +473,7 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 			if (file != nil) != want.line || want.line && (file.Action != "merge" || file.After != "Write short commits.\n"+tmpl16Line+"\n") {
 				t.Fatalf("the preview with %s changes AGENTS.md: %+v", want.model, file)
 			}
-			text := dana.prints(ctx, t, []string{"Guardrails 1.0", "acme/api"}, "program", "new", "--template=guardrails", "--repo=acme/api", "--dry-run")
+			text := dana.prints(ctx, t, []string{"Guardrails " + tmplVersion, "acme/api"}, "program", "new", "--template=guardrails", "--repo=acme/api", "--dry-run")
 			if strings.Contains(text, tmpl16Line) != want.line || strings.Contains(text, "In our tests") != want.tests || want.line && !strings.Contains(text, preview.Line.Summary) {
 				t.Fatalf("the terminal's preview with %s:\n%s", want.model, text)
 			}
@@ -485,7 +485,7 @@ func TestE2eUserTmpl16Bench(t *testing.T) {
 			t.Fatal("a scripted turn was never asked for")
 		}
 		// a preview prepares no pull request and asks for no approval, and what the bench's agents did stays on the build machine
-		dana.deliversNever("acme/api", "Install Guardrails 1.0")
+		dana.deliversNever("acme/api", "Install Guardrails "+tmplVersion)
 		closing.Effects().Read(tmplDelivery, func(context.Context) ([]string, error) { return host.titles(), nil })
 		tmplRecord(closing, "Dana's vault", vault, nil, nil, writers...)
 		const events = "the app's view of the bench"
@@ -517,7 +517,7 @@ const (
 	tmpl17Finding = `{"Issues":[{"FromLinter":"bodyclose","Text":"response body must be closed","Pos":{"Filename":"client.go","Line":12}}]}`
 )
 
-// Guardrails 1.1 over the embedded release: golangci-lint one version on, one more rule in its configuration, and one
+// The next Guardrails over the embedded release: golangci-lint one version on, one more rule in its configuration, and one
 // more line in its instructions. It answers the version it moved from and to.
 func tmpl17Release(t testing.TB) (release fs.FS, before, after string) {
 	t.Helper()
@@ -545,7 +545,7 @@ func tmpl17Edit(t testing.TB, archives map[string]*templateArchive) (before, aft
 	}
 	after = fmt.Sprintf("%s.%d.%s", major, next+1, patch)
 	template := guardrails.template()
-	template["version"] = "1.1"
+	template["version"] = tmplNextVersion
 	for _, row := range template["checks"].([]any) {
 		if check := row.(map[string]any); check["version"] == before {
 			check["version"] = after
@@ -566,7 +566,7 @@ func tmpl17Edit(t testing.TB, archives map[string]*templateArchive) (before, aft
 	return before, after
 }
 
-// TMPL-17 on the test's own repository host. Dana's Guardrails 1.0 keeps running once a release ships 1.1 alone, and
+// TMPL-17 on the test's own repository host. Dana's Guardrails keeps running once a release ships the next one alone, and
 // moves by her own Update: one approval on her phone, before which the next run waits, then a pull request of the
 // checks' own files, which this host prepares and leaves parked for a yes of its own (TestE2eUserTmpl17 opens it).
 // The copy she changed gets a proposal that holds her words, and nothing of it moves.
@@ -590,7 +590,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// a release with 1.1 alone: the gallery shows only that, and Dana's 1.0 runs on
+		// a release with the next one alone: the gallery shows only that, and Dana's runs on
 		release, before, after := tmpl17Release(t)
 		restore := sidecar.SetProgramTemplateReleaseForTest(release, nil)
 		defer restore()
@@ -601,7 +601,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 				versions = append(versions, row.Version)
 			}
 		}
-		if !slices.Equal(versions, []string{"1.1"}) {
+		if !slices.Equal(versions, []string{tmplNextVersion}) {
 			t.Fatalf("the gallery shows Guardrails %v", versions)
 		}
 		// evs has the run's claim, and build1 never heard so: it runs once
@@ -610,21 +610,21 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		world.awaitRuns(ctx, t, "acme/api", 1)
 		claimed()
 		if runs, ran := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 || !slices.Equal(ran, []string{before}) || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
-			t.Fatalf("Monday's run of Guardrails 1.0 ran golangci-lint %v in %+v", ran, runs)
+			t.Fatalf("Monday's run of Guardrails "+tmplVersion+" ran golangci-lint %v in %+v", ran, runs)
 		}
 		world.awaitSchedule(ctx, t, api.Program, "Monday's run on Dana's laptop", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted
 		})
-		if update := world.page(t, api.Program).TemplateUpdate; update == nil || update.InstalledVersion != "1.0" || update.Version != "1.1" || update.Proposal || update.Repository != "acme/api" {
+		if update := world.page(t, api.Program).TemplateUpdate; update == nil || update.InstalledVersion != tmplVersion || update.Version != tmplNextVersion || update.Proposal || update.Repository != "acme/api" {
 			t.Fatalf("the program's page offers %+v", update)
 		}
-		world.prints(ctx, t, []string{"Update to guardrails 1.1 for acme/api\n"}, "program", "show", api.Program.String())
-		world.prints(ctx, t, []string{"Proposal to guardrails 1.1 for acme/web\n"}, "program", "show", web.Program.String())
+		world.prints(ctx, t, []string{"Update to guardrails " + tmplNextVersion + " for acme/api\n"}, "program", "show", api.Program.String())
+		world.prints(ctx, t, []string{"Proposal to guardrails " + tmplNextVersion + " for acme/web\n"}, "program", "show", web.Program.String())
 
 		// the app and the terminal show one diff, and showing it files nothing
 		request := &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/api", Update: true}
 		preview := world.preview(t, request)
-		if preview.Previous != "1.0" || preview.Version != "1.1" || preview.Proposal || !preview.CanInstall {
+		if preview.Previous != tmplVersion || preview.Version != tmplNextVersion || preview.Proposal || !preview.CanInstall {
 			t.Fatalf("the update's preview: from %s to %s, a proposal %t, can install %t", preview.Previous, preview.Version, preview.Proposal, preview.CanInstall)
 		}
 		pins, config, words := templateChange(preview.Changes, "checks.json"), templateChange(preview.Changes, ".golangci.yml"), templateChange(preview.Changes, "agents/fixer.md")
@@ -636,7 +636,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if dry.PreviewSha256 != preview.PreviewSha256 || !reflect.DeepEqual(dry.Changes, preview.Changes) {
 			t.Fatal("the terminal's dry run is of another update than the app's preview")
 		}
-		shown := []string{"Update from 1.0", "+     - " + tmpl17Rule, `+   "golangci-lint": "` + after + `"`, `+     "version": "` + after + `"`}
+		shown := []string{"Update from " + tmplVersion, "+     - " + tmpl17Rule, `+   "golangci-lint": "` + after + `"`, `+     "version": "` + after + `"`}
 		for _, change := range preview.Changes {
 			shown = append(shown, change.Action+"  "+change.Path+"\n"+strings.Join(change.DiffLines(), "\n")+"\n")
 		}
@@ -658,7 +658,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if err == nil {
 			t.Fatalf("a proposal was installed over her changes: %s", answer)
 		}
-		world.deliversNever("acme/web", "Changes checks: Guardrails 1.1")
+		world.deliversNever("acme/web", "Changes checks: Guardrails "+tmplNextVersion)
 		if held := world.version(ctx, t, web.Program); held.EntryId != changed.Version || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatal("the proposal moved her program")
 		}
@@ -690,8 +690,8 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		world.approve(ctx, t, approvalId, "acme/api", "Guardrails")
 		answered()
 		result, delivery := world.finish(ctx, t, &filed, "acme/api")
-		world.delivers("acme/api", "Changes checks: Guardrails 1.1")
-		if result.Program != api.Program || result.Schedule != api.Schedule || delivery.Title != "Changes checks: Guardrails 1.1" || delivery.Branch != "ur/guardrails/update" || !result.Parked || delivery.Draft {
+		world.delivers("acme/api", "Changes checks: Guardrails "+tmplNextVersion)
+		if result.Program != api.Program || result.Schedule != api.Schedule || delivery.Title != "Changes checks: Guardrails "+tmplNextVersion || delivery.Branch != "ur/guardrails/update" || !result.Parked || delivery.Draft {
 			t.Fatalf("the approved update delivered %q on %s: %+v", delivery.Title, delivery.Branch, result)
 		}
 		paths := slices.Sorted(maps.Keys(delivery.Files))
@@ -702,10 +702,10 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatalf("the update's files with %d findings: %v", result.Findings, delivery.Files)
 		}
 		moved := world.version(ctx, t, api.Program)
-		if moved.Program.Template.Version != "1.1" || world.page(t, api.Program).TemplateUpdate != nil || len(world.waiting(ctx, t)) != 0 {
+		if moved.Program.Template.Version != tmplNextVersion || world.page(t, api.Program).TemplateUpdate != nil || len(world.waiting(ctx, t)) != 0 {
 			t.Fatalf("the updated program is at %s, or something still waits", moved.Program.Template.Version)
 		}
-		// the Monday that waited may start now, and then only as 1.1
+		// the Monday that waited may start now, and then only as the next version
 		if versions := world.host.scheduled("acme/api", "golangci-lint"); versions[0] != before || slices.Contains(versions[1:], before) || len(world.host.delivered("acme/api")) != 2 {
 			t.Fatalf("after the update golangci-lint ran at %v, over %d deliveries", versions, len(world.host.delivered("acme/api")))
 		}
@@ -742,7 +742,7 @@ func TestE2eUserTmpl19Community(t *testing.T) {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
 		read()
-		world.deliversNever("acme/shop", "Install Guardrails 1.0")
+		world.deliversNever("acme/shop", "Install Guardrails "+tmplVersion)
 		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
@@ -771,7 +771,7 @@ func TestE2eUserTmpl19Enclave(t *testing.T) {
 		if result, delivery := world.finish(ctx, t, &filed, "acme/notes"); result.Draft || result.Parked || delivery.Draft || delivery.Branch != "ur/guardrails/install" {
 			t.Fatalf("a repository on no defined host got a pull request: %+v", result)
 		}
-		world.delivers("acme/notes", "Install Guardrails 1.0")
+		world.delivers("acme/notes", "Install Guardrails "+tmplVersion)
 		// whatever the terminal answers to Run, the laptop itself starts nothing
 		if output, err := runUserCliWithoutTty(world.laptop.terminal.command(ctx, world.laptop.terminal.executable, "program", "run", installed.Program.String())); err != nil {
 			t.Logf("ur program run: %s", output)

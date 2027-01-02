@@ -36,7 +36,7 @@ func TestE2eUserTmpl1(t *testing.T) {
 		if fetched := world.own.web.Requests(); len(fetched) != 0 {
 			t.Fatalf("a preview fetched a tool: %+v", fetched)
 		}
-		closing.Effects().Refused(tmplDelivery, tmplInstallApi+": Install Guardrails 1.0")
+		closing.Effects().Refused(tmplDelivery, tmplInstallApi+": Install Guardrails "+tmplVersion)
 		closing.settings.Privacy.UnshownKindReasons["the source"] = tmplHostedUnshown
 		world.closes(ctx, t, 0, nil, map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi})
 	})
@@ -73,7 +73,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 		installed := world.installed(ctx, t, request, "guardrails", tmplInstallApi, "ur/guardrails/install", 1)
 		drafted()
 		pull := world.installPull(t, tmplInstallApi, installed)
-		if installed.Findings != 214 || installed.Parked || pull.Draft || pull.Title != "Install Guardrails 1.0" {
+		if installed.Findings != 214 || installed.Parked || pull.Draft || pull.Title != "Install Guardrails "+tmplVersion {
 			t.Fatalf("the first run came to %+v and the pull request %q, a draft %t", installed, pull.Title, pull.Draft)
 		}
 		if pushes := world.git.Pushes(); len(pushes) != 1 || pushes[0].Ref != "refs/heads/ur/guardrails/install" || pushes[0].Refused != "" || pushes[0].Repository != tmplInstallApi {
@@ -98,7 +98,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 		pushes := len(world.git.Pushes())
 		preview = world.preview(t, "guardrails", jobs)
 		request = world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: jobs}, preview)
-		shown := world.parked(ctx, t, "Open pull request: Install Guardrails 1.0 in "+jobs+". It also changes api/generated.go, which the preview didn't list")
+		shown := world.parked(ctx, t, "Open pull request: Install Guardrails "+tmplVersion+" in "+jobs+". It also changes api/generated.go, which the preview didn't list")
 		requireTmplInstallSays(t, "the parked install on the phone", shown.Text, "package api")
 		if pulls := tmplChecksPulls(t, world.tmplChecksWorld, jobs); len(pulls) != 0 || len(world.git.Pushes()) != pushes {
 			t.Fatalf("a run with a change nobody was shown reached %s: %v and %d pushes", jobs, pulls, len(world.git.Pushes())-pushes)
@@ -139,7 +139,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 		}
 		world.reports.awaitStopped(ctx, t, "holds a secret")
 		world.reports.forget()
-		closing.Effects().Refused(tmplDelivery, keys+": Install Guardrails 1.0")
+		closing.Effects().Refused(tmplDelivery, keys+": Install Guardrails "+tmplVersion)
 
 		// the same install at the terminal, once she says yes there and on her phone
 		command := []string{"program", "new", "--template=guardrails", "--repo=" + edge}
@@ -159,7 +159,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 		world.allow(ctx, t, shown)
 		requireTmplInstallSays(t, "ur program new", world.installedAtTerminal(ctx, t, "File this template, its schedule and first run for approval?", command...), "branch ur/guardrails/install\n", "Pull request #1\n",
 			"Guardrails: installed in pull request #1, 0 findings recorded\n")
-		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails 1.0")
+		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails "+tmplVersion)
 		refuseTmplInstallAgent(ctx, t, world.tmplChecksWorld, edge)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
 		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, used, tmplApproved, tmplApproved),

@@ -55,7 +55,7 @@ func checkTmplInstallGallery(t testing.TB, surface, raw, without string) {
 		}
 		row, languages := rows[0], []string{"Go", "TypeScript and JavaScript", "Python", "Rust"}
 		languages = slices.DeleteFunc(languages, func(language string) bool { return slices.Contains(row.Languages, language) })
-		if row.Id != want.Id || row.Name != want.Name || row.Summary != want.Summary || row.Version != "1.0" || row.Trigger != "weekly mon 06:00" ||
+		if row.Id != want.Id || row.Name != want.Name || row.Summary != want.Summary || row.Version != tmplVersion || row.Trigger != "weekly mon 06:00" ||
 			len(languages) != 0 || len(row.Sha256) != 2*sha256.Size {
 			t.Fatalf("%s lists %+v, want %+v", surface, row, want)
 		}
@@ -125,7 +125,7 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 			text := desk.terminal.run(t, ctx, "program", "templates")
 			closing.Screens().Showed("Dana's "+tmplLaptop, "ur program templates", text)
 			for _, row := range tmplInstallGallery {
-				requireTmplInstallSays(t, "ur program templates", text, row.Id+" 1.0  "+row.Name+"  weekly mon 06:00\n  "+row.Summary+"\n")
+				requireTmplInstallSays(t, "ur program templates", text, row.Id+" "+tmplVersion+"  "+row.Name+"  weekly mon 06:00\n  "+row.Summary+"\n")
 			}
 			if variant.Chaos {
 				if err := mail.world.Start(WorldBlockEvs); err != nil {
@@ -279,7 +279,7 @@ func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVarian
 	world.shows(tmplPhone, "the app's preview", raw, tmplInstallApi)
 	world.shows(tmplLaptop, "ur program new --dry-run", shown, tmplInstallApi+" at "+head)
 	requireTmplInstallSays(t, "ur program new --dry-run", shown,
-		"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+tmplInstallReads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
+		"Guardrails "+tmplVersion+"  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+tmplInstallReads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
 		"new  .github/workflows/ur-guardrails.yml\n", "Only new packages may be added to go.sum.\n", "Baselines recorded on the first run in "+tmplInstallBaseline+"\n", "Runs in "+preview.Runner+"\n",
 		"weekly mon 06:00 ("+preview.Zone+"), "+tmplChecksModel+" for quick_fix, $1.00 a run and $10.00 a month\n", "Only its own pull requests under ur/guardrails/, never the default branch.\n")
 
@@ -318,7 +318,7 @@ func checkTmplInstallCard(t testing.TB, card *sdk.SidecarApprovalItem, preview *
 	}
 	slices.Sort(paths)
 	requireTmplInstallSays(t, "the phone's approval", card.Text,
-		"Install template guardrails 1.0, SHA-256 "+preview.Sha256, "Repository "+preview.Repository+", own pull requests under ur/guardrails/ only, never the default branch",
+		"Install template guardrails "+tmplVersion+", SHA-256 "+preview.Sha256, "Repository "+preview.Repository+", own pull requests under ur/guardrails/ only, never the default branch",
 		"First run in the enclave, preview SHA-256 "+preview.PreviewSha256, "Runs weekly mon 06:00 in time zone "+preview.Zone, "Runner "+preview.Runner, "Budget $1.00 a run and $10.00 a month")
 	var approved []string
 	for line := range strings.Lines(card.Text) {
@@ -363,7 +363,7 @@ func checkTmplInstallTree(t testing.TB, preview *sidecar.ProgramTemplatePreview,
 // Holds the description of an install of tmplInstallOld to what Dana needs to know, and main to no protection yet.
 func checkTmplInstallBody(t testing.TB, world *tmplChecksWorld, pull *computetest.FakeGitPull, preview *sidecar.ProgramTemplatePreview) {
 	t.Helper()
-	requireTmplInstallSays(t, "the pull request", pull.Body, "Guardrails 1.0, SHA-256 "+preview.Sha256+"\n", "214 findings in 31 files here already, recorded in `"+tmplInstallBaseline+"` so they hold nothing.",
+	requireTmplInstallSays(t, "the pull request", pull.Body, "Guardrails "+tmplVersion+", SHA-256 "+preview.Sha256+"\n", "214 findings in 31 files here already, recorded in `"+tmplInstallBaseline+"` so they hold nothing.",
 		"add `ur-guardrails` to the required status checks in your own branch protection. This program never changes it.")
 	if protection, err := world.git.Protection(pull.Repository, "main"); err != nil || protection != nil {
 		t.Fatalf("the install changed main's protection to %+v: %v", protection, err)
@@ -383,7 +383,7 @@ func checkTmplInstallRecord(ctx context.Context, t testing.TB, world *tmplChecks
 	}
 	version, err := store.Get(ctx, installed.Program)
 	if err != nil || version.Program.Kind != sidecar.ProgramKindTemplate || version.Program.Template == nil || version.Program.Template.Id != "guardrails" ||
-		version.Program.Template.Version != "1.0" || version.Program.Template.Sha256 != preview.Sha256 {
+		version.Program.Template.Version != tmplVersion || version.Program.Template.Sha256 != preview.Sha256 {
 		t.Fatalf("the record's template: %v", err)
 	}
 }
