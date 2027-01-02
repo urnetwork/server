@@ -651,6 +651,30 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE sign_in_token_use ALTER COLUMN use_kind SET DEFAULT 'login'`},
 		{name: "sign-in tokens without the index of their expiry", version: server.SignInTokenUseSchemaMigrationVersion(),
 			sql: `DROP INDEX sign_in_token_use_expire_time`},
+		// An agent's spending is held once, a transaction pays once, and a hold
+		// that waits is found again; a sidecar has one enclave.
+		{name: "missing agents' spending", version: server.AgentSpendMigrationVersion(),
+			sql: `DROP TABLE agent_spend`},
+		{name: "agent's spending held twice", version: server.AgentSpendMigrationVersion(),
+			sql: `ALTER TABLE agent_spend DROP CONSTRAINT agent_spend_pkey`},
+		{name: "agent's spending below nothing", version: server.AgentSpendMigrationVersion(),
+			sql: `ALTER TABLE agent_spend DROP CONSTRAINT agent_spend_amount_nano_usd_check`},
+		{name: "agent's spending in any state", version: server.AgentSpendMigrationVersion(),
+			sql: `ALTER TABLE agent_spend DROP CONSTRAINT agent_spend_state_check`},
+		{name: "agent's spending of no network", version: server.AgentSpendMigrationVersion(),
+			sql: `ALTER TABLE agent_spend ALTER COLUMN network_id DROP NOT NULL`},
+		{name: "one transaction for two of agents' payments", version: server.AgentSpendMigrationVersion(),
+			sql: `DROP INDEX agent_spend_transaction; CREATE INDEX agent_spend_transaction ON agent_spend (transaction_id) WHERE transaction_id IS NOT NULL`},
+		{name: "index of agents' open spending includes what is posted", version: server.AgentSpendMigrationVersion(),
+			sql: `DROP INDEX agent_spend_open; CREATE INDEX agent_spend_open ON agent_spend (network_id, api_key_id, admitted_at)`},
+		{name: "agents' unresolved payments without their index", version: server.AgentSpendMigrationVersion(),
+			sql: `DROP INDEX agent_spend_unresolved`},
+		{name: "missing owners of agents' enclaves", version: server.AgentSpendMigrationVersion(),
+			sql: `DROP TABLE agent_enclave_owner`},
+		{name: "sidecar with two enclaves", version: server.AgentSpendMigrationVersion(),
+			sql: `ALTER TABLE agent_enclave_owner DROP CONSTRAINT agent_enclave_owner_network_id_sidecar_id_key`},
+		{name: "agent's enclave listed by default", version: server.AgentSpendMigrationVersion(),
+			sql: `ALTER TABLE agent_enclave_owner ALTER COLUMN listing_safe SET DEFAULT true`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

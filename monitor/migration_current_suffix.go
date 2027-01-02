@@ -1344,6 +1344,8 @@ var migrationCurrentSuffixHandContracts = migrationCatalogValue(func() []snMainn
 				snMainnetMigrationColumn{name: "team_launch_notice_time", kind: "timestamp without time zone"}))},
 		// what the sign-in providers' tokens were used for, versioned by its position
 		[]snMainnetMigrationContract{signInTokenUseMigrationContract()},
+		// agents' spending, versioned by its position
+		[]snMainnetMigrationContract{agentSpendMigrationContract()},
 		// MG0's permissive competition step, once this binary links MG0: the
 		// widened source guards with the epoch-three source recovery's custody, at
 		// the step's position among the pending groups.
