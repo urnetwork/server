@@ -974,20 +974,37 @@ func checkUserRecordApprovalRequest(ctx context.Context, t testing.TB, record *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := sha256.Sum256([]byte(draft.Subject + "\r\n" + draft.Text))
+	expected := userAgentMailSha256(t, runId, &sidecar.MailDraft{From: draft.From, To: draft.To, Subject: draft.Subject, Text: draft.Text})
 	for _, row := range pending {
 		if row.Request == nil || row.Request.ApprovalId() != id {
 			continue
 		}
 		request, action := row.Request.Request, row.Request.Action.Action
 		if row.Refused != nil || !row.Flagged || !bytes.Equal(request.GetRunId(), runId.Bytes()) ||
-			!bytes.Equal(action.GetBodySha256(), expected[:]) || !slices.Equal(action.GetRecipients(), draft.To) || action.GetAlias() != draft.From {
+			!bytes.Equal(action.GetBodySha256(), expected) || !slices.Equal(action.GetRecipients(), draft.To) || action.GetAlias() != draft.From {
 			t.Fatal("the phone's signed request did not bind the tainted run and the exact draft")
 		}
 		return row.Request
 	}
 	t.Fatal("the phone did not open the signed request it rendered")
 	return nil
+}
+
+// The digest of a run's mail: of the whole draft as kept on the device, whose id comes from the run and what it wrote.
+func userAgentMailSha256(t testing.TB, runId sidecar.Id, draft *sidecar.MailDraft) []byte {
+	t.Helper()
+	digestOf := func(named sidecar.MailDraft) []byte {
+		data, err := json.Marshal(&named)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		return sum[:]
+	}
+	kept := *draft
+	identity := sha256.Sum256(append(runId.Bytes(), digestOf(kept)...))
+	copy(kept.Id[:], identity[:])
+	return digestOf(kept)
 }
 
 // Lets the SDK sign the person's actual decision and the requester's inbox
