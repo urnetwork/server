@@ -225,13 +225,24 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		}
 		cut.point(t)
 
-		// The yes is remembered for this person.
+		// The yes is remembered for this person, so the next card offers the session, and Dana gives it.
+		known := draftOf("Coffee at nine", "There is coffee at nine.")
+		approvalId = userRecordApprovalAsk(ctx, t, session, known)
+		dana.lists(ctx, t, approvalId)
+		dana.answers(ctx, t, approvalId, known, "session")
+		given := callUserRecordApprovalMail(ctx, t, session, known)
+		if given.Status != "sent" {
+			t.Fatalf("the draft Dana approved with its session answered %+v", given)
+		}
+		delivered(2, known, given.MessageId)
+
+		// From then on mail to this person goes without her.
 		second := draftOf("Lights at eight", "The lights come at eight.")
 		remembered := callUserRecordApprovalMail(ctx, t, session, second)
 		if remembered.Status != "sent" || remembered.ApprovalId != "" {
-			t.Fatalf("a second message to an approved person answered %+v", remembered)
+			t.Fatalf("a later message to an approved person answered %+v", remembered)
 		}
-		delivered(2, second, remembered.MessageId)
+		delivered(3, second, remembered.MessageId)
 		// nobody asked her about this one, so her own copy is where she sees what her agent wrote
 		own, err := world.AwaitMailMessage(ctx, laptop, laptopMail, second.Subject, nil, settings.Mail)
 		if err != nil || strings.TrimSpace(own.Read.Text) != second.Text {
@@ -265,7 +276,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		if allowed.Status != "sent" {
 			t.Fatalf("the draft Dana approved again answered %+v", allowed)
 		}
-		delivered(3, third, allowed.MessageId)
+		delivered(4, third, allowed.MessageId)
 
 		// The agent reads a page. What it read may have written the next message, so the kept yes does not count.
 		runId := harness.run(ctx, t, sessionId).RunId
@@ -286,8 +297,8 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		if !errors.As(err, &refusal) || refusal.Code != sidecarmcp.McpCodeRefused {
 			t.Errorf("the draft Dana refused was tried again and answered %v", err)
 		}
-		if count := len(shop.Mx().Transactions()); count != 3 {
-			t.Errorf("the shop's server holds %d messages after Dana's no, want 3", count)
+		if count := len(shop.Mx().Transactions()); count != 4 {
+			t.Errorf("the shop's server holds %d messages after Dana's no, want 4", count)
 		}
 		harness.hook(ctx, t, sessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 		if err := session.Close(); err != nil {
@@ -371,14 +382,20 @@ func (self *userMail4Desk) lists(ctx context.Context, t testing.TB, approvalId s
 	})
 }
 
-// Dana reads the whole draft at the terminal and answers it there, and her signed answer reaches the laptop.
+// Dana reads the whole draft at the terminal and answers it there, and her signed answer reaches the laptop. The answer
+// session is an approval that also allows later mail in the agent's session.
 func (self *userMail4Desk) answers(ctx context.Context, t testing.TB, approvalId sidecar.Id, draft userRecordApprovalDraft, answer string) {
 	t.Helper()
 	args := []string{"approve", approvalId.String()}
 	if answer == "deny" {
 		args = append(args, "--deny")
 	}
-	shown, output, err := answerUserCliTerminal(t, self.terminal.command(ctx, self.terminal.executable, args...), draft.Subject, answer+" it? [y/N] ", "yes", nil)
+	prompt, reply := answer+" it? [y/N] ", "yes"
+	if answer == "session" {
+		// two questions, a line each
+		prompt, reply = "in this session too? [y/N] ", "yes\nyes"
+	}
+	shown, output, err := answerUserCliTerminal(t, self.terminal.command(ctx, self.terminal.executable, args...), draft.Subject, prompt, reply, nil)
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
