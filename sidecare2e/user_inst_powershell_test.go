@@ -220,12 +220,15 @@ func (self *userOffComputer) Register(t testing.TB, browser string, manifest str
 func (self *userOffWorld) LayOutWindows(t testing.TB, power string, name string) *userOffComputer {
 	t.Helper()
 	program := func(script []byte) []byte { return append([]byte("#!"+power+" -NoProfile\n"), script...) }
+	// ur gives a program of the system's few of its own variables, so this one says itself that its PowerShell asks nobody
+	quiet := []string{"POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off", "DOTNET_EnableDiagnostics=0"}
+	schtasks := []byte("#!/bin/sh\nexport " + strings.Join(quiet, " ") + "\nexec '" + power + "' -NoProfile /usr/lib/computer/schtasks.ps1 \"$@\"\n")
 	on := self.LayOut(t, name, computetest.FakeInstallByScript, &computer.Args{Family: computer.Windows, Lends: []string{path.Dir(power)}, Programs: map[string][]byte{
 		// ur asks for it by its name alone, which Windows completes
-		"/Windows/System32/schtasks.exe": program(inst19Schtasks), "/Windows/System32/schtasks": program(inst19Schtasks), "/Windows/System32/reg": program(inst19Reg),
-		"/usr/lib/computer/hive.ps1": inst19Hive,
+		"/Windows/System32/schtasks.exe": schtasks, "/Windows/System32/schtasks": schtasks, "/Windows/System32/reg": program(inst19Reg),
+		"/usr/lib/computer/hive.ps1": inst19Hive, "/usr/lib/computer/schtasks.ps1": inst19Schtasks,
 	}}, "claude")
-	on.Env = append(on.Env, "SystemRoot=/Windows", "POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off", "DOTNET_EnableDiagnostics=0")
+	on.Env = append(append(on.Env, "SystemRoot=/Windows"), quiet...)
 	for file, data := range map[string]string{
 		on.Home() + "/.config/powershell/profile.ps1": string(inst19Profile),
 		on.Home() + "/bin/ur.exe":                     "#!/bin/sh\necho 'ur, a tool of another vendor'\n",

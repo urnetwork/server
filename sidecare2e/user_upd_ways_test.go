@@ -248,7 +248,7 @@ func TestE2eUserUpd5(t *testing.T) {
 			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 			tb.Logf("%s: ur update:\n%s", on.Name, screen)
 			preview := updPreviewOf(tb, screen, updRelease2, updRelease3)
-			updSays(tb, on.Name+"'s preview", preview.Text, updPackageKind(test.kind)+" package (ur)", "signed by both release keys", name, "    sudo "+test.command+copied+"\n")
+			updSays(tb, on.Name+"'s preview", preview.Text, updPackageKind(test.kind)+" package (ur)", "signed by both release keys", name, updShownStep+test.command+copied+"\n")
 			updSays(tb, on.Name+"'s end", screen, "ur is "+updRelease3+" now, through "+test.kind+".")
 			userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now, through "+test.kind+".")
 			if ran := on.RootSteps()[steps:]; !slices.Equal(ran, want) || !slices.Equal(preview.Steps, want) {

@@ -13,6 +13,12 @@ def fail(status, words):
     sys.exit(status)
 
 
+def variables():
+    """The variables that launchd gives each agent, kept here in /etc/environment."""
+    with open("/etc/environment") as file:
+        return dict(line.rstrip("\n").split("=", 1) for line in file)
+
+
 def name(label, kind):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     return os.path.join(STATE, f"{label}.{kind}")
@@ -36,7 +42,7 @@ def keep(label, command, ready):
         file.write(str(os.getpid()))
     log = open(name(label, "log"), "ab")
     while True:
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+        child = subprocess.Popen(command, env=os.environ | variables(), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                                  preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, signals))
         with open(name(label, "pid"), "w") as file:
             file.write(str(child.pid))

@@ -55,6 +55,11 @@ switch ($verb) {
         if ((Get-Content -Raw -LiteralPath $file) -notmatch '^"(?<program>[^"]+)" (?<rest>.+)$') { Stop-Tasks 'The system cannot find the file specified.' }
         if (!(Get-TaskProcess $file)) {
             Remove-Item -LiteralPath "$file.pid" -Force -ErrorAction SilentlyContinue
+            # the account's variables, kept here in /etc/environment, whatever those of this program say
+            foreach ($line in Get-Content -LiteralPath /etc/environment) {
+                $variable, $value = $line -split '=', 2
+                Set-Item -LiteralPath "env:$variable" -Value $value
+            }
             # a session of its own, so it outlives this program and its terminal
             & /usr/bin/setsid --fork /bin/sh -c 'pid=$1 log=$2; shift 2; echo $$ > "$pid.new"; mv "$pid.new" "$pid"; exec "$@" < /dev/null >> "$log" 2>&1' task "$file.pid" "$env:XDG_RUNTIME_DIR/tasks.log" $Matches['program'] $Matches['rest'].Split(' ')
             while (!(Test-Path -LiteralPath "$file.pid")) { Start-Sleep -Milliseconds 20 }

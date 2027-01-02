@@ -423,6 +423,9 @@ type updPreview struct {
 	Notes string
 }
 
+// How a step of root's begins where ur shows it: sudo and the program by their full paths, which are what runs.
+const updShownStep = "    /usr/bin/sudo /usr/bin/"
+
 // Reads the preview of an update out of what ur printed.
 func updPreviewOf(t testing.TB, screen string, from string, to string) *updPreview {
 	t.Helper()
@@ -445,7 +448,7 @@ func updPreviewOf(t testing.TB, screen string, from string, to string) *updPrevi
 		named *[]string
 	}{{text: steps, named: &self.Steps}, {text: fails, named: &self.Fails}} {
 		for _, line := range strings.Split(each.text, "\n") {
-			if step, is := strings.CutPrefix(line, "    sudo "); is {
+			if step, is := strings.CutPrefix(line, updShownStep); is {
 				*each.named = append(*each.named, step)
 			}
 		}
@@ -570,7 +573,11 @@ func updCut(ctx context.Context, t testing.TB, on *userOffComputer, from string,
 	t.Helper()
 	cuts := make(chan string, 1)
 	on.OnExec(1, func(exec *computer.Exec) bool {
-		return exec.Path == "/usr/bin/sudo" && match(exec.Argv[1:])
+		if exec.Path != "/usr/bin/sudo" || len(exec.Argv) < 2 {
+			return false
+		}
+		// sudo is asked for a program by its full path
+		return match(append([]string{path.Base(exec.Argv[1])}, exec.Argv[2:]...))
 	}, func(exec *computer.Exec) computer.Action {
 		cuts <- exec.String()
 		// ur waits for its sudo, which is stopped at its start

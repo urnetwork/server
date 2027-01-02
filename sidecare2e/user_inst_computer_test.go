@@ -184,8 +184,23 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 		}
 	})
 	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
-	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
-		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
+	services := []string{"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), "NO_PROXY=" + strings.Join(self.kit.Site.Hosts(), ","),
+		connect.ExtraRootCAFileEnv + "=/etc/ssl/certs/ca-certificates.crt"}
+	on.Env = on.Environ(append(on.Harness.Environ(), services...)...)
+	// what the system starts for the person has the computer's variables, and none of the terminal's that asked for it
+	switch args.Family {
+	case computer.Macos:
+		// where launchd has each of a person's agents keep its socket, as their terminal has it
+		services = append(services, "TMPDIR=/tmp")
+	case computer.Windows:
+		// a task has the account's own variables too, USERPROFILE and LOCALAPPDATA among them
+		services = append(services, on.Harness.Environ()...)
+	default:
+		services = append(services, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	if err := on.WriteFile("/etc/environment", []byte(strings.Join(services, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return on
 }
 
@@ -194,16 +209,21 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 func (self *userOffComputer) TellDaemons(t testing.TB) {
 	t.Helper()
 	const tailByteCount = 6000
-	files, err := filepath.Glob(self.Host("/run/user/*/units/*.log"))
-	if err != nil {
-		t.Errorf("%s: %v", self.Name, err)
+	files := []string{}
+	// systemd's units, launchd's agents and the Task Scheduler's tasks
+	for _, logs := range []string{"units/*.log", "launchd/*.log", "tasks.log"} {
+		found, err := filepath.Glob(self.Host("/run/user/*/" + logs))
+		if err != nil {
+			t.Errorf("%s: %v", self.Name, err)
+		}
+		files = append(files, found...)
 	}
 	for _, file := range files {
 		log, err := os.ReadFile(file)
 		if err != nil || len(log) == 0 {
 			continue
 		}
-		person := filepath.Base(filepath.Dir(filepath.Dir(file)))
+		person, _, _ := strings.Cut(strings.TrimPrefix(file, self.Host("/run/user")+"/"), "/")
 		t.Logf("the %s: the end of the log of person %s's %s:\n%s", self.Name, person, filepath.Base(file), log[max(0, len(log)-tailByteCount):])
 	}
 }

@@ -551,7 +551,7 @@ func TestE2eUserUpd4(t *testing.T) {
 				tb.Error("the rollback ran no step of root's")
 			}
 			for _, step := range ran {
-				updSays(tb, "the rollback's preview", screen, "    sudo "+step+"\n")
+				updSays(tb, "the rollback's preview", screen, updShownStep+step+"\n")
 			}
 			updRuns(ctx, tb, on, updRelease2)
 			updKeeps(tb, on, updRelease2, updRelease4)
